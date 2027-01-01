@@ -586,18 +586,22 @@ def path_trace_plan(task, args, frames, fixed_lighting):
 
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False,
             editor_check=False, light_check=False, light_reference=False, pt_frames=None, atlas_check=False, region_crossing=False,
-            breakaway_check=False):
+            breakaway_check=False, lights_out=False):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     with ExitStack() as lifetime:
         return _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
                         wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing,
-                        breakaway_check)
+                        breakaway_check, lights_out)
 
 
 def _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
              wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing=False,
-             breakaway_check=False):
+             breakaway_check=False, lights_out=False):
     task = mode(args)
+    if lights_out and (task != "--shots" or not {"--true-sources", "--scene-light-capture"} <= set(args)
+                       or {"--no-true-sources", "--no-scene-light-capture"}.intersection(args)
+                       or light_check or light_reference or pt_frames is not None):
+        raise ValueError("--lights-out requires --shots with --true-sources and --scene-light-capture")
     if breakaway_check:
         from . import breakaway_proof
         breakaway_proof.plan(args, editor_check, atlas_check)
@@ -620,6 +624,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
     commits = {str(r): revision(r) for r in roots}
     report.mkdir(parents=True)
     inputs = dict(commits=commits, args=args, against=against)
+    if lights_out:
+        inputs["lights_out"] = True
     if breakaway_check:
         inputs["breakaway_check"] = True
     if editor_check:
@@ -693,6 +699,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             env = release.release_env(home, root)
             env["EO_UI_SETTINGS"] = str(report / "settings.json")
+            if lights_out:
+                env["EO_LAB_LIGHTS_OUT"] = "1"
             if inputs.get("lumen_clip_evidence"):
                 env["EO_LUMEN_EVIDENCE"] = "1"
             if pt:
@@ -781,6 +789,8 @@ def run(argv):
     parser.add_argument("--atlas-check", action="store_true",
                         help="observe local shadow tiles with individually requested native editor frames")
     lighting = parser.add_mutually_exclusive_group()
+    lighting.add_argument("--lights-out", action="store_true",
+                          help="run the native lights_out control for a true-source linear still capture")
     lighting.add_argument("--pt-frames", type=int,
                           help="explicit path-traced still frames, 72 to 1024 in steps of 8")
     lighting.add_argument("--light-reference", action="store_true",
@@ -804,6 +814,6 @@ def run(argv):
                        wait_for_worker=opts.wait_for_worker, editor_check=opts.editor_check,
                        light_check=opts.light_check, light_reference=opts.light_reference, pt_frames=opts.pt_frames,
                        atlas_check=opts.atlas_check, region_crossing=opts.region_crossing,
-                       breakaway_check=opts.breakaway_check)
+                       breakaway_check=opts.breakaway_check, lights_out=opts.lights_out)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))

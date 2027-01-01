@@ -418,6 +418,27 @@ class Release(unittest.TestCase):
                  readback_sha256=hashlib.sha256(bytes(112)).hexdigest())
         self.assertFalse(proof.regional_draw(reply)["copied"])
 
+    def test_lights_out_applies_only_to_the_explicit_still_control(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        route = self.root / "street.json"
+        route.write_text("[]")
+        args = ["--shots", str(route), "--true-sources", "--scene-light-capture"]
+        for i, enabled in enumerate((False, True, False)):
+            folder = self.root / str(i)
+            with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                    patch.object(subprocess, "call", return_value=0) as launch:
+                self.assertEqual(proof.execute(self.home, wrapper, self.repo, folder, args, lights_out=enabled), 0)
+            inputs = json.loads((folder / "inputs.json").read_text())
+            self.assertIs(inputs.get("lights_out", False), enabled)
+            self.assertEqual(launch.call_args.kwargs["env"].get("EO_LAB_LIGHTS_OUT"), "1" if enabled else None)
+        for wrong in (["--play"], ["--clip", *args[1:]], args[:-1], args + ["--no-true-sources"],
+                      args + ["--no-scene-light-capture"], args[:2] + args[3:]):
+            with self.assertRaisesRegex(ValueError, "lights-out"):
+                proof.execute(self.home, wrapper, self.repo, self.root / "invalid", wrong, lights_out=True)
+
     def test_lumen_clip_diagnostics_require_explicit_scene_capture(self):
         self.make_repo()
         self.git("restore", "native/input")

@@ -1319,6 +1319,16 @@ before the separator to test a copy of a saved profile. Add `--wait-for-worker`
 before the separator to wait for another release to finish. The proof checks
 the clean commit again after the wait. An active game still keeps its slot.
 
+For the [lighting checks](../../../Docs/LIGHT-SOURCES.md#the-three-picture-checks),
+use the same release and camera file for each pair. Capture the baseline with
+`--shots ../scripts/verify/look-check/dark.json --play-look --true-sources --scene-light-capture`.
+For the second report add `--lights-out` before the separator. This sets the
+existing `lights_out` lab value only for that capture and records it in
+`inputs.json`. Pass the matching pairs of linear `.scene.pfm` files in lit,
+dark order to `scripts/verify/look-check.py dark` from the repository root.
+Use `night.json` with `--shots` and `moves.json` with `--clip` in the same
+directory for the `night` and `flash` checks. Leave the sources on for both.
+
 Use `--play --bench` to follow a player route to completion under the
 same lock. The game reads switches directly during a route. The worker
 rejects saved profiles, `--switch-report` and paired comparisons for
