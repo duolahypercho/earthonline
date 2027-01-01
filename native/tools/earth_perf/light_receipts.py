@@ -1122,11 +1122,19 @@ def motion_tap(d, tap, sources, gaps):
                 filtered_share=kept[0], current_share=share)
 
 
-def motion_frame(row, size, history, previous, step, gaps):
+def motion_frame(row, size, history, previous, step, gaps, uv=UV):
     samples, route = row["light_samples"], row["restir_receivers"]
     d = samples["di_clip"]
     serial = samples["frame"]
-    require(count(serial) and d["frame"] == serial and samples["uv"] == UV, "wrong DI clip serial or UV")
+    # Coordinates are read as f32 by the renderer. Verify each point in
+    # order, including the 32-point grid in native editor captures.
+    expected = [[struct.unpack("f", struct.pack("f", x))[0] for x in pair] for pair in uv]
+    require(count(serial) and d["frame"] == serial and 1 <= len(uv) <= 32
+            and len(samples["uv"]) == len(uv)
+            and all(len(got) == len(pair) == 2 and all(
+                finite(x) and 0 <= x <= 1 and x in (v, f)
+                for x, v, f in zip(got, pair, cell))
+                for got, pair, cell in zip(samples["uv"], uv, expected)), "wrong DI clip serial or UV")
     if previous:
         require(serial == previous["serial"] + step, "stale sampled frame")
     if d["state"] == "unavailable":
@@ -1153,9 +1161,9 @@ def motion_frame(row, size, history, previous, step, gaps):
             if d["sources"][str(rank)]["matches_previous"]:
                 require(sources[rank] == prior[rank], "changed lamp marked as a valid predecessor")
     layer = samples["layers"]["restir_diffuse"]
-    require(layer["size"] == half and len(layer["patches"]) == len(d["taps"]) == len(UV), "missing DI probes")
+    require(layer["size"] == half and len(layer["patches"]) == len(d["taps"]) == len(uv), "missing DI probes")
     taps, used = [], set()
-    for point, tap, patch in zip(UV, d["taps"], layer["patches"]):
+    for point, tap, patch in zip(uv, d["taps"], layer["patches"]):
         # The original layer addresses its own UV independently. Match it
         # only if that rounds to the same cell as the compositor's floor.
         xy = [min(p//2, k-1) for p, k in zip(address(point, size), half)]

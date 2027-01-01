@@ -757,6 +757,21 @@ class MotionLighting(unittest.TestCase):
     def verify(self):
         return check.verify_motion(self.on, self.off)
 
+    def test_native_grid_checks_all_cells_and_does_not_replace_the_default(self):
+        from earth_perf.proof import CLIP_LIGHT_GRID as grid
+        row = json.loads((self.on / "road.json").read_text())["frames"][0]
+        samples = row["light_samples"]
+        samples["uv"] = [[struct.unpack("f", struct.pack("f", x))[0] for x in p] for p in grid]
+        samples["di_clip"]["taps"] *= 8
+        samples["layers"]["restir_diffuse"]["patches"] *= 8
+        frame = row, [1, 1], True, None, 1, set()
+        self.assertEqual(len(check.motion_frame(*frame, uv=grid)["taps"]), 32)
+        with self.assertRaisesRegex(ValueError, "UV"):
+            check.motion_frame(*frame)
+        samples["uv"][-1] = samples["uv"][-2]
+        with self.assertRaisesRegex(ValueError, "UV"):
+            check.motion_frame(*frame, uv=grid)
+
     def test_fresh_sequence_distinguishes_occlusion_loss_replacement_and_history(self):
         out = self.verify()
         self.assertEqual(out["gaps"], [])
