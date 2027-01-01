@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engine_inspector as inspector
 import engine_work
+import engine_production
 from earth_perf import discovery, store, tasks, work
 
 
@@ -33,6 +34,7 @@ def definitions():
                            goal=r.get("verify", r.get("outcome")), needs=r["needs"], state=state,
                            detail=r.get("current", ""), control=r.get("control", ""),
                            proof=" ".join(proof) if isinstance(proof, list) else proof.strip("—")))
+    result.extend(engine_production.definitions([row for row in result if row["area"] in groups.values() and row["id"][0] in groups]))
     inspector.unique(result, "id")
     return result
 

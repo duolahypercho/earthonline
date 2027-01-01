@@ -97,6 +97,28 @@ saved by `earth_save` and survive a restart of the shared game; a car the player
 the garage keeps its own. In the game, F2 lists the same parts on the Objects page, and
 "Import car" on the Create page takes a file from `external/vehicle-import/inbox`.
 
+## Native play editor
+
+Open the shared game with `tools/one_engine.sh` from `native/`. Press F2
+in play to open or close the editor. Click a page, or use Tab and Page Up
+or Page Down. Move through the inspector with the wheel or up and down.
+Use left and right to adjust a value. Click the corresponding half of a row
+or use Enter for an action. The center of the game stays playable.
+
+- Camera, Point lights, Create and Objects edit the running scene.
+- Properties uses the runtime settings registry. Select a scope, record and
+  property before changing Value. Inherit clears just that property.
+  Backspace undoes your last edit. History shows the actor and first
+  presentation of a scene revision. A superseded edit can disappear before
+  presentation. A presentation alone cannot prove a visible effect.
+- Technology shows observed activation and available fallback reasons.
+  Performance includes wall intervals and GPU passes retain their sample's
+  frame number. Missing readings appear as a dash.
+- Run `tools/one_engine.sh tasks serve` for Tasks and Activity. The server
+  publishes an atomic snapshot under `EO_PERF_HOME`. The game reads this
+  file asynchronously when the page is open. It marks stale data after
+  15 seconds. Logs, Errors and Sessions remain available without the board.
+
 ## Shared task manager
 
 From `native/`, import the task definitions once, then open the dashboard.
@@ -120,6 +142,15 @@ preserves existing assignments, checks and decisions. The inspector's static
 export shows the catalogue, while the task manager shows the current work.
 Available means a tool can be used as a prerequisite. It is distinct from a
 reviewer accepting a result.
+
+Verification and production have separate records. For example, accepting
+`N03` does not close `P-N03`. Production review requires the playable path,
+an enabled and disabled comparison, an explanation of fallbacks and its
+limitations. The eight `E-` records cover the native editor and coordination.
+`PHASE-1` depends on all 48 production rendering records and all eight editor
+records. The remaining milestones require the previous phase in order.
+Consolidate redundant work in phase 2, select settings for each quality tier
+in phase 3, then benchmark and optimize those tiers in phase 4.
 
 All local worktrees sharing a Git common directory and the same private
 `EO_PERF_HOME` use the same SQLite database as the performance queue.
