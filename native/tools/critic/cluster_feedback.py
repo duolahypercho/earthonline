@@ -591,6 +591,35 @@ def reported_peak(error):
     return min(math.floor(scaled + 0.5), 0xffffffff) * 0.001
 
 
+def camera_material(c):
+    """Keep a pre-depth winner separate from an actual opaque material return."""
+    runtime = (c.get("nanite_pages") or {}).get("runtime") or {}
+    samples = runtime.get("kit_paint_samples") or {}
+    audit = samples.get("material")
+    if audit is None:
+        return None
+    feedback = runtime["feedback"]
+    check(feedback["state"] == "measured" and c["submitted_serial"] == c["consumed_serial"]
+          == feedback["source_serial"] == feedback["submitted_serial"] == feedback["consumed_serial"],
+          "stale material counters")
+    fields = ("entered completed duplicate_entries duplicate_returns replaced_before_entry "
+              "replaced_after_entry never_entered no_return returned_without_paint compute_compared "
+              "paint_bit_mismatches wrong_owner").split()
+    counts = {k: audit[k] for k in fields}
+    counts.update({k: samples[k] for k in ("visible", "compute_reads", "fragment_decodes")})
+    check(all(type(n) is int and n >= 0 for n in counts.values()), "invalid material counts")
+    check(not any(counts[k] for k in ("duplicate_entries", "duplicate_returns", "wrong_owner",
+                                      "paint_bit_mismatches", "no_return", "returned_without_paint")),
+          "duplicate, missing or mismatched camera material")
+    check(counts["visible"] == counts["entered"] + counts["never_entered"] + counts["replaced_before_entry"]
+          and counts["replaced_after_entry"] <= counts["entered"]
+          and counts["entered"] == counts["completed"]
+          and counts["compute_compared"] == counts["compute_reads"]
+          and counts["completed"] == counts["compute_reads"] + counts["fragment_decodes"],
+          "unbalanced camera material")
+    return counts
+
+
 def camera_partition(c, mesh, unsupported):
     """Account for each sampled input before culling, including unused bank holes."""
     if "clip_planes" not in c or not mesh:
@@ -850,7 +879,8 @@ def validate(path, args):
     checked = projected = 0
     physical_keys = set()
     bank_history = {}
-    partitions = 0
+    partitions = material_frames = 0
+    materials = Counter()
     reasons = Counter()
     static_checked = 0
     last_serial = last_missed = 0
@@ -888,6 +918,10 @@ def validate(path, args):
             else:
                 unsupported.add("frame serial")
             scale = camera(doc, frame, args.render_height or doc["height"])
+            material = camera_material(c)
+            if material is not None:
+                materials.update(material)
+                material_frames += int(material["compute_compared"] > 0)
             partition = camera_partition(c, mesh, unsupported)
             if partition is not None:
                 partitions += 1
@@ -923,6 +957,8 @@ def validate(path, args):
     print(f"{'PASS' if complete else 'PARTIAL'} {path.name} reprojected={projected}"
           f" frames_checked={checked}/{len(frames)} mixed_frames={len(mixed)}"
           f" first_mixed={mixed[0] if mixed else '-'} samples={dict(counts)}")
+    if materials:
+        print(f"  compute_compared_frames={material_frames}/{len(frames)} material={dict(materials)}")
     if partitions:
         print(f"  camera_partition={partitions}/{len(frames)} rejections={dict(reasons)}")
     if physical_keys:

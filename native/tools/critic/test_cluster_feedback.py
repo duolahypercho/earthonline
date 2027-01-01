@@ -272,6 +272,24 @@ class PhysicalStream(unittest.TestCase):
                       bank_sources=[dict(ident, clusters_le=row.hex(), page_bytes=lengths,
                                          pinned_bytes=pinned, sha256=digest.hexdigest())])
 
+    def test_material_counts_exclude_depth_rejections_and_replaced_winners(self):
+        self.assertIsNone(replay.camera_material(self.c))
+        audit = dict(entered=7, completed=7, duplicate_entries=0, duplicate_returns=0,
+                     replaced_before_entry=1, replaced_after_entry=1, never_entered=3, no_return=0,
+                     returned_without_paint=0, compute_compared=5, paint_bit_mismatches=0, wrong_owner=0)
+        self.c["nanite_pages"]["runtime"]["kit_paint_samples"] = dict(
+            visible=11, compute_reads=5, fragment_decodes=2, material=audit)
+        self.assertEqual(replay.camera_material(self.c)["completed"], 7)
+        for k in ("completed", "paint_bit_mismatches", "duplicate_entries", "duplicate_returns",
+                  "wrong_owner", "compute_compared", "never_entered", "returned_without_paint"):
+            audit[k] += 1
+            with self.assertRaisesRegex(ValueError, "camera material"):
+                replay.camera_material(self.c)
+            audit[k] -= 1
+        self.c["consumed_serial"] -= 1
+        with self.assertRaisesRegex(ValueError, "stale material"):
+            replay.camera_material(self.c)
+
     def test_mixed_bank_replay_includes_exact_and_paged_sources(self):
         history = {}
         for serial, exact in ((2, True), (3, False)):
