@@ -1,6 +1,6 @@
-//! A TAA pixel has one mirror-image position only when one transparent
-//! reflection reached it. With several panes the colour is a composition,
-//! so use ordinary TAA there instead of the last fragment to reach memory.
+//! Keep the exact single-pane image distance. Two distinct visible panes
+//! share one resolved history, selected by their reflected coverage, and
+//! transmit the same-frame backing through their authored dielectric paths.
 use crate::look::ShaderFeatures;
 use wgpu::{TextureFormat, TextureUsages, TextureView, TextureViewDimension};
 
@@ -76,7 +76,32 @@ impl Mode {
             "lk_glass_hit: texture_storage_2d<r32float, write>",
             WRITE_TYPE,
         );
-        source.replace(STORE, WRITE)
+        // Material specialization removes this call on sheet-only draws.
+        // There is no guessed index or thickness for a zero-volume sheet.
+        const PATH: &str = "let path = pbr_path(n, v, pbr_volume);";
+        const SHADE: &str = "fn shade(in: VOut) -> vec4<f32> {";
+        assert_eq!(source.matches(SHADE).count(), 1);
+        let mut source = source
+            .replace(
+                STORE,
+                &format!("{WRITE}\n            lr_pane_hit = vec2f(b_vd, b_vd + b_img);"),
+            )
+            .replace(
+                PATH,
+                &format!("{PATH}\n        lr_slab_path = path.offset;"),
+            )
+            .replace(SHADE, "fn lr_shade_pane(in: VOut) -> vec4<f32> {");
+        source.push_str(crate::wgsl!("glass_history/layers.wgsl"));
+        // Keep the depth-tested fragment entry shared with the front
+        // receiver. Use the final opacity, after coatings and absorption.
+        source.push_str(
+            "\nfn shade(in: VOut) -> vec4<f32> {
+    let pane = lr_shade_pane(in);
+    lr_pane_record(vec2i(floor(in.clip.xy)), pane.a);
+    return pane;
+}\n",
+        );
+        source
     }
 
     pub(crate) fn reader(self, source: String) -> String {
@@ -88,9 +113,22 @@ impl Mode {
         if self == Self::Unavailable {
             return source.replace(READ, "");
         }
-        source
+        const HDR: &str = "let c = textureLoad(rs_hdr, clamp(p, vec2<i32>(0), dims - 1), 0).rgb;";
+        assert_eq!(source.matches(HDR).count(), 1);
+        let sample = SAMPLE.replace(
+            "if (writers > 1u) { return vec2f(-1.); }",
+            "if (writers > 1u) {
+                dist = lr_pane_mirror(lr_pane_pair(p, vec2i(textureDimensions(rs_hdr))));
+                if (!(dist > 0.)) { return vec2f(-1.); }
+            }",
+        );
+        let mut source = source
             .replace("rs_glass_hit: texture_2d<f32>", READ_TYPE)
-            .replace(READ, SAMPLE)
+            .replace(READ, &sample)
+            .replace(HDR, "let px = clamp(p, vec2i(0), dims - 1);
+    let c = lr_refract_pair(px, dims, vec2i(textureDimensions(rs_hdr)), textureLoad(rs_hdr, px, 0).rgb);");
+        source.push_str(crate::wgsl!("glass_history/resolve.wgsl"));
+        source
     }
 }
 
@@ -117,7 +155,11 @@ const SAMPLE: &str = "let hit_rows = i32(textureDimensions(rs_glass_hit).y / 2u)
 fn counted_extent(size: (u32, u32), limit: u32) -> wgpu::Extent3d {
     // A single row keeps the bind group valid on oversized frames.
     // Both shaders see zero usable rows and keep the opaque fallback.
-    let (width, height) = if size.0 > 0 && size.1 > 0 && size.0 <= limit && size.1 <= limit / 2 {
+    let (width, height) = if size.0 > 0 && size.1 > 0 && size.0 <= limit / 3 && size.1 <= limit / 4
+    {
+        (size.0 * 3, size.1 * 4)
+    } else if size.0 > 0 && size.1 > 0 && size.0 <= limit && size.1 <= limit / 2 {
+        // Keep exact single-pane history even when the extra tiles do not fit.
         (size.0, size.1 * 2)
     } else {
         (1, 1)
@@ -155,6 +197,11 @@ impl crate::Renderer {
         let active = enabled
             && mode.counted()
             && hit.as_ref().is_some_and(|g| g.view.texture().height() > 1);
+        let layered = active
+            && hit.as_ref().is_some_and(|g| {
+                let t = g.view.texture();
+                t.width() == g.size.0.saturating_mul(3) && t.height() == g.size.1.saturating_mul(4)
+            });
         let fallback = if active {
             None
         } else if !enabled || mode == Mode::Legacy {
@@ -171,7 +218,10 @@ impl crate::Renderer {
             "fallback_reason":fallback,
             "measurement":"current_frame_target_availability",
             "thin_sheet": "straight_through_transmission",
-            "multiple_panes":"ordinary_taa",
+            "multiple_panes":if layered { "two_ordered_depths_dominant_reflection" } else { "ordinary_taa" },
+            "layered_target":layered,
+            "refraction":if layered { "authored_slab_offsets_live_backdrop" } else { "material_fallback" },
+            "layer_fallback":"ordinary_for_missing_backing_equal_depth_or_more_than_two",
             "front_depth_capture": hit.as_ref().is_some_and(|g| g.front.is_some()),
         })
     }

@@ -7841,12 +7841,14 @@ impl LookGpu {
     }
 
     /// A current-frame source for frosted transmission. Never sample the
-    /// render attachment in place. Only allocate when a layer requests frost.
+    /// render attachment in place. Frost and layered transmission share it.
     pub(crate) fn glass_backdrop(
         &self, size: (u32,u32), format: wgpu::TextureFormat,
         retain: impl FnOnce(&wgpu::Texture) -> Option<wgpu::TextureView>,
     ) -> Option<wgpu::TextureView> {
-        let need = self.optics_table.lock().unwrap().needs_backdrop();
+        // Layered glass replaces the live transmitted term from this same
+        // pre-glass image. Never sample an attachment or last frame's backing.
+        let need = self.optics_table.lock().unwrap().needs_backdrop() || self.sky.glass_history.counted();
         let current = self.lighting_bound.lock().unwrap().glass_backdrop.clone();
         if !need {
             if current.is_some() { self.edit_lighting(|b,_| b.glass_backdrop = None); }
