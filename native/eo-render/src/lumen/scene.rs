@@ -4,6 +4,8 @@
 mod mesh_cards;
 #[path = "scene_multiview.rs"]
 pub(crate) mod multiview;
+#[path = "scene_radio_sample.rs"]
+mod radio_sample;
 #[path = "scene_radiosity.rs"]
 pub(crate) mod radiosity;
 #[path = "scene_pages.rs"]
@@ -250,6 +252,7 @@ struct Resident {
     /// moves without any TLAS rebuild.
     candidates: Vec<Instance>,
     visibility: residency::History,
+    filter: radio_sample::Filter,
     focus: source::focus::Focus,
     multiview: Option<multiview::Pass>,
     plans: std::collections::BTreeMap<crate::rt_scene::RtKey, Arc<source::Plan>>,
@@ -809,7 +812,11 @@ impl SurfaceCache {
         }
         let pages = s.pages;
         let mut visibility = s.visibility.capture(pages);
-        if visibility != 0 && s.moving != 0 {
+        let (filter, filter_changed) = if self.radiosity_active() {
+            s.filter.update()
+        } else { (0, false) };
+        visibility |= filter;
+        if visibility & 3 != 0 && s.moving != 0 {
             visibility |= 4;
         }
         queue.write_buffer(
@@ -830,7 +837,7 @@ impl SurfaceCache {
             queue.write_buffer(
                 &self.buffer,
                 BYTES,
-                bytemuck::cast_slice(&[u32::from(new_generation) | s.visibility.indirect_veto(), bank, phase, centered]),
+                bytemuck::cast_slice(&[u32::from(new_generation) | s.visibility.indirect_veto() | (u32::from(filter_changed) << 4), bank, phase, centered]),
             );
         }
         if s.observed {
@@ -884,9 +891,11 @@ impl SurfaceCache {
     }
 
     pub(crate) fn copy_sample(&self, enc: &mut wgpu::CommandEncoder, out: &wgpu::Buffer) -> bool {
-        if out.size() != self.sample_bytes() || !self.copy_counts(enc, out, 0) {
+        if (out.size() != self.sample_bytes() && out.size() != self.shot_bytes())
+            || !self.copy_counts(enc, out, 0) {
             return false;
         }
+        self.copy_probes(enc, out);
         let extra = self.pipelines.corner_bytes;
         if extra != 0 {
             enc.copy_buffer_to_buffer(
@@ -1004,7 +1013,7 @@ impl SurfaceCache {
                             "capture_changed":t[2],"ray_changed":t[3]},
                         "uncached_hits":w[11].saturating_sub(w[12]+w[13]),
                         "integrated":w[14],"no_coverage_reason":reason(&w[24..32]),"invalidation_bits":w[15],"prior_valid":w[15]==0,
-                        "unbounded_indirect":w[15]&8!=0,"ownership_changed":w[15]&1!=0,"capture_changed":w[15]&2!=0,"ray_source_changed":w[15]&4!=0})
+                        "filter_changed":w[15]&16!=0,"unbounded_indirect":w[15]&8!=0,"ownership_changed":w[15]&1!=0,"capture_changed":w[15]&2!=0,"ray_source_changed":w[15]&4!=0})
                 });
         }
         value["radiance_cache"] = bytes.filter(|b| self.pipelines.native_cache && b.len() == COUNTER_BYTES as usize).map_or(Value::Null, |raw| {
@@ -1076,10 +1085,11 @@ impl SurfaceCache {
         "registered_sources":s.plans.values().filter(|p| !p.cards.is_empty()).count(),
         "radiosity":{"active":self.radiosity_active(),"frames":self.radiosity_active().then_some(s.frames),
              "bytes":if self.radiosity_active(){radiosity::EXTRA_BYTES}else{0},"counts":null,
-             "temporal":{"available":self.radiosity_active() && self.pipelines.visibility,
+             "filter":self.radiosity_active().then(|| s.filter.report()),
+             "temporal":{"available":self.radiosity_active() && self.pipelines.visibility && s.filter.strength()>0.,
                 "history_bytes":if self.radiosity_active(){radiosity::HISTORY_BYTES}else{0},
                 "eligible_pages":if self.radiosity_active() && s.ready {s.visibility.direct_history}else{0},
-                "fallback":if !self.radiosity_active(){Some("radiosity off")}else{fallback.or((s.visibility.reused==0).then_some("no retained page"))
+                "fallback":if !self.radiosity_active(){Some("radiosity off")}else if s.filter.strength()==0.{Some("filter disabled")}else{fallback.or((s.visibility.reused==0).then_some("no retained page"))
                     .or((s.visibility.direct_history==0).then_some("mask within bounce reach"))}},
              "support":"Spatial two-band filtering on valid card samples. Only retained static pages with unchanged capture and incoming light can average direct estimates. The previous bounce still requires an unchanged whole scene."},
         "mesh_cards":s.meshes,"rigid_dynamic":s.rigid,"supported_candidates":candidates,

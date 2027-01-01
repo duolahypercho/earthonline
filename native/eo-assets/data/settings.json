@@ -393,6 +393,15 @@
       }
     },
     {
+      "id": "lighting/radiosity",
+      "master": "setting",
+      "source": "derived: eo-render Lumen card radiosity",
+      "note": "Filter the shared bounce solver on all active card pages. A change discards the previous filtered bounce before solving again.",
+      "params": {
+        "filter": {"value": 1, "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "Spatial and temporal probe filter strength. Zero leaves card tracing and indirect integration active. Requires an active Lumen radiosity pass."}
+      }
+    },
+    {
       "id": "geometry/nanite",
       "master": "setting",
       "source": "derived: eo-render cluster_draw shared physical page pool",

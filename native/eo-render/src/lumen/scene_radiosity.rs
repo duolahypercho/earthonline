@@ -100,7 +100,8 @@ struct LcAtlas {"#,
     sh: array<LrSH,4800>,
     indirect: array<vec4f,153600>,
     direct_history: array<LrSH,4800>,
-    page_changes: array<atomic<u32>,300>,"#,
+    page_changes: array<atomic<u32>,300>,
+    sampled_probe: array<vec4u,1500>,"#,
         );
     if trace {
         source
@@ -135,7 +136,9 @@ const PROBES: u64 = TEXELS / 16;
 pub(crate) const HISTORY_BYTES: u64 = PROBES * 48;
 pub(crate) const CHANGE_BYTES: u64 = super::PAGES as u64 * 4;
 pub(crate) const CHANGES_AT: u64 = 16 + TEXELS * 32 + PROBES * 48 + 2 * TEXELS * 16 + HISTORY_BYTES;
-pub(crate) const EXTRA_BYTES: u64 = CHANGES_AT + CHANGE_BYTES;
+pub(super) const SAMPLE_AT: u64 = CHANGES_AT + CHANGE_BYTES;
+pub(super) const SAMPLE_BYTES: u64 = super::PAGES as u64 * 5 * 16;
+pub(crate) const EXTRA_BYTES: u64 = SAMPLE_AT + SAMPLE_BYTES;
 const _: () = assert!(TEXELS == 76_800 && super::RES == 16);
 
 pub(crate) struct Pipelines {
@@ -242,7 +245,8 @@ fn lr_seed(@builtin(global_invocation_id) id:vec3u) {
         lc.jitter = vec2u(0u,1u);
         atomicStore(&lc.changed,u32(look.key.y));
         atomicStore(&lc.page_changes[0],u32(look.key.y) & 6u);
-        lc.settings.z = select(0u,2u,mode>=5u);
+        lc.settings.y = 1u;
+        lc.settings.z = select(0u,2u,mode>=5u) | select(0u,0xffff0000u,mode==11u);
         lc.meshes[0].owner.z = u32(mode==7u);
     }
     let right = id.x >= 8u;
@@ -253,7 +257,7 @@ fn lr_seed(@builtin(global_invocation_id) id:vec3u) {
     t.face.z = select(0u,1u,right && mode == 2u);
     lc.texels[index] = t;
     var energy = 1.;
-    if (mode == 1u || mode==5u || mode==7u) { energy = select(.2,1.8,((id.x/4u + id.y/4u) & 1u) != 0u); }
+    if (mode == 1u || mode==5u || mode==7u || mode==11u) { energy = select(.2,1.8,((id.x/4u + id.y/4u) & 1u) != 0u); }
     if (mode == 2u && right || mode == 3u || mode==6u) { energy = 0.; }
     let prior = select(0.,1.,mode == 3u || mode == 4u || mode == 10u);
     lc.rays[index] = LrRay(vec4f(vec3f(energy),1.),vec4f(vec3f(prior),1.));
@@ -314,7 +318,7 @@ fn lr_seed(@builtin(global_invocation_id) id:vec3u) {
     let look = buffer(look::LOOK_UNIFORM_BYTES as u64, B::UNIFORM | B::COPY_DST);
     let atlas = buffer(super::BYTES + EXTRA_BYTES, B::STORAGE | B::COPY_SRC);
     let pose = buffer(16, B::STORAGE);
-    let output = buffer(16 * 48 + 256 * 16, B::COPY_DST | B::COPY_SRC);
+    let output = buffer(16 * 48 + 256 * 16 + 80, B::COPY_DST | B::COPY_SRC);
     let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &layout,
@@ -349,10 +353,15 @@ fn lr_seed(@builtin(global_invocation_id) id:vec3u) {
         let sh = super::BYTES + 16 + TEXELS * 32;
         enc.copy_buffer_to_buffer(&atlas, sh, &output, 0, 16 * 48);
         enc.copy_buffer_to_buffer(&atlas, sh + PROBES * 48, &output, 16 * 48, 256 * 16);
+        enc.copy_buffer_to_buffer(&atlas, super::BYTES + SAMPLE_AT, &output, 16 * 48 + 256 * 16, 80);
         q.submit([enc.finish()]);
         let values = bytemuck::pod_collect_to_vec::<u8, f32>(&read_buffer(&ctx, &output));
         let probes: Vec<_> = values[..16 * 12].chunks_exact(12).map(|t| t[0]).collect();
-        let texels: Vec<_> = values[16 * 12..].chunks_exact(4).map(|t| t[0]).collect();
+        let (colors, sample) = values[16 * 12..].split_at(256 * 4);
+        let texels: Vec<_> = colors.chunks_exact(4).map(|t| t[0]).collect();
+        // Fixed stratum at (9,10) belongs to probe (2,2). Compare with the
+        // current outgoing bank including darkened and disoccluded frames.
+        assert_eq!(&sample[16..], &colors[4 * 169..4 * 170]);
         (probes, texels)
     };
     let (steady, lit) = solve(0., 1.);
@@ -398,6 +407,9 @@ fn lr_seed(@builtin(global_invocation_id) id:vec3u) {
     // from the original surface stencil operating on validated history.
     let rms =
         |p: &[f32]| (p.iter().map(|x| (x / steady[0] - 1.).powi(2)).sum::<f32>() / 16.).sqrt();
+    let (raw, unfiltered) = solve(11., 0.);
+    assert!((rms(&raw) - 0.8).abs() < 1e-4);
+    assert!(unfiltered.iter().all(|v| *v > 0.));
     let cold = solve(5., 2.).0;
     let warm = solve(5., 0.).0;
     eprintln!(

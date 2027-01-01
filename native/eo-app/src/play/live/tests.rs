@@ -1399,6 +1399,22 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!((read("building/b1"), eo_assets::material_live::scoped_revision()), (own, 0));
     // Keep edits to the process's shared settings store in one test.
     check_nanite_page_capacity();
+
+    let key = "lighting/radiosity.filter";
+    let features = settings::features();
+    let row = features["list"].as_array().unwrap().iter().find(|v| v["name"] == key).unwrap();
+    assert_eq!(row["default"], 1.0);
+    assert_eq!(row["range"], json!([0.0, 1.0]));
+    assert_eq!(row["unit"], "share");
+    assert_eq!(row["scopes"], json!(["world"]));
+    let mut s = scene();
+    crate::scoped_settings::store().unwrap().set_drawn("lighting/radiosity");
+    assert!(edit(&mut s, &set("at.city/sf", json!({(key): 0.0}))).is_err());
+    assert!(edit(&mut s, &set("at.world", json!({(key): 1.1}))).is_err());
+    edit(&mut s, &set("at.world", json!({(key): 0.0}))).unwrap();
+    assert_eq!(settings::page(&format!("setting.{key}@world"), 0, None).unwrap()["value"], 0.0);
+    edit(&mut s, &set("at.world", json!({(key): null}))).unwrap();
+    assert_eq!(settings::page(&format!("setting.{key}@world"), 0, None).unwrap()["value"], 1.0);
 }
 
 fn check_nanite_page_capacity() {

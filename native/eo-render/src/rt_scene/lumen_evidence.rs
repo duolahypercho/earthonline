@@ -293,7 +293,7 @@ impl<'a> Candidate<'a> {
         let cache = scene.surface_cache.as_ref().unwrap();
         let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shot Lumen counters"),
-            size: cache.sample_bytes(),
+            size: cache.shot_bytes(),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -301,14 +301,18 @@ impl<'a> Candidate<'a> {
         ensure!(cache.copy_sample(&mut enc, &buffer),
             "Lumen counters unavailable for frame {saved}");
         ctx.queue.submit([enc.finish()]);
-        let bytes = crate::read_mapped(ctx, &buffer)?;
-        let words = validate_copy(&bytes, cache.page_count(), self.before.unwrap(), self.after.unwrap())?;
+        let readback = crate::read_mapped(ctx, &buffer)?;
+        let (bytes, probes) = readback.split_at(cache.sample_bytes() as usize);
+        let words = validate_copy(bytes, cache.page_count(), self.before.unwrap(), self.after.unwrap())?;
         // The radiance updater reads cards first. The radiosity trace has its
         // own counters, so only the remaining matches belong to the GI gather.
         out["gi_card_matches"] = (words[8] - words[34]).into();
         out["gi_trace"] = self.after.unwrap().gi.into();
-        out["surface_cache"] = cache.shot_report(&bytes);
-        attach_model(scene, &bytes, &mut out["surface_cache"]["counters"])?;
+        out["surface_cache"] = cache.shot_report(bytes);
+        if !probes.is_empty() {
+            out["surface_cache"]["radiosity"]["probes"] = cache.probe_report(probes)?;
+        }
+        attach_model(scene, bytes, &mut out["surface_cache"]["counters"])?;
         if receivers {
             out["receivers"] = coverage::report(ctx, self.renderer, &out)?;
         }

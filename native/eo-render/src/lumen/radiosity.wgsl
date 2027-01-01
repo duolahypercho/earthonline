@@ -148,10 +148,16 @@ fn lr_add(a:LrSH, b:LrSH, weight:f32) -> LrSH {
 fn lr_mean(a:LrSH, weight:f32) -> LrSH {
     return LrSH(a.red/weight,a.green/weight,a.blue/weight);
 }
+// Store the bypass share in the upper half so the original zeroed
+// directory and an unedited settings layer retain full filtering.
+fn lr_strength() -> f32 {
+    return 1. - f32(lc.settings.z >> 16u) / 65535.;
+}
 fn lr_filter(face: u32, key: vec2u, t: LcTexel) -> LrPair {
     let slot = key.y * LR_GRID + key.x;
     var result = lr_page[slot];
-    if (t.lit_depth.w < 0.) { return result; }
+    let strength = lr_strength();
+    if (t.lit_depth.w < 0. || strength == 0.) { return result; }
     let n = lr_normal(t);
     let p = lr_position(face,lr_probe_texel(key),t.lit_depth.w);
     var weight = 1.;
@@ -165,7 +171,7 @@ fn lr_filter(face: u32, key: vec2u, t: LcTexel) -> LrPair {
         if (q.lit_depth.w < 0. || q.geometry != t.geometry || any(q.face.yzw != t.face.yzw)) {continue;}
         let cosine = dot(n,lr_normal(q));
         if (cosine <= 0. || !lr_plane_weight(p,n,lr_position(face,coord,q.lit_depth.w))) {continue;}
-        let w = .5 * cosine * cosine;
+        let w = .5 * cosine * cosine * strength;
         let tap = lr_page[neighbor.y * LR_GRID + neighbor.x];
         result.direct = lr_add(result.direct,tap.direct,w);
         result.total = lr_add(result.total,tap.total,w);
@@ -183,6 +189,7 @@ fn lr_convert(@builtin(global_invocation_id) id: vec3u) {
     let fresh = atomicLoad(&lc.changed) == 0u;
     let probe = lr_probe_id(id.z,id.xy);
     var estimate: LrPair;
+    var decision = 0u;
     if (t.lit_depth.w >= 0.) {
         let n = lr_normal(t);
         let center = lr_texel_center(id.xy);
@@ -201,8 +208,8 @@ fn lr_convert(@builtin(global_invocation_id) id: vec3u) {
         // can change without a new geometry publication.
         let stable = retained && (page.slot_face & 1536u)==0u && lc.meshes[page.slot_face & 255u].owner.z==0u;
         let change = atomicLoad(&lc.page_changes[id.z]);
-        var decision = 105u;
-        if (stable) {
+        decision = 105u;
+        if (stable && lr_strength() > 0. && (lc.settings.z & 8u) == 0u) {
             decision = select(107u,106u,(change & 2u)!=0u);
             if (change==0u) {
                 // Feed one previous spatial estimate back into the same
@@ -211,11 +218,17 @@ fn lr_convert(@builtin(global_invocation_id) id: vec3u) {
                 decision = 104u;
                 let old = lc.direct_history[probe];
                 let delta = lr_add(old,estimate.direct,-1.);
-                estimate.direct = lr_add(estimate.direct,delta,.5);
-                estimate.total = lr_add(estimate.total,delta,.5);
+                estimate.direct = lr_add(estimate.direct,delta,.5 * lr_strength());
+                estimate.total = lr_add(estimate.total,delta,.5 * lr_strength());
             }
         }
         if (lc.settings.y != 0u) { atomicAdd(&lc.counts[decision],1u); }
+    }
+    if (lc.settings.y != 0u && all(id.xy == vec2u(2u))) {
+        let start = 5u * id.z;
+        lc.sampled_probe[start] = vec4u(lc.pages[id.z].slot_face,t.geometry,decision,atomicLoad(&lc.page_changes[id.z]));
+        lc.sampled_probe[start+1u] = t.face;
+        lc.sampled_probe[start+2u] = bitcast<vec4u>(t.lit_depth);
     }
     lr_page[id.y * LR_GRID + id.x] = estimate;
     workgroupBarrier();
@@ -237,8 +250,9 @@ fn lr_integrate(@builtin(global_invocation_id) id: vec3u) {
     let dst = lc.bank * LR_TEXELS + texel;
     let t = lc.texels[texel];
     var result = vec4f(0.);
+    var p = vec3f(0.);
     if (t.lit_depth.w >= 0.) {
-        let p = lr_position(id.z,id.xy,t.lit_depth.w);
+        p = lr_position(id.z,id.xy,t.lit_depth.w);
         let n = lr_normal(t);
         let x = vec2u(max(vec2i(id.xy) - vec2i(lr_probe_texel(vec2u(0u))),vec2i(0)));
         let start = x / LR_STRIDE;
@@ -270,4 +284,9 @@ fn lr_integrate(@builtin(global_invocation_id) id: vec3u) {
     }
     // Clear invalidated texels too, so neither face can retain stale energy.
     lc.indirect[dst] = result;
+    if (lc.settings.y != 0u && all(id.xy == lr_probe_texel(vec2u(2u)))) {
+        let start = 5u * id.z;
+        lc.sampled_probe[start+3u] = bitcast<vec4u>(vec4f(p,1.));
+        lc.sampled_probe[start+4u] = bitcast<vec4u>(result);
+    }
 }
