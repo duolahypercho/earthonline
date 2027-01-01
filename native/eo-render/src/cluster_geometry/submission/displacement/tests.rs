@@ -234,7 +234,10 @@ fn nanite_displacement_matches_parallax_and_moves_the_true_silhouette_gpu() {
     let table = views::collect(&mesh, &scene.objects, true, |id, obj, leaves| {
         rays.add(id, obj, leaves, &scene.indices, &[], &mut Vec::new())
             .unwrap();
-        for &(c, offsets) in leaves {
+        for &(c, faces) in leaves {
+            let views::Faces::Offsets(offsets) = faces else {
+                panic!("eager displacement cook must expose every original face");
+            };
             for &i in offsets {
                 ray_indices.extend_from_slice(&scene.indices[i as usize..][..3]);
             }
