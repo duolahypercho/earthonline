@@ -525,6 +525,12 @@ fn ls_vehicles(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (m.model_class != LS_VEHICLE || !ls_carries_lamps(m) || (a.flags & 16384u) != 0u || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0)) {
         return;
     }
+    // Match lights_agents before competing for a limited shadow slot.
+    // A single intact beam still needs the shared vehicle map.
+    if (LS_CAR_BEAMS && ((a.flags & LS_HEAD_MODE) == LS_DRIVEN
+            || (a.flags & LS_FRONT_BROKEN) == LS_FRONT_BROKEN)) {
+        return;
+    }
     let d = distance(a.pos, skyu.eye.xyz);
     if (d > lt.scale.w + 20.0) {
         return;

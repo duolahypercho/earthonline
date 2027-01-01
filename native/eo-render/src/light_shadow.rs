@@ -364,7 +364,15 @@ pub fn compute_source() -> String {
 }
 
 fn compute_source_for(records: RecordLayout) -> String {
-    format!("{}\n{}\n{}\n{}\n{}", crate::wgsl!("sky_common.wgsl"), crate::sky::sea_wgsl(), constants_wgsl(records), crate::shop_lights::wgsl() + &crate::sky::lamp_bounce_wgsl() + &crate::sky::night_kinds_wgsl(), crate::wgsl!("light_shadow.wgsl"))
+    compute_source_for_beams(records, crate::lamp_beams::on())
+}
+
+fn compute_source_for_beams(records: RecordLayout, car_beams: bool) -> String {
+    use crate::lamp_beams::{AUTO, BROKEN_SHIFT, DRIVEN, HIGH, LOW};
+    let mode = DRIVEN | LOW | HIGH | AUTO;
+    let both_broken = 3u32 << BROKEN_SHIFT;
+    let beams = format!("const LS_CAR_BEAMS: bool = {car_beams};\nconst LS_HEAD_MODE: u32 = {mode}u;\nconst LS_DRIVEN: u32 = {DRIVEN}u;\nconst LS_FRONT_BROKEN: u32 = {both_broken}u;");
+    format!("{}\n{}\n{}\n{}\n{}\n{}", crate::wgsl!("sky_common.wgsl"), crate::sky::sea_wgsl(), constants_wgsl(records), crate::shop_lights::wgsl() + &crate::sky::lamp_bounce_wgsl() + &crate::sky::night_kinds_wgsl(), beams, crate::wgsl!("light_shadow.wgsl"))
 }
 
 /// The depth passes' WGSL for one kind of caster: "clear" / "city" (the
@@ -2407,6 +2415,78 @@ mod tests {
         // the city shader with the lookup compiled in and out
         validate("city", &crate::look::city_shader_source());
         validate("far", &crate::look::city_shader_source_far());
+    }
+
+    // Dispatch the real candidate pass before its single-slot selection.
+    // A closer dark car must not displace a working pair or a single beam.
+    #[test]
+    fn local_shadow_headlight_candidates_follow_the_live_switch_gpu() {
+        use crate::lamp_beams::{AUTO, BROKEN_SHIFT, DRIVEN, HIGH, LOW, SIDE};
+        use wgpu::BufferUsages as U;
+        use wgpu::util::DeviceExt;
+        let options = crate::GpuOptions::default();
+        let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&options), None, options) else {
+            eprintln!("no GPU adapter for headlight candidates");
+            return;
+        };
+        let d = &ctx.device;
+        let flags = [
+            DRIVEN, DRIVEN | SIDE, DRIVEN | LOW | (3 << BROKEN_SHIFT),
+            DRIVEN | LOW | (1 << BROKEN_SHIFT), DRIVEN | HIGH, DRIVEN | AUTO, 0,
+            eo_agents::CAR_EMPTY,
+        ];
+        let cars = std::array::from_fn::<_, 8, _>(|i| eo_agents::GpuAgent {
+            pos: [0., 0., -(i as f32 + 1.)], scale: 1., rot: [0., 0., 0., 1.],
+            flags: flags[i], ..Default::default()
+        });
+        let n = cars.len() as u32;
+        let make = |usage, contents: &[u8]| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, usage, contents });
+        // Zero camera axes place all candidates at the centre of the cluster test.
+        let sky = make(U::UNIFORM, bytemuck::bytes_of(&crate::sky::SkyUniform::zeroed()));
+        let mut gather = [0u32; 32];
+        gather[1] = n;
+        gather[3] = 1;
+        gather[5] = 1f32.to_bits();
+        gather[7] = 45f32.to_bits();
+        let gather = make(U::UNIFORM, bytemuck::cast_slice(&gather));
+        let mut params = vec![0u8; size_of::<LsParams>()];
+        params[..size_of::<LsHeader>()].copy_from_slice(bytemuck::bytes_of(&LsHeader {
+            counts: [0, 0, n, 2], tiles: [0, 0, 1, 1], ..Default::default()
+        }));
+        let header = make(U::UNIFORM, &params);
+        let instances = make(U::STORAGE, bytemuck::cast_slice(&cars));
+        let model = make(U::STORAGE, bytemuck::bytes_of(&eo_agents::GpuModel::default()));
+        for enabled in [false, true] {
+            let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None, source: wgpu::ShaderSource::Wgsl(compute_source_for_beams(RecordLayout::LEGACY, enabled).into()),
+            });
+            let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None, layout: None, module: &shader, entry_point: Some("ls_vehicles"),
+                compilation_options: Default::default(), cache: None,
+            });
+            let candidates = make(U::STORAGE | U::COPY_SRC, &[0; 8 * CAND_CAP as usize]);
+            let lists = make(U::STORAGE | U::COPY_SRC, &[0; 4 * LISTS_WORDS as usize]);
+            let entries = [(0, &sky), (1, &gather), (2, &header), (10, &candidates), (11, &lists), (18, &instances), (19, &model)]
+                .map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() });
+            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipe.get_bind_group_layout(0), entries: &entries });
+            let read = d.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size: 4 + 8 * u64::from(n), usage: U::COPY_DST | U::MAP_READ, mapped_at_creation: false,
+            });
+            let mut enc = d.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipe);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            enc.copy_buffer_to_buffer(&lists, 4 * u64::from(CAND_WORD), &read, 0, 4);
+            enc.copy_buffer_to_buffer(&candidates, 0, &read, 4, 8 * u64::from(n));
+            ctx.queue.submit([enc.finish()]);
+            let words: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+            let mut owners: Vec<_> = words[1..].chunks_exact(2).take(words[0] as usize).map(|p| p[1]).collect();
+            owners.sort_unstable();
+            assert_eq!(owners, if enabled { vec![3, 4, 5, 6] } else { vec![0, 1, 2, 3, 4, 5, 6] });
+        }
     }
 
     #[test]

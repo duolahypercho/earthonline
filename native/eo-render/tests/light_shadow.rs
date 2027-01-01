@@ -307,3 +307,93 @@ fn off_the_passes_never_run_and_nothing_is_made() {
     assert_eq!(r.light_shadow.stats(), light_shadow::LightShadowStats::default());
     assert!(r.light_shadow.readback(&ctx).is_none());
 }
+
+/// Two cars compete for one beam tile. The same moving lamp tile serves
+/// changing positions while the static maps remain keyed by the lamp head.
+#[test]
+fn local_shadow_atlas_follows_the_current_vehicle_and_lamp_gpu() {
+    use eo_render::look::{ShaderFeatures, with_shader_features};
+    let ctx = ctx();
+    let lighting = LightingOptions { light_shadows: 1, light_shadow_moving: true, headlight_shadows: 1, ..LightingOptions::OFF };
+    let options = LookOptions { lighting, virtual_shadow_maps: true, ao: false, ..Default::default() };
+    with_shader_features(ShaderFeatures::of(&options, false, false, false), || {
+        let mut r = renderer(&ctx, lighting, &[BOX], eo_sky::Kind::Clear);
+        let on = LookOptions { virtual_shadow_maps: true, ..r.look.options };
+        r.look.set_options(&ctx.device, on);
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let lib = eo_agents::library::Library::load(&paths.repo_root, Some(&eo_assets::default_cache_dir())).unwrap();
+        r.attach_agents(&ctx, &lib).unwrap();
+        let car = |x, z| eo_agents::GpuAgent {
+            pos: [x, 0., z], model: lib.model("sedan").unwrap(), rot: [0., 1., 0., 0.],
+            color: 0xff80_8080, scale: 1., speed: 3., ..Default::default()
+        };
+        let f = frame(&ctx);
+        let cam = Camera::new(Vec3::new(0., 8., 0.), 0., -0.5, W as f32 / H as f32);
+        let layout = light_shadow::Layout::of(&lighting).unwrap();
+        let shadow = &r.light_shadow;
+        let agents = r.agents.get().unwrap();
+        r.look.sky.set_lamps(&ctx.queue, &[street_lamp(HEAD)]);
+        draw(&ctx, &r, &f, &cam, None);
+        let bytes = shadow.bytes();
+        assert!(bytes > 0 && bytes <= layout.bytes());
+        let mut original = None;
+        for (i, (lamp, owner)) in [(HEAD, Some(0usize)), (HEAD + Vec3::X, Some(1)), (HEAD, None), (HEAD, Some(0))]
+            .into_iter().enumerate()
+        {
+            let mut cars = [car(-3., -8.), car(3., -13.)];
+            if owner == Some(1) {
+                cars[0].pos[2] = -15.;
+                cars[1].pos[2] = -7.;
+            } else if owner.is_none() {
+                for a in &mut cars {
+                    a.flags = eo_agents::CAR_EMPTY;
+                    a.speed = 0.;
+                }
+            }
+            agents.upload(&ctx.queue, &cars);
+            r.look.sky.set_lamps(&ctx.queue, &[street_lamp(lamp)]);
+            let capture = light_shadow::AtlasCandidate::begin(&r, i);
+            draw(&ctx, &r, &f, &cam, None);
+            let report = capture.read(&ctx, i).unwrap();
+            assert_eq!(report["status"], "measured", "{report}");
+            assert_eq!(shadow.bytes(), bytes);
+            assert_eq!(report["lamp_assignments"], 1);
+            assert_eq!(report["selected_lamps"][0]["head_m"], serde_json::json!(lamp.to_array()));
+            assert_eq!(report["selected_lamps"][0]["selected_tile"], layout.lamps);
+            assert_eq!(report["new_lamp_maps"], u32::from(i == 1));
+            let tiles = report["tiles"].as_array().unwrap();
+            let moving = tiles.iter().find(|t| t["class"] == "moving_lamp").unwrap();
+            assert_eq!(moving["origin_m"], serde_json::json!(lamp.to_array()));
+            assert!(moving["nonclear_texels"].as_u64().unwrap() > 0);
+            let beam = tiles.iter().find(|t| t["class"] == "headlight");
+            if let Some(owner) = owner {
+                let beam = beam.expect("the nearest car needs a map");
+                assert_eq!(beam["tile"], layout.lamps + layout.moving);
+                assert_eq!(beam["vehicle"], owner);
+                assert_eq!(report["headlamp_assignments"], 2);
+                assert!(beam["nonclear_texels"].as_u64().unwrap() > 0);
+                let words = &report["headlamp_pairs"][0]["agent_words"];
+                for (j, coord) in cars[owner].pos.iter().enumerate() {
+                    assert_eq!(words[j], coord.to_bits());
+                }
+                let depth = beam["depth_checksum"].as_u64().unwrap();
+                match i {
+                    0 => original = Some(depth),
+                    1 => assert_ne!(original, Some(depth), "new owner retained the previous depth"),
+                    3 => assert_eq!(original, Some(depth), "returning owner did not recover its depth"),
+                    _ => unreachable!(),
+                }
+            } else {
+                assert!(beam.is_none());
+                assert_eq!(report["headlamp_assignments"], 0);
+                assert_eq!(report["headlight_candidates"], 0);
+            }
+        }
+        eprintln!("local shadow owners 0, 1, none, 0. Atlas bytes {bytes}, device ray queries {}",
+            ctx.device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY));
+        r.look.set_options(&ctx.device, LookOptions { lighting: LightingOptions::OFF, ..on });
+        draw(&ctx, &r, &f, &cam, None);
+        assert_eq!(r.light_shadow.bytes(), 0);
+        assert!(r.light_shadow.readback(&ctx).is_none());
+    });
+}
