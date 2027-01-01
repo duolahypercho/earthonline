@@ -87,7 +87,10 @@ class Restarts(unittest.TestCase):
         self.host.env = {"EO_COMPACT_AGENT_PIPELINES": "1"}
         snap = game.save_scene(self.home, self.scene)
         with patch.object(self.host, "ask", return_value=features), patch.object(self.host, "save", return_value=snap), patch.object(self.host, "swap") as swap:
-            result = self.host.configure_rendering({"launch": "one", "render_flags": {"lighting.rt_reflect": True, "rail_lighting": True}, "require_full": True})
+            result = self.host.configure_rendering({"launch": "one", "actor": "player", "request_id": "ui1",
+                                                    "render_flags": {"lighting.rt_reflect": True, "rail_lighting": True}, "require_full": True})
+        receipt = json.loads((self.home / "rendering-result.json").read_text())
+        self.assertEqual((receipt["request_id"], receipt["actor"]), ("ui1", "player"))
         self.assertEqual(result["state"], "applied")
         self.assertIn("--rt-reflect", self.host.command)
         self.assertEqual(self.host.command[-1], "--rt-reflect")

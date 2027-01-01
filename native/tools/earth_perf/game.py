@@ -567,6 +567,7 @@ class Supervisor:
             hold.unlink(missing_ok=True)
         from . import sync
         result["request_id"] = config.get("request_id")
+        result["actor"] = config.get("actor")
         sync.save(self.home / "rendering-result.json", result)
         return result
 
