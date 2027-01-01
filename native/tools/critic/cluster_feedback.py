@@ -620,6 +620,36 @@ def camera_material(c):
     return counts
 
 
+def camera_winners(c):
+    """A full hardware replay exists only for an explicitly observed hybrid draw."""
+    runtime = (c.get("nanite_pages") or {}).get("runtime") or {}
+    w = runtime.get("winner_comparison")
+    if w is None:
+        return None
+    feedback = runtime["feedback"]
+    check(feedback["state"] == "measured" and c["submitted_serial"] == c["consumed_serial"]
+          == feedback["source_serial"] == feedback["submitted_serial"] == feedback["consumed_serial"],
+          "stale camera comparison")
+    width, height = w["extent"]
+    check(all(type(n) is int and n > 0 for n in (width, height)), "invalid camera extent")
+    check(w["issued_overflow"] is False, "camera comparison overflow")
+    differences = ("missing unexpected invalid face_mismatches depth_bit_mismatches object_mismatches "
+                   "material_mismatches different_pixels kit_stamp_mismatch kit_incomplete_at_equal_depth")
+    bad = {k: w[k] for k in differences.split() if type(w[k]) is not int or w[k] != 0}
+    check(not bad and w["witness"] is None, f"camera winner mismatch {bad}, witness {w['witness']}")
+    counts = {f"{kind}_{z}": w[kind][z] for kind in ("tiny", "retained_hardware", "kit_completed")
+              for z in ("equal", "nearer", "behind")}
+    counts.update({k: w[k] for k in ("hybrid_covered", "reference_covered")})
+    check(all(type(n) is int and 0 <= n <= width*height for n in counts.values()), "invalid camera coverage")
+    total = 0
+    for z in ("equal", "nearer", "behind"):
+        matched = w["tiny"][z] + w["retained_hardware"][z]
+        check(w["kit_completed"][z] <= matched, "unmatched shader completion")
+        total += matched
+    check(total == w["hybrid_covered"] == w["reference_covered"], "unbalanced camera winners")
+    return counts
+
+
 def camera_partition(c, mesh, unsupported):
     """Account for each sampled input before culling, including unused bank holes."""
     if "clip_planes" not in c or not mesh:
@@ -879,6 +909,8 @@ def validate(path, args):
     checked = projected = 0
     physical_keys = set()
     bank_history = {}
+    matches = Counter()
+    comparisons = 0
     partitions = material_frames = 0
     materials = Counter()
     reasons = Counter()
@@ -918,6 +950,10 @@ def validate(path, args):
             else:
                 unsupported.add("frame serial")
             scale = camera(doc, frame, args.render_height or doc["height"])
+            winners = camera_winners(c)
+            if winners is not None:
+                comparisons += 1
+                matches.update(winners)
             material = camera_material(c)
             if material is not None:
                 materials.update(material)
@@ -957,6 +993,8 @@ def validate(path, args):
     print(f"{'PASS' if complete else 'PARTIAL'} {path.name} reprojected={projected}"
           f" frames_checked={checked}/{len(frames)} mixed_frames={len(mixed)}"
           f" first_mixed={mixed[0] if mixed else '-'} samples={dict(counts)}")
+    if comparisons:
+        print(f"  hardware_replay_frames={comparisons}/{len(frames)} matches={dict(matches)}")
     if materials:
         print(f"  compute_compared_frames={material_frames}/{len(frames)} material={dict(materials)}")
     if partitions:

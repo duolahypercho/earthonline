@@ -11,6 +11,31 @@ import nanite_play as play
 
 
 class Feedback(unittest.TestCase):
+    def test_hardware_replay_accounts_for_all_exact_winners_and_rejects_stale_or_missing_pixels(self):
+        active = dict(state="measured", source_serial=2, submitted_serial=2, consumed_serial=2)
+        runtime = dict(feedback=active)
+        c = dict(submitted_serial=2, consumed_serial=2, nanite_pages=dict(runtime=runtime))
+        self.assertIsNone(replay.camera_winners(c))
+        w = dict(extent=[5, 2], issued_overflow=False, hybrid_covered=9, reference_covered=9,
+                 missing=0, unexpected=0, invalid=0, face_mismatches=0, depth_bit_mismatches=0,
+                 object_mismatches=0, material_mismatches=0, different_pixels=0, witness=None,
+                 kit_stamp_mismatch=0, kit_incomplete_at_equal_depth=0,
+                 tiny=dict(equal=1, nearer=1, behind=0), retained_hardware=dict(equal=6, nearer=1, behind=0),
+                 kit_completed=dict(equal=2, nearer=1, behind=0))
+        runtime["winner_comparison"] = w
+        self.assertEqual(replay.camera_winners(c)["tiny_equal"], 1)
+        for patch in (dict(material_mismatches=1), dict(missing=1), dict(issued_overflow=True),
+                      dict(depth_bit_mismatches=1), dict(kit_stamp_mismatch=1),
+                      dict(kit_completed=dict(equal=8, nearer=0, behind=0)),
+                      dict(reference_covered=8), dict(witness=dict(xy=[1, 2]))):
+            runtime["winner_comparison"] = dict(w, **patch)
+            with self.assertRaises(ValueError):
+                replay.camera_winners(c)
+        runtime["winner_comparison"] = w
+        active["source_serial"] = 1
+        with self.assertRaisesRegex(ValueError, "stale camera"):
+            replay.camera_winners(c)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
