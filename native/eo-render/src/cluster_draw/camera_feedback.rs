@@ -148,6 +148,7 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
         };
         up.camera_pages = kit::ModelPages::cook(
             &up, o.first_index, &Default::default(), &Default::default(),
+            |part| crate::authored::model_primitive("model.glb", "placement", &"a7".repeat(32), part, 4, 0),
         );
         assert!(up.camera_pages.is_some(), "the real worker cook must produce a paged parent");
         Some(up)
@@ -371,6 +372,9 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
         assert!(draw.stats().uploaded_pages > 0);
         assert!(draw.roster()["active"].as_array().unwrap().iter().any(|row| {
             row["object"] == MODEL && row["source"] == "Model" && row["model_cook"]["path"] == "paged"
+                && row["model_cook"]["asset"]["scene_id"] == MODEL
+                && row["model_cook"]["asset"]["original_material"] == 4
+                && row["model_cook"]["asset"]["resolved_material"] == 0
         }));
         assert_eq!(frame(1, 0, 0), (ordinary(footprint, BOX), 1));
         if crate::hlod::HlodOptions::from_env().on {

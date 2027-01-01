@@ -897,6 +897,31 @@ pub struct ArenaBase {
     pub object: u32,
 }
 
+/// Use the asset revision and the placed record, independent of load order,
+/// worker count, arena relocation or the index assigned by this camera.
+pub(crate) fn model_primitive(
+    source: &str, record: &str, sha256: &str, part: usize, original: u32, resolved: u32,
+) -> Option<crate::cluster_geometry::submission::Primitive> {
+    use crate::cluster_geometry::submission::{Key, Primitive};
+    use sha2::{Digest, Sha256};
+    if record.trim().is_empty() || sha256.len() != 64 || !sha256.is_ascii() {
+        return None;
+    }
+    let mut revision = [0u8; 32];
+    for (i, byte) in revision.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&sha256[2 * i..2 * i + 2], 16).ok()?;
+    }
+    let object = u64::from_le_bytes(Sha256::digest(record.as_bytes())[..8].try_into().ok()?);
+    Some(Primitive {
+        key: Key { source: source.into(), object, part: part.try_into().ok()? },
+        revision,
+        scene_id: 0, // single local part, replaced by the live slot on admission
+        original_material: original,
+        resolved_material: resolved,
+        rigid: true,
+    })
+}
+
 /// A model ready to be written into its reserved slot.
 pub struct ModelUpload {
     // Owned by this upload until the final arena addresses are assigned.
@@ -1190,6 +1215,13 @@ impl Streamer {
                             if let Some(budget) = &page_budget {
                                 up.camera_pages = crate::cluster_draw::kit::ModelPages::cook(
                                     &up, base.index + building.slot.index_offset, &set.materials, budget,
+                                    |part| {
+                                        let original = model.parts.get(part)?.material;
+                                        model_primitive(
+                                            &building.asset.url, &building.record_key, &building.asset.sha256,
+                                            part, original, *building.material_map.get(original as usize)?,
+                                        )
+                                    },
                                 );
                             }
                             Ok(up)

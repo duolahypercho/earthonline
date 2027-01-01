@@ -3,7 +3,7 @@
 //! a cooked candidate never makes a resident building undiscoverable.
 use super::*;
 use crate::{
-    cluster_geometry::submission::moves_in_shader,
+    cluster_geometry::submission::{Primitive, moves_in_shader},
     kit::{GROUP_KIND_CLAIMED, KitSet, PackBuilding},
     scene::{LOD_ALWAYS, LOD_FAR, LOD_KIT_BOX, LOD_LANDMARK_NEAR, LOD_NEAR},
 };
@@ -100,6 +100,7 @@ struct Block {
 
 pub(super) struct Source {
     pub(super) check: CookCheck,
+    registration: Option<Box<Primitive>>,
     kind: ObjectKind,
     min: Vec3,
     max: Vec3,
@@ -219,6 +220,7 @@ impl Source {
         }
         Some(Self {
             check: CookCheck::new("not_near"),
+            registration: None,
             kind,
             min,
             max,
@@ -569,6 +571,7 @@ impl Drop for Permit {
 }
 
 pub(crate) struct ModelPages {
+    registration: Primitive,
     part: usize,
     signature: [u8; 32],
     mesh: Arc<Cooked>,
@@ -602,8 +605,9 @@ impl ModelPages {
         upload: &crate::authored::ModelUpload, base: u32,
         materials: &crate::authored::MaterialTable,
         budget: &Arc<std::sync::atomic::AtomicUsize>,
+        register: impl FnOnce(usize) -> Option<Primitive>,
     ) -> Option<Self> {
-        use crate::cluster_geometry::{cook_nanite_cached, submission::opaque_material};
+        use crate::cluster_geometry::submission::{validate_and_cook, opaque_material};
         use std::sync::atomic::Ordering::Relaxed;
         // A single bounded part per upload. Other parts retain their own
         // exact routes, including glass, masks and independent LOD owners.
@@ -618,11 +622,12 @@ impl ModelPages {
         let mut local = *object;
         local.first_index = 0;
         local.base_vertex = 0;
-        let id = local.material as usize;
-        let uv = materials.gpu[id].flags & crate::authored::F_UV0_MAPS != 0
-            || (materials.gltf_materials && materials.uses_gltf_uv0(id));
-        let mesh = cook_nanite_cached(
-            &upload.vertices, indices, &[local], &[0], None, if uv { &[0] } else { &[] },
+        let registration = register(part)?;
+        if registration.key.part as usize != part || registration.scene_id != 0 {
+            return None;
+        }
+        let (_, mesh) = validate_and_cook(
+            &upload.vertices, indices, &[local], materials, std::slice::from_ref(&registration), None, true,
         ).ok()?;
         if !mesh.page_report.applied || mesh.pages.is_empty() || mesh.object_ids != [0]
             || !mesh.extra_vertices.is_empty() || capacity_failure(&mesh, true, true).is_some()
@@ -632,6 +637,7 @@ impl ModelPages {
             return None;
         }
         Some(Self {
+            registration,
             part,
             signature: model_signature(local.material, &upload.vertices, indices)?,
             mesh: Arc::new(mesh),
@@ -665,6 +671,9 @@ impl PendingModel {
                         materials: vec![o.material; p.mesh.clusters.len()],
                         mesh: p.mesh.clone(),
                     });
+                    let mut registration = p.registration.clone();
+                    registration.scene_id = id;
+                    source.registration = Some(Box::new(registration));
                     source.check = CookCheck::new("cooked_paged");
                 } else {
                     source.check = CookCheck::new("changed_upload");
@@ -797,7 +806,16 @@ impl Catalog {
             }
             reason => reason,
         });
+        let asset = source.registration.as_ref().map(|p| {
+            serde_json::json!({
+                "source": p.key.source.as_ref(), "object": format!("{:016x}", p.key.object),
+                "part": p.key.part, "scene_id": p.scene_id,
+                "revision": p.revision.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                "original_material": p.original_material, "resolved_material": p.resolved_material,
+            })
+        });
         Some(serde_json::json!({
+            "asset": asset,
             "path": path, "worker_result": check.reason, "replay_reason": replay_reason,
             "observed": (check.limit != 0).then_some(check.observed),
             "limit": (check.limit != 0).then_some(check.limit),
@@ -1237,6 +1255,10 @@ mod tests {
     use super::*;
     use crate::kit::{Pack, PackBuilding, PackSource, RUNG_MID};
 
+    fn register_model(part: usize) -> Option<Primitive> {
+        crate::authored::model_primitive("mesh.glb", "placed-42", &"5a".repeat(32), part, 8, 0)
+    }
+
     fn streamed_model() -> crate::authored::ModelUpload {
         let n = 32u32;
         let mut vertices = Vec::new();
@@ -1274,7 +1296,7 @@ mod tests {
     fn camera_model_pages_wait_for_residency_and_fresh_near_vote_after_relocation() {
         let mut up = streamed_model();
         let budget = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let pages = ModelPages::cook(&up, 900, &Default::default(), &budget).unwrap();
+        let pages = ModelPages::cook(&up, 900, &Default::default(), &budget, register_model).unwrap();
         assert_eq!(pages.part, 1);
         // Both offsets can change after the worker finishes.
         up.objects[1].first_index = 103;
@@ -1301,6 +1323,11 @@ mod tests {
         let status = roster.catalog.cook_status(11, *owner, c, ObjectKind::Model).unwrap();
         assert_eq!(status["path"], "paged");
         assert_eq!(status["worker_result"], "cooked_paged");
+        assert_eq!(status["asset"]["part"], 1);
+        assert_eq!(status["asset"]["scene_id"], 11);
+        assert_eq!(status["asset"]["revision"], "5a".repeat(32));
+        assert_eq!(status["asset"]["original_material"], 8);
+        assert_eq!(status["asset"]["resolved_material"], 0);
         let m = &c.mesh;
         let pinned: u32 = m.clusters.iter().filter(|c| c.parent == 0).map(|c| c.coarse_count).sum();
         assert!(pinned > 0 && pinned < up.objects[1].index_count);
@@ -1320,16 +1347,44 @@ mod tests {
     }
 
     #[test]
+    fn camera_model_pages_require_the_placed_asset_and_direct_uv_contract() {
+        use crate::authored::{F_UV0_MAPS, MaterialTable, model_primitive};
+        let mut up = streamed_model();
+        let mut materials = MaterialTable::default();
+        let budget = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let revision = "5a".repeat(32);
+        let first = register_model(1).unwrap();
+        let other = model_primitive("mesh.glb", "placed-43", &revision, 1, 8, 0).unwrap();
+        assert_eq!(first.revision, other.revision);
+        assert_ne!(first.key, other.key);
+        assert!(model_primitive("mesh.glb", "placed-42", "bad", 1, 8, 0).is_none());
+        assert!(ModelPages::cook(&up, 900, &materials, &budget, |i| {
+            model_primitive("mesh.glb", "placed-42", &revision, i, 8, 1)
+        }).is_none(), "material rebinding requires a fresh registration");
+        up.objects[1].min[0] += 1.;
+        assert!(ModelPages::cook(&up, 900, &materials, &budget, register_model).is_none());
+        up.objects[1].min[0] -= 1.;
+        materials.gpu[0].flags |= F_UV0_MAPS;
+        // A non-finite half denotes a pair of UV sets, never an inline UV.
+        up.vertices[0].color = 0x7c00_0001;
+        assert!(ModelPages::cook(&up, 900, &materials, &budget, register_model).is_none());
+        let exact = PendingModel::prepare(10, &up.objects, &up.vertices, &up.indices, 900, None, |_| true);
+        assert_eq!(exact.parts.len(), 1);
+        assert_eq!(exact.parts[0].1.draw_count(), up.objects[1].index_count);
+        assert_eq!(budget.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn camera_model_pages_reject_changed_uploads_and_preserve_exact_fallback() {
         let mut up = streamed_model();
         let mut materials = crate::authored::MaterialTable::default();
         let budget = Arc::new(std::sync::atomic::AtomicUsize::new(OFFERS));
-        assert!(ModelPages::cook(&up, 900, &materials, &budget).is_none());
+        assert!(ModelPages::cook(&up, 900, &materials, &budget, register_model).is_none());
         budget.store(0, std::sync::atomic::Ordering::Relaxed);
         materials.gpu[0].flags |= crate::authored::F_GLASS;
-        assert!(ModelPages::cook(&up, 900, &materials, &budget).is_none());
+        assert!(ModelPages::cook(&up, 900, &materials, &budget, register_model).is_none());
         materials.gpu[0].flags &= !crate::authored::F_GLASS;
-        let pages = ModelPages::cook(&up, 900, &materials, &budget).unwrap();
+        let pages = ModelPages::cook(&up, 900, &materials, &budget, register_model).unwrap();
         up.vertices[0].pos[0] -= 1.;
         let pending = PendingModel::prepare(
             10, &up.objects, &up.vertices, &up.indices, 900, Some(pages), |_| true,
