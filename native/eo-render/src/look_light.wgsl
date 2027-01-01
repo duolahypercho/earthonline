@@ -1031,8 +1031,10 @@ fn lk_clip_shadow(world: vec3f, ng: vec3f, soft: bool, fallback: f32) -> f32 {
     let fine = lk_clip_from(world, ng, soft, level);
     var v = select(fallback, fine.x, fine.x >= 0.);
     let blend = lk_smooth(-0.25, 0., t - f32(level));
-    if (blend > 0.) {
-        let next = lk_clip_from(world, ng, soft, max(level + 1u, u32(fine.y)));
+    // If the search already advanced, the next level resolves to the
+    // same page (or the same cascade miss). Reuse its filtered visibility.
+    if (blend > 0. && fine.y == f32(level)) {
+        let next = lk_clip_from(world, ng, soft, level + 1u);
         v = mix(v, select(fallback, next.x, next.x >= 0.), blend);
     }
     return v;

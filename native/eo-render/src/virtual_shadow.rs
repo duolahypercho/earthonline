@@ -35,6 +35,15 @@ pub(crate) fn supported(options: &look::LookOptions) -> bool {
     options.virtual_shadow_maps && options.shadows && options.shadow_map >= 2048
 }
 
+/// The input is the entire C0 command list, including casters that turn out
+/// to overflow a page. Only the output list is capped at COMMANDS. Fixed-slot
+/// input can have its sole live command at the very end of the object table.
+fn page_limits(objects: u32, compact: bool, bound: Option<u32>) -> (u32, u32) {
+    let input = if compact { bound.unwrap_or(objects).min(objects) } else { objects };
+    let output = bound.unwrap_or(COMMANDS).min(COMMANDS);
+    (input.div_ceil(64), output)
+}
+
 fn cull_source() -> String {
     format!(
         "{}\n{}",
@@ -180,7 +189,11 @@ impl State {
     fn begin_frame(&mut self, current: Option<Frame>) -> u64 {
         self.encoded = None;
         if let Some(frame) = current {
-            if self.previous.is_some_and(|last| frame.cut(last)) {
+            if self.previous.is_some_and(|last| frame.clip != last.clip) {
+                // A feedback cell changes world span when the page layout
+                // switches. Retire queued votes as well as cached depths.
+                self.drop_for("page layout changed");
+            } else if self.previous.is_some_and(|last| frame.cut(last)) {
                 self.drop_for("camera cut");
             }
             self.previous = Some(frame);
@@ -543,20 +556,22 @@ impl Renderer {
             written: [0; SLOTS],
         };
         let mut views = [[0f32; 64]; SLOTS];
+        let mut held = keeping.filter(|_| !plan.pages.is_empty()).map(|b| {
+            let planes = self.look.shadow_cull_planes().0;
+            (b.lock().unwrap(), planes)
+        });
         for page in &mut plan.pages {
             let i = page.slot;
             let view = page.view(&frame, maps.tile);
             let mut stale = page.redraw;
-            if let Some(b) = keeping {
+            if let Some((b, planes)) = &mut held {
                 // every input of the depth: the matrix and copy step's bits,
                 // the pipeline, and what the bounds' copy says would be drawn
                 let mut words = [0u32; 17];
                 for (w, v) in words.iter_mut().zip(view.as_flattened().iter().chain([&frame.copy_step])) {
                     *w = v.to_bits();
                 }
-                let planes = self.look.shadow_cull_planes().0;
-                let mut b = b.lock().unwrap();
-                stale |= !b.page_unchanged(i, words, frame.sloped, &planes[..6]);
+                stale = stale || !b.page_unchanged(i, words, frame.sloped, &planes[..6]);
                 if stale {
                     b.page_drawn(i, words, frame.sloped, &planes[..6]);
                 }
@@ -572,6 +587,7 @@ impl Renderer {
             views[i][16] = frame.copy_step;
             views[i][17] = u32::from(page.redraw) as f32;
         }
+        drop(held);
         views[0][18] = u32::from(self.compact) as f32;
         st.pending = Some(ticket);
         for (row, rows) in page_rows(&plan, frame.clip) {
@@ -590,6 +606,12 @@ impl Renderer {
                 b.forget_pages();
             }
         }
+        let (cull_groups, commands) = if redraws == 0 {
+            (0, 0)
+        } else {
+            let bound = self.page_caster_bound(redraws as u32, COMMANDS);
+            page_limits(self.object_count, self.compact, bound)
+        };
         let reason = if excluded.invalid {
             Some("invalid_c0_projection")
         } else if excluded.cells > 0 {
@@ -607,6 +629,7 @@ impl Renderer {
             "projected_c0_cells":excluded.cells,"projected_c0_votes":excluded.votes,
             "fallback_reason":reason,
             "static_redraws":redraws,"posed_redraws":plan.pages.len(),"evicted":plan.evictions,
+            "cull_workgroups":cull_groups,"draw_limit_per_page":commands,
             "receivers":plan.receivers + excluded.votes,"covered":plan.covered,"feedback_age":hints.map(|r|serial-r.ticket.frame),
             "depth_samples":hints.as_ref().map(Receipt::depth_samples),
             "last_overflow_pages":st.overflow.count_ones(),"prepare_us":start.elapsed().as_micros() as u64});
@@ -620,7 +643,7 @@ impl Renderer {
             3 * 256,
             bytemuck::cast_slice(&views),
         );
-        if redraws > 0 {
+        if cull_groups > 0 {
             if !maps.indirect_count {
                 enc.clear_buffer(&maps.draws, 0, None);
             }
@@ -650,7 +673,7 @@ impl Renderer {
                 });
                 pass.set_pipeline(&maps.cull);
                 pass.set_bind_group(0, &bg, &[]);
-                pass.dispatch_workgroups(self.object_count.div_ceil(64), 1, 1);
+                pass.dispatch_workgroups(cull_groups, 1, 1);
             }
             // Same-submit rejection: a partial page cannot reach a receiver
             // while the CPU is waiting for the counters to come back.
@@ -678,8 +701,6 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        // a page's list is compacted: no further than the cull can fill it
-        let commands = if redraws > 0 { self.page_cap(redraws as u32, COMMANDS) } else { 0 };
         for posed in [false, true] {
             for page in plan.pages.iter().filter(|p| posed || p.redraw) {
                 let view = 3 + page.slot;
@@ -712,7 +733,7 @@ impl Renderer {
                     self.look
                         .bind_casters(&mut pass, view, &self.vertex_buf, &self.index_buf);
                     let offset = page.slot as u64 * u64::from(COMMANDS) * crate::DRAW_ARGS_BYTES;
-                    if commands == 0 {
+                    if commands == 0 || cull_groups == 0 {
                         continue;
                     }
                     if maps.indirect_count {
@@ -1004,6 +1025,118 @@ mod tests {
         assert!(table.pairs().is_none());
         table.table[4][0] = 9.;
         assert!(table.pairs().is_none());
+    }
+
+    /// Exercise the actual level search and blend for every resident mask.
+    /// A mock page returns a distinct visibility and counts successful filters.
+    #[test]
+    fn vsm_clipmap_handoff_reuses_coarser_hit_gpu() {
+        let opts = crate::GpuOptions::default();
+        let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) else {
+            eprintln!("no GPU adapter for clipmap handoff");
+            return;
+        };
+        let light = include_str!("look_light.wgsl");
+        let start = light.find("fn lk_clip_from(").unwrap();
+        let (search, _) = light[start..].split_once("// sf:end").unwrap();
+        let shader = [r#"
+            struct Look {
+                cam_pos: vec4f,
+                ao_params: vec4f,
+                lx: array<vec4f, 60>,
+            }
+            var<private> look: Look;
+            var<private> resident: u32;
+            var<private> filters: u32;
+            @group(0) @binding(0) var<storage, read_write> output: array<vec2f>;
+            fn lk_smooth(a: f32, b: f32, x: f32) -> f32 { return smoothstep(a, b, x); }
+            fn lk_virtual_page(p: vec3f, n: vec3f, soft: bool, l: u32) -> f32 {
+                if ((resident & (1u << l)) == 0u) { return -1.; }
+                filters++;
+                return f32(l + 1u) / 8.;
+            }
+        "#, search, r#"
+            @compute @workgroup_size(64)
+            fn check(@builtin(global_invocation_id) id: vec3u) {
+                resident = id.x % 64u;
+                look.ao_params.y = 1.;
+                look.lx[59].x = 9.;
+                let t = max(f32(id.x / 64u) - 0.125, 0.);
+                let p = vec3f(1.5 * exp2(t), 0., 0.);
+                let v = lk_clip_shadow(p, vec3f(0., 1., 0.), true, 1.);
+                output[id.x] = vec2f(v, f32(filters));
+            }
+        "#].concat();
+        let d = &ctx.device;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("clipmap handoff"),
+            source: wgpu::ShaderSource::Wgsl(shader.into()),
+        });
+        let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("check"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let make = |usage| d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 6 * 64 * 8, usage, mapped_at_creation: false,
+        });
+        let results = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let read = make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipe.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: results.as_entire_binding() }],
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(6, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&results, 0, &read, 0, read.size());
+        ctx.queue.submit([enc.finish()]);
+        let bytes = crate::read_mapped(&ctx, &read).unwrap();
+        for (i, row) in bytes.chunks_exact(8).enumerate() {
+            let [v, hits] = bytemuck::pod_read_unaligned::<[f32; 2]>(row);
+            let (level, mask) = (i / 64, i % 64);
+            let first = |l: usize| (l..6).find(|&k| mask & (1 << k) != 0);
+            let value = |l: Option<usize>| l.map_or(1., |k| (k + 1) as f32 / 8.);
+            let (a, b) = (first(level), first(level + 1));
+            let blend = if level == 0 { 1. } else { 0.5 };
+            let expected = value(a) * (1. - blend) + value(b) * blend;
+            assert!((v - expected).abs() < 1e-4, "level={level} mask={mask}: {v} vs {expected}");
+            assert_eq!(hits, (usize::from(a.is_some()) + usize::from(a != b && b.is_some())) as f32);
+        }
+    }
+
+    #[test]
+    fn vsm_cull_preserves_sparse_slots_and_detects_overflow_past_draw_limit() {
+        let objects = 4097;
+        assert_eq!(page_limits(objects, false, Some(1)), (65, 1));
+        assert_eq!(page_limits(objects, true, None), (65, COMMANDS));
+        assert_eq!(page_limits(objects, true, Some(0)), (0, 0));
+        assert_eq!(page_limits(objects, true, Some(64)), (1, 64));
+        assert_eq!(page_limits(objects, true, Some(65)), (2, 65));
+        // The first excess command must still be binned, forcing fallback.
+        assert_eq!(page_limits(objects, true, Some(COMMANDS + 1)), (9, COMMANDS));
+    }
+
+    #[test]
+    fn vsm_feedback_layout_change_retires_votes() {
+        for clip in [false, true] {
+            let mut state = State::default();
+            let a = Frame { clip, ..view() };
+            let b = Frame { clip: !clip, ..a };
+            let old = ticket(state.begin_frame(Some(a)), a);
+            let delayed = ticket(state.begin_frame(Some(a)), a);
+            state.receive(old, &votes(23, 0));
+            assert!(state.hints().is_some());
+            let fresh = ticket(state.begin_frame(Some(b)), b);
+            state.receive(delayed, &votes(47, 1));
+            assert!(state.hints().is_none());
+            assert_eq!(state.overflow, 0);
+            state.receive(fresh, &votes(11, 0));
+            assert_eq!(state.hints().unwrap().votes[36], 11);
+        }
     }
 
     #[test]

@@ -531,16 +531,19 @@ impl crate::Renderer {
         self.look.set_shadow_caps(caps);
     }
 
-    /// The commands to draw of each of `redraws` virtual pages' compacted lists of
-    /// `full` slots. A page takes its casters from cascade 0's list, so cascade
-    /// 0's count bounds it.
-    pub(crate) fn page_cap(&self, redraws: u32, full: u32) -> u32 {
-        let Some(b) = self.shadow_casters.as_ref().filter(|_| on() && (redraws >= MIN_PAGES || min_cap() == 0)) else { return full };
-        let planes = self.look.shadow_cull_planes().0;
+    /// Conservative count of this frame's C0 list, before clipping it to a
+    /// page's draw capacity. The same count bounds the page cull's input
+    /// only when C0 itself is compacted. Never use delayed readback here.
+    pub(crate) fn page_caster_bound(&self, redraws: u32, full: u32) -> Option<u32> {
+        let b = self.shadow_casters.as_ref().filter(|_| on() && (redraws >= MIN_PAGES || min_cap() == 0))?;
+        let (planes, mask) = self.look.shadow_cull_planes();
+        if mask & 1 == 0 {
+            return None;
+        }
         let mut b = b.lock().unwrap();
-        let cap = b.cascade(0, &planes[..6]).min(full);
-        b.saved += u64::from((full - cap) * redraws);
-        cap
+        let bound = b.cascade(0, &planes[..6]);
+        b.saved += u64::from(full.saturating_sub(bound) * redraws);
+        Some(bound)
     }
 
     /// The `max` for a far-shadow tile's object list, drawn to `bound` of `full`.
