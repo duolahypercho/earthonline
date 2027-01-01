@@ -610,6 +610,7 @@ pub(super) struct Scene {
     pub light_limit: usize,
     pub lights_dirty: bool,
     pub version: u64,
+    pub(super) edit_revision: u64,
     pub(super) settings_revision: u64,
     pub launch: String,
     pub catalog: Catalog,
@@ -723,6 +724,10 @@ impl Scene {
             }
         }
         self.version += 1;
+        // Advancing the world clock alone does not change the player's selection.
+        if !(kind == "external" && patch.len() == 1 && patch.contains_key("hour")) {
+            self.edit_revision = self.version;
+        }
         for (k, v) in patch {
             self.versions.insert(k.clone(), self.version);
             self.writers.insert(k.clone(), self.version);

@@ -424,10 +424,7 @@ impl Session {
             coverage: Default::default(),
             properties: Default::default(),
             work: Default::default(),
-            drawer: panel::Drawer {
-                distance: 9,
-                ..Default::default()
-            },
+            drawer: panel::Drawer::new(),
             imports: Default::default(),
             frame: 0,
             stats: Value::Null,
@@ -860,9 +857,15 @@ impl Session {
             .min(64) as usize;
         if frozen {
             self.control = None;
+            self.drawer.cancel_input();
         }
-        if first.is_some() || self.player_looking() {
+        let refresh_player = first.is_some() || self.player_looking();
+        if refresh_player || (self.drawer.has_input() &&
+            self.drawer.page(&self.scene).is_some_and(|page| PAGES[page].0 == "My car"))
+        {
             self.cars.look(player, cw);
+        }
+        if refresh_player {
             self.player = json!({"cars":self.cars.status(),"feet":player.position(cw).to_array(),"mode":format!("{:?}",player.mode),
                 "vehicles":player.vehicles.len(),"driving":vehicles::driving(player, cw),"yaw":player.yaw,"pitch":player.pitch,"activated":self.activated,
                 "first_person":first_person,"temporary_view":temporary_view,
@@ -883,10 +886,8 @@ impl Session {
             let front = cam.eye + cam.forward() * self.drawer.distance as f32;
             let y = cw.surface_below(front.x as f64, front.z as f64, cam.eye.y as f64 + 1.);
             let position = [front.x, y as f32, front.z];
+            self.drawer.pin_selection(&self.scene);
             while let Some(key) = self.drawer.keys.pop_front() {
-                if frozen {
-                    continue;
-                }
                 self.drawer.message = self
                     .navigate(key, &mut renderer.look, position)
                     .err()
@@ -1160,6 +1161,7 @@ impl Session {
         }
         self.scene.presented(frame);
         if let Some(i) = self.drawer.page(&self.scene) {
+            self.drawer.pin_selection(&self.scene);
             let page = PAGES[i].0;
             self.diagnostics.presented(&self.stats, renderer, page == "Technology");
             if matches!(page, "Tasks" | "Activity" | "Sessions") {

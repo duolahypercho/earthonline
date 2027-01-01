@@ -204,6 +204,10 @@ fn move_to(current: &mut String, entries: &[String], delta: i32) -> Result<()> {
 }
 
 impl Properties {
+    pub(super) fn selection(&self) -> (String, String, String, usize) {
+        (self.kind.clone(), self.record.clone(), self.name.clone(), self.component)
+    }
+
     fn allowed(&self, d: &Value) -> bool {
         if !supports(d, &self.kind) {
             return false;

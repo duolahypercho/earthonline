@@ -119,9 +119,18 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
     ("Errors", &[]),
 ];
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum PointerAction {
-    Row { page: usize, index: usize, side: i8 },
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RowIntent {
+    revision: u64,
+    selection: Option<String>,
+    library: Option<(usize, i32, std::path::PathBuf)>,
+    prefix: usize,
+    property: Option<(String, String, String, usize)>,
+}
+
+#[derive(Clone, Debug)]
+enum PointerAction {
+    Row { page: usize, index: usize, side: i8, intent: RowIntent },
     Nav(i8),
     Tab(usize),
     Wheel(i8),
@@ -132,13 +141,13 @@ pub(super) struct Drawer {
     pub row: usize,
     pub asset: usize,
     pub category: usize,
-    pub object: usize,
-    pub light: usize,
+    object: Option<String>,
+    light: Option<String>,
     pub distance: i32,
     pub prefix: usize,
     pub message: Option<String>,
     pub keys: VecDeque<KeyCode>,
-    pub pointer: VecDeque<PointerAction>,
+    pointer: VecDeque<PointerAction>,
     /// The `.glb` chosen for "Import car".
     pub car_file: Option<std::path::PathBuf>,
 }
@@ -172,7 +181,71 @@ pub(super) fn next_finish(obj: &editor::Object, slot: usize, diff: i32) -> Value
     cycle(at, all.len() + 1, diff).checked_sub(1).map_or(Value::Null, |i| json!(all[i].name))
 }
 
+fn selection<'a, T>(items: &'a BTreeMap<String, T>, key: Option<&str>) -> Option<(&'a String, &'a T)> {
+    match key {
+        Some(key) => items.get_key_value(key),
+        None => items.first_key_value(),
+    }
+}
+
+fn cycle_key<T>(items: &BTreeMap<String, T>, key: Option<&str>, diff: i32) -> Option<String> {
+    let current = selection(items, key).and_then(|(id, _)| items.keys().position(|k| k == id));
+    let i = current.map_or_else(
+        || if diff < 0 { items.len().saturating_sub(1) } else { 0 },
+        |i| cycle(i, items.len(), diff),
+    );
+    items.keys().nth(i).cloned()
+}
+
+fn local_id(scene: &Scene, kind: &str) -> String {
+    let mut n = scene.version + 1;
+    loop {
+        let id = format!("{kind}.local-{n}");
+        if !scene.values.contains_key(&id) { return id; }
+        n += 1;
+    }
+}
+
 impl Drawer {
+    pub(super) fn new() -> Self {
+        Self { distance: 9, ..Default::default() }
+    }
+
+    pub(super) fn pin_selection(&mut self, scene: &Scene) {
+        if self.object.is_none() {
+            self.object = scene.objects.keys().next().cloned();
+        }
+        if self.light.is_none() {
+            self.light = scene.lights.keys().next().cloned();
+        }
+    }
+
+    pub(super) fn cancel_input(&mut self) {
+        self.keys.clear();
+        self.pointer.clear();
+    }
+
+    pub(super) fn has_input(&self) -> bool {
+        !self.keys.is_empty() || !self.pointer.is_empty()
+    }
+
+    fn intent(&self, scene: &Scene, properties: &properties::Properties, page: usize) -> RowIntent {
+        let name = PAGES[page].0;
+        let selection = match name {
+            "Create" => self.assets(scene).nth(self.asset).cloned(),
+            "Objects" | "Animation" => selection(&scene.objects, self.object.as_deref()).map(|(k, _)| k.clone()),
+            "Point lights" => selection(&scene.lights, self.light.as_deref()).map(|(k, _)| k.clone()),
+            _ => None,
+        };
+        RowIntent {
+            revision: scene.edit_revision,
+            selection,
+            library: (name == "Create").then(|| (self.category, self.distance, self.car_file.clone().unwrap_or_default())),
+            prefix: self.prefix,
+            property: (name == "Properties").then(|| properties.selection()),
+        }
+    }
+
     fn assets<'a>(&self, scene: &'a Scene) -> impl Iterator<Item = &'a String> {
         let prefix = GROUPS[self.category];
         scene
@@ -234,6 +307,10 @@ fn cycle(i: usize, n: usize, diff: i32) -> usize {
     (i as i32 + diff).rem_euclid(n.max(1) as i32) as usize
 }
 
+fn confirms(target: &str, key: KeyCode) -> bool {
+    !is_button(target) || matches!(key, KeyCode::Enter | KeyCode::Backspace)
+}
+
 fn is_button(target: &str) -> bool {
     matches!(
         target,
@@ -243,6 +320,8 @@ fn is_button(target: &str) -> bool {
             | "Duplicate"
             | "Remove"
             | "Make drivable"
+            | "Repair my car"
+            | "Repair all cars"
             | "Undo"
             | "Redo"
             | "Inherit"
@@ -294,7 +373,8 @@ impl Session {
         match eo_ui::photo::hit_test(&panel, viewport, pos) {
             None => false,
             Some(eo_ui::photo::PanelHit::Row { index, side }) => {
-                self.drawer.pointer.push_back(PointerAction::Row { page: panel.tab, index, side });
+                let intent = self.drawer.intent(&self.scene, &self.properties, panel.tab);
+                self.drawer.pointer.push_back(PointerAction::Row { page: panel.tab, index, side, intent });
                 true
             }
             Some(eo_ui::photo::PanelHit::Nav(d)) => {
@@ -357,8 +437,13 @@ impl Session {
                     }
                     res
                 }
-                PointerAction::Row { page, index, side } => {
-                    if self.drawer.page(&self.scene) != Some(page) { continue; }
+                PointerAction::Row { page, index, side, intent } => {
+                    if self.drawer.page(&self.scene) != Some(page)
+                        || self.drawer.intent(&self.scene, &self.properties, page) != intent
+                    {
+                        self.drawer.message = Some("Selection changed. Choose again.".into());
+                        continue;
+                    }
                     if index >= self.page_len(page) {
                         if index < self.rows(page).len() { self.drawer.row = index; }
                         continue;
@@ -383,19 +468,15 @@ impl Session {
     }
 
     fn selected(&self) -> Option<(&String, &editor::Object)> {
-        self.scene.objects.iter().nth(
-            self.drawer
-                .object
-                .min(self.scene.objects.len().saturating_sub(1)),
-        )
+        selection(&self.scene.objects, self.drawer.object.as_deref())
     }
 
     fn selected_light(&self) -> Option<(&String, &editor::Light)> {
-        self.scene.lights.iter().nth(
-            self.drawer
-                .light
-                .min(self.scene.lights.len().saturating_sub(1)),
-        )
+        selection(&self.scene.lights, self.drawer.light.as_deref())
+    }
+
+    pub(in crate::play) fn cancel_editor_input(&mut self) {
+        self.drawer.cancel_input();
     }
 
     pub(in crate::play) fn key(&mut self, key: KeyCode, repeat: bool) -> bool {
@@ -438,6 +519,7 @@ impl Session {
                 return Ok(());
             }
             _ if !self.enabled => bail!("Read-only session. Editing is unavailable."),
+            _ if !confirms(target, key) => bail!("Press Enter to confirm"),
             _ if key == Backspace || target == "Undo" || target == "Redo" => {
                 let patch = self.scene.revert(
                     "player",
@@ -477,12 +559,12 @@ impl Session {
                 "Place light" => {
                     let [x, y, z] = position;
                     (
-                        format!("light.local-{}", s.version + 1),
+                        local_id(s, "light"),
                         json!({"position":[x,y+2.,z],"candela":450.,"kelvin":3200.,"range":12.}),
                     )
                 }
                 "Light" => {
-                    self.drawer.light = cycle(d.light, s.lights.len(), diff);
+                    self.drawer.light = cycle_key(&s.lights, d.light.as_deref(), diff);
                     return Ok(());
                 }
                 "East" | "Height" | "South" | "Candela" | "Kelvin" | "Range" | "Delete light" => {
@@ -566,12 +648,12 @@ impl Session {
                         .nth(d.asset)
                         .context("No loaded assets in this group")?;
                     (
-                        format!("object.local-{}", s.version + 1),
+                        local_id(s, "object"),
                         json!({"asset":asset,"position":position}),
                     )
                 }
                 "Select" => {
-                    self.drawer.object = cycle(d.object, s.objects.len(), diff);
+                    self.drawer.object = cycle_key(&s.objects, d.object.as_deref(), diff);
                     return Ok(());
                 }
                 "master" | "music" => (
@@ -620,7 +702,7 @@ impl Session {
                             o.finish = cycle(i, names.len() + 1, diff).checked_sub(1).map(|i| names[i].clone());
                         }
                         "Duplicate" => {
-                            id = format!("object.local-{}", s.version + 1);
+                            id = local_id(s, "object");
                             // (a potted one 5 cm along, in the same pot)
                             o.nudge(0, if o.on.is_some() { 0.25 } else { 2. }, s);
                         }
@@ -671,15 +753,10 @@ impl Session {
         let patch = Patch::from([(field.clone(), v)]);
         let actor = if field == "panel" { "player.ui" } else { "player" };
         let patch = self.scene.apply(actor, &rev, &patch)?;
-        if target == "Place light"
-            && let Some(i) = self.scene.lights.keys().position(|k| *k == field)
-        {
-            self.drawer.light = i;
-        }
-        if matches!(target, "Spawn" | "Duplicate")
-            && let Some(i) = self.scene.objects.keys().position(|k| *k == field)
-        {
-            self.drawer.object = i;
+        match target {
+            "Place light" => self.drawer.light = Some(field),
+            "Spawn" | "Duplicate" => self.drawer.object = Some(field),
+            _ => {}
         }
         editor::send(look, &patch);
         Ok(())
@@ -858,5 +935,63 @@ impl Session {
             self.diagnostics.summary(&self.stats, self.scene.version),
             d.message.clone(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(title: &str) -> usize {
+        PAGES.iter().position(|(name, _)| *name == title).unwrap()
+    }
+
+    #[test]
+    fn queued_rows_follow_the_displayed_identity_and_never_the_next_item() {
+        let mut scene = Scene::new("view".into());
+        scene.catalog.models.insert("vehicle/test".into(), 1);
+        let model = json!({"asset":"vehicle/test","position":[1,3,5]});
+        let mut drawer = Drawer::new();
+        let fields = properties::Properties::default();
+        let objects = page("Objects");
+        let edit = |s: &mut Scene, id: &str, v: Value| {
+            s.apply("other", &s.revision(), &Patch::from([(id.into(), v)])).unwrap();
+        };
+        edit(&mut scene, "object.local-2", model.clone());
+        assert_eq!(local_id(&scene, "object"), "object.local-3");
+        drawer.pin_selection(&scene);
+        let click = drawer.intent(&scene, &fields, objects);
+        edit(&mut scene, "object.earlier", model);
+        assert_eq!(drawer.intent(&scene, &fields, objects).selection, click.selection);
+        assert_ne!(drawer.intent(&scene, &fields, objects), click);
+        let remove = drawer.intent(&scene, &fields, objects);
+        edit(&mut scene, "object.local-2", Value::Null);
+        drawer.pin_selection(&scene);
+        let stale = drawer.intent(&scene, &fields, objects);
+        assert_ne!(stale, remove);
+        assert_eq!(stale.selection, None);
+        assert_eq!(cycle_key(&scene.objects, drawer.object.as_deref(), 1).as_deref(), Some("object.earlier"));
+        assert!(scene.objects.contains_key("object.earlier"));
+    }
+
+    #[test]
+    fn editor_focus_and_button_guards_block_repeats_and_stale_bulk_edits() {
+        let mut drawer = Drawer::new();
+        let scene = Scene::new("view".into());
+        let fields = properties::Properties::default();
+        let intent = drawer.intent(&scene, &fields, page("Flags"));
+        drawer.prefix += 1;
+        assert_ne!(intent, drawer.intent(&scene, &fields, page("Flags")));
+        drawer.pointer.push_back(PointerAction::Wheel(-1));
+        drawer.key(true, KeyCode::Enter, false);
+        drawer.cancel_input();
+        assert!(!drawer.has_input());
+        for button in ["Remove", "Delete light", "Repair my car", "Repair all cars", "Inherit", "Undo"] {
+            assert!(is_button(button));
+            assert!(confirms(button, KeyCode::Enter));
+            assert!(!confirms(button, KeyCode::ArrowLeft));
+            assert!(!confirms(button, KeyCode::ArrowRight));
+        }
+        assert!(confirms("Height", KeyCode::ArrowRight));
     }
 }

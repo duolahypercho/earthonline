@@ -5533,6 +5533,7 @@ mod window {
             #[cfg(unix)]
             if let Some(live) = &mut self.live {
                 live.cancel_player_look();
+                live.cancel_editor_input();
             }
             self.raw.direction_pressed = false;
             self.raw.held.clear();
@@ -5603,7 +5604,8 @@ mod window {
                 return;
             }
             #[cfg(unix)]
-            if state == ElementState::Pressed && !self.paused && !self.photo.as_ref().is_some_and(|p| p.on)
+            if state == ElementState::Pressed && !self.paused && !self.clipper_kiosk_open
+                && !self.photo.as_ref().is_some_and(|p| p.on)
                 && self.live.as_mut().is_some_and(|live| live.key(code, repeat))
             {
                 self.set_looking(false);
@@ -6860,7 +6862,7 @@ mod window {
                 let available = g.renderer.agents.get().and(g.agents.lib.as_deref());
                 let temporary_view = fly_on || self.ride.active || self.car_access.boarding.is_some();
                 live.begin(&mut g.renderer, &mut cam, &self.cw, &self.player, &mut g.audio, available,
-                    photo_on || self.paused, self.first_person, temporary_view,
+                    photo_on || self.paused || self.clipper_kiosk_open, self.first_person, temporary_view,
                     city_controls_idle(&self.raw) && !self.car_access.is_active()
                         && !self.clipper_kiosk_open && !g.visual.paint.active(),
                     self.planet.as_ref().zip(self.fly.as_ref()));
@@ -8040,7 +8042,7 @@ mod window {
                     }
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
-                    if self.paused {
+                    if self.paused || self.clipper_kiosk_open {
                         self.ui_input.wheel += match delta {
                             winit::event::MouseScrollDelta::LineDelta(_, y) => y,
                             winit::event::MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
