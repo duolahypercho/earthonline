@@ -9,6 +9,8 @@ use glam::Vec3;
 /// As many curves as the pinned groom.
 pub(in crate::people_strands) const CURVES: usize = 111_789;
 
+mod curve_tiles;
+
 struct Random(u64);
 
 impl Random {
