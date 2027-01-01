@@ -545,7 +545,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     let b = pr_grove_vertex(2u, 7u, bit, payload, block);
     let c = pr_grove_vertex(0u, 7u, bit ^ 1u, payload, block);
     let d = pr_grove_vertex(2u, 7u, bit ^ 1u, payload, block);
-    let good = pr_grove_marker(marker) && !pr_grove_marker(bit)
+    let good = pr_grove_marker(marker, 5u, false) && !pr_grove_marker(bit, 0u, false)
+        && !pr_grove_marker(marker, 0u, true) && !pr_grove_marker(marker, 6u, false)
         && pr_grove_record(marker) == bit * 8u && all(a.uv == vec2f(0., 1.))
         && all(a.color == vec4f(1., 1., 0., 1.));
     result[bit * 2u] = vec4f((a.pos + b.pos) * 0.5, a.sway);

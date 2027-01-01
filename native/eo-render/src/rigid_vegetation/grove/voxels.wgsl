@@ -3,8 +3,11 @@
 // The unmodified prop vertex functions own displacement and clipping in
 // all views. The bound stream is per-vertex, so the tagged instance_index
 // selects only a record in this grove's private visibility buffer.
-fn pr_grove_marker(ii: u32) -> bool {
-    return PR_GROVE_VOXELS && (ii & 0xc0000000u) == PR_GROVE_TAG;
+// Batched blade instance numbers can also reach the tagged range. Their
+// own source marker wins even on a far cascade with many visible blades.
+fn pr_grove_marker(ii: u32, vi: u32, other_marker: bool) -> bool {
+    return PR_GROVE_VOXELS && (ii & 0xc0000000u) == PR_GROVE_TAG
+        && vi < 6u && !other_marker;
 }
 
 fn pr_grove_record(ii: u32) -> u32 {

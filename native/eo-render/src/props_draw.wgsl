@@ -120,7 +120,7 @@ fn prop_vs(
     @builtin(instance_index) ii: u32,
     @builtin(vertex_index) vi: u32,
 ) -> PrOut {
-    if (pr_grove_marker(ii)) {
+    if (pr_grove_marker(ii, vi, pr_fig_tag(sway) || pr_brick_point_tag(sway))) {
         let at = pr_grove_record(ii);
         let start = at + pr_visible[at + 2u];
         let shade = vec4u(pr_visible[at + 4u], pr_visible[at + 5u], pr_visible[at + 6u], pr_visible[at + 7u]);

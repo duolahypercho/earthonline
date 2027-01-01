@@ -104,9 +104,16 @@ impl Arena {
         );
         Some(Self {
             sources: sources.clone(),
-            voxel_tail: super::voxels_requested().then(|| voxels::tail_words(
-                stream.sources.len(), stream.slots.len(), limit,
-            )).flatten(),
+            // The six procedural invocations reuse the existing vertex binding.
+            // Never let a reserved figure or point marker in the prefix consume
+            // a grove instance, even in a minimal or reordered prop library.
+            voxel_tail: super::voxels_requested().then(|| {
+                let prefix = lib.vertices.get(..6)?;
+                if prefix.iter().any(|v| matches!(v.pad >> 24, 0x5c..=0x5e)) {
+                    return None;
+                }
+                voxels::tail_words(stream.sources.len(), stream.slots.len(), limit)
+            }).flatten(),
             stream,
             vertices,
             indices,

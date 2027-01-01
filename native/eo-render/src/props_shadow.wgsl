@@ -57,7 +57,7 @@ fn prop_shadow_vs(
 ) -> PrShadowOut {
     var visible = ii;
     var blade = PrPageVertex(src_pos, vec4f(0.), src_uv, vec4f(0.), src_material, src_sway);
-    if (pr_grove_marker(ii)) {
+    if (pr_grove_marker(ii, vi, pr_fig_tag(src_sway) || pr_brick_point_tag(src_sway))) {
         let at = pr_grove_record(ii);
         let start = at + pr_visible[at + 2u];
         let shade = vec4u(pr_visible[at + 4u], pr_visible[at + 5u], pr_visible[at + 6u], pr_visible[at + 7u]);

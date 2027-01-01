@@ -342,7 +342,7 @@ fn prop_vel_vs(
     }
     // Resolved hits carry the two poses of the same surface point.
     // Their motion is independent of the generic wind clock and weights.
-    let grove = pr_grove_marker(ii);
+    let grove = pr_grove_marker(ii, vi, pr_fig_tag(src_sway) || pr_brick_point_tag(src_sway));
     let resolved = !grove && pr_brick_point_tag(src_sway);
     let cur_t = pr.lens.z;
     let prev_t = pr_prev.clock.x;
