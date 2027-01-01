@@ -236,6 +236,9 @@ fn virtual_shadow_maps_light_receivers_reuse_expire_and_roll_back() {
         assert!(active == warm, "a still shadow moved on a cache hit");
         let stats = r.virtual_shadow_stats();
         let samples = &stats["depth_samples"];
+        let bins = &stats["caster_feedback"];
+        assert!(bins["terrain_accepted"].as_u64().unwrap() > 0, "{bins}");
+        assert_eq!(bins["cascade_fallback"], 0, "{bins}");
         let hits = samples["mapped"].as_u64().unwrap();
         assert!(hits > 0 && hits <= samples["candidates"].as_u64().unwrap(), "{stats}");
         assert!(samples["static_depth"].as_u64().unwrap() > 0, "{stats}");
@@ -367,6 +370,10 @@ fn virtual_shadow_maps_reject_overflow_before_readback() {
         let st = r.virtual_shadow_stats();
         assert_eq!(st["active"], true, "{st}");
         assert_eq!(st["last_overflow_pages"], st["mapped"], "{st}");
+        let bins = &st["caster_feedback"];
+        assert_eq!(bins["terrain_candidates"], bins["cascade_fallback"], "{bins}");
+        assert_ne!(bins["terrain_candidates"], 0, "{bins}");
+        assert_eq!(bins["terrain_accepted"], 0, "{bins}");
         let samples = &st["depth_samples"];
         assert!(samples["overflow"].as_u64().unwrap() > 0, "{st}");
         assert_eq!(samples["mapped"], 0, "{st}");

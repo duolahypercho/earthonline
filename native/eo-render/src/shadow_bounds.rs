@@ -157,6 +157,12 @@ struct SunClass {
 fn sun_class(o: &GpuObject) -> Option<SunClass> {
     let kind = o.kind & 255;
     let role = o.lod_role;
+    // The same bounds also cover frames without virtual pages. A terrain
+    // tile emits at most one command, whichever grid the camera selects.
+    if kind == 1 && o.kind & BLEND_BIT == 0 && matches!(role, 0 | 3) {
+        return (o.index_count > 0 || (role == 3 && o.far_index_count > 0))
+            .then_some(SunClass { cascades: 0b111, group: None });
+    }
     let drawn = o.index_count > 0 || (role == 12 && o.far_index_count > 0);
     if o.kind & BLEND_BIT != 0 || matches!(kind, 1 | 2 | 3 | 6 | 7 | 11) || !drawn {
         return None;

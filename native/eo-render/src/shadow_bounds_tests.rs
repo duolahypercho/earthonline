@@ -71,7 +71,16 @@ fn shadow_cull(objects: &[GpuObject], groups: &[Group], eye: [f32; 3], c: usize,
         let mut mid = caster;
         let mut far = caster;
         let g = groups[o.lod_group as usize];
-        if o.lod_role == 1 || o.lod_role == 2 {
+        if kind == 1 && matches!(o.lod_role, 0 | 3) {
+            let grid = if o.lod_role == 3 && dist > crate::TERRAIN_LOD_DISTANCE_M {
+                o.far_index_count
+            } else {
+                o.index_count
+            };
+            caster = grid > 0 && o.kind & BLEND_BIT == 0;
+            mid = caster;
+            far = caster;
+        } else if o.lod_role == 1 || o.lod_role == 2 {
             let near = g.ready == 1 && g.detailed == 1;
             caster = caster && if o.lod_role == 1 { near } else { !near };
             mid = caster;

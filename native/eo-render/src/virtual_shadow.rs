@@ -96,6 +96,8 @@ struct Receipt {
     ticket: Ticket,
     votes: [u32; ALL_CELLS],
     samples: [u32; SAMPLE_BINS],
+    commands: [u32; SLOTS],
+    terrain: u32,
 }
 
 impl Receipt {
@@ -292,6 +294,8 @@ impl State {
             ticket,
             votes: words[..ALL_CELLS].try_into().unwrap(),
             samples: words[ALL_CELLS..REQUEST_WORDS].try_into().unwrap(),
+            commands: words[REQUEST_WORDS..REQUEST_WORDS + SLOTS].try_into().unwrap(),
+            terrain: words[REQUEST_WORDS + SLOTS + 1] & 0xff,
         });
     }
 
@@ -520,7 +524,12 @@ impl Maps {
 impl Renderer {
     pub fn virtual_shadow_stats(&self) -> serde_json::Value {
         let Some(maps) = &self.look.virtual_maps else {
-            return serde_json::json!({"allocated":false,"active":false});
+            let options = &self.look.options;
+            let reason = if !options.virtual_shadow_maps { "disabled" }
+                else if !options.shadows { "shadows_disabled" }
+                else if options.shadow_map < 2048 { "atlas_too_small" }
+                else { "unavailable" };
+            return serde_json::json!({"allocated":false,"active":false,"fallback_reason":reason});
         };
         let state = maps.state.lock().unwrap();
         let pages = &state.pages;
@@ -528,6 +537,13 @@ impl Renderer {
         stats["totals"] = pages.totals.report(pages.cache.held());
         stats["c0_table"] = pages.table_status(maps.owner, maps.epoch.load(Ordering::Relaxed))
             .unwrap_or(serde_json::Value::Null);
+        // These are the bins for one completed submission, never the
+        // current page table. Kept static pages do not submit new commands.
+        stats["caster_feedback"] = pages.last.map(|r| serde_json::json!({
+            "owner":maps.owner, "serial":r.ticket.frame, "redraw_commands":r.commands,
+            "terrain_candidates":r.terrain, "terrain_accepted":r.terrain & !pages.overflow,
+            "cascade_fallback":pages.overflow,
+        })).unwrap_or(serde_json::Value::Null);
         stats["overflow_receipt"] = pages.overflow_receipt(maps.owner)
             .unwrap_or(serde_json::Value::Null);
         drop(state);
@@ -1521,6 +1537,8 @@ mod tests {
             },
             votes: [0; ALL_CELLS],
             samples,
+            commands: [0; SLOTS],
+            terrain: 0,
         };
         let stats = receipt.depth_samples();
         assert_eq!(stats["candidates"], 15);

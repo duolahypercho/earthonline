@@ -40,6 +40,9 @@ fn bin_pages(@builtin(global_invocation_id) id: vec3u) {
         let epsilon = 8e-7 * (abs(vp[0].xy * center.x) + abs(vp[1].xy * center.y)
             + abs(vp[2].xy * center.z) + abs(vp[3].xy) + r + vec2f(1.));
         if (any(abs(p) > vec2f(1.) + r + epsilon)) { continue; }
+        // Record terrain candidates in the existing asynchronous feedback.
+        // An overflow rejects the entire slot, including its terrain.
+        if ((obj.kind & 255u) == 1u) { atomicOr(&bins[9], 1u << slot); }
         let at = atomicAdd(&bins[slot], 1u);
         if (at < capacity) {
             binned[slot * capacity + at] = cmd;

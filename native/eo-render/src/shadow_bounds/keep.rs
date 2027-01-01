@@ -130,6 +130,22 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt()
 }
 
+#[test]
+fn terrain_crossing_the_grid_boundary_invalidates_retained_depth() {
+    let mut tile = GpuObject::new(crate::scene::ObjectKind::Terrain, [-1.; 3], [1.; 3], 0, 24, 0);
+    tile.lod_role = crate::scene::LOD_TERRAIN;
+    tile.far_first_index = 24;
+    tile.far_index_count = 6;
+    let mut keep = Keep::default();
+    let planes = [[0., 0., 1., 10.]; 6];
+    keep.view.eye[0] = crate::TERRAIN_LOD_DISTANCE_M;
+    let near = keep.stand(&tile, &planes).unwrap();
+    keep.view.eye[0] += 1.;
+    assert!(keep.stand(&tile, &planes).is_none());
+    keep.view.eye[0] += 1.;
+    assert_ne!(keep.stand(&tile, &planes).unwrap(), near);
+}
+
 impl Keep {
     fn stand(&self, o: &GpuObject, planes: &[[f32; 4]]) -> Option<Stand> {
         let v = &self.view;
@@ -158,9 +174,13 @@ impl Keep {
                 }
             }
             // the cull's own distance cuts
-            12 | 15 => {
+            3 | 12 | 15 => {
                 let at: [f32; 3] = std::array::from_fn(|k| v.eye[k].clamp(o.min[k], o.max[k]));
-                let cut = if o.lod_role == 12 { 120.0 } else { o.far_first_index as f32 };
+                let cut = match o.lod_role {
+                    3 => crate::TERRAIN_LOD_DISTANCE_M,
+                    12 => 120.0,
+                    _ => o.far_first_index as f32,
+                };
                 if cut > 0.0 {
                     past(distance(v.eye, at), &[cut], &mut bit, &mut out)?;
                 }

@@ -289,7 +289,7 @@ struct ShadowCullParams {
     object_count: u32,
     compact: u32,
     mask: u32,
-    pad: u32,
+    terrain: u32,
     /// the bounded lists' guard (bounds.rs): the light basis (x, y, z toward
     /// the sun), the eye in it (w 1 to count the guard), and per cascade the
     /// light-space box round the eye that holds the cascade's box for any
@@ -9789,11 +9789,11 @@ impl LookGpu {
         }
         let p = ShadowCullParams {
             planes,
-            camera: cam.eye.extend(1.).to_array(),
+            camera: cam.eye.extend(crate::TERRAIN_LOD_DISTANCE_M).to_array(),
             object_count: self.object_count,
             compact: self.compact as u32,
             mask,
-            pad: 0,
+            terrain: u32::from(self.virtual_maps.is_some() && !regional),
             light: lb.map(|v| [v[0] as f32, v[1] as f32, v[2] as f32, 0.0]),
             eye_l: [dotl(eye, lb[0]) as f32, dotl(eye, lb[1]) as f32, dotl(eye, lb[2]) as f32, self.bounded as u32 as f32],
             guard,

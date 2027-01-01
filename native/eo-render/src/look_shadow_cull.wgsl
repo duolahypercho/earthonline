@@ -5,9 +5,10 @@
 // camera's cull pass (cull.wgsl, which runs first in the frame and decides
 // every group's level): a building casts at exactly the level it is drawn.
 // Casters: buildings, Blender model parts and kit buildings (and any kind
-// added later); not the ground (terrain, roads, sea, the street surface and
-// its paint: kinds 1, 2, 3, 6, 7 receive only; a grade-separated road's deck
-// surface and paint, kind 11, likewise), and nothing transparent. A
+// added later). With virtual pages the terrain casts into their source
+// cascades too. Roads, sea, the street surface and its paint (kinds 2, 3,
+// 6, 7) receive only, as does a grade-separated road's deck
+// surface and paint (kind 11). Transparent geometry never casts. A
 // grade-separated road's concrete (kind 12) casts at the level its tile's
 // group shows.
 
@@ -42,7 +43,7 @@ struct ShadowCull {
     compact: u32,
     // bit c: cascade c is refreshed this frame
     mask: u32,
-    pad1: u32,
+    terrain: u32,
     // the bounded lists' guard (bounds.rs, look.rs): the light basis, the eye
     // in it (w 1: count the guard), per cascade the box round the eye (x half
     // side, y reach below the eye along the light, z above it).
@@ -124,8 +125,17 @@ fn shadow_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         first = o.far_first_index;
         count = o.far_index_count;
     }
+    // Use the same excavated grid as the camera cull, including the
+    // coarse range past the tile box cut. Unsplit grids have role zero.
+    let terrain = sp.terrain != 0u && kind == 1u && (o.kind & BLEND_BIT) == 0u
+        && (o.lod_role == 0u || o.lod_role == LOD_TERRAIN);
+    if (terrain && o.lod_role == LOD_TERRAIN &&
+        distance(sp.camera.xyz, clamp(sp.camera.xyz, o.min, o.max)) > sp.camera.w) {
+        first = o.far_first_index;
+        count = o.far_index_count;
+    }
     let base_caster = (o.kind & BLEND_BIT) == 0u && kind != 1u && kind != 2u && kind != 3u && kind != 6u && kind != 7u && kind != 11u && count > 0u;
-    var caster = base_caster;
+    var caster = (base_caster && o.lod_role != LOD_TERRAIN) || (terrain && count > 0u);
     // Kit buildings in the outer cascades (5-10 cm texels) cast with their
     // reduced rung when it is resident, else their footprint box: the shadow
     // LOD the JS gets from its caster policy (sub-texel parts refused).
@@ -145,10 +155,6 @@ fn shadow_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         caster = caster && g.level == role_level;
         mid_caster = base_caster && select(2u, 1u, (g.ready & 2u) != 0u) == role_level;
         far_caster = base_caster && role_level == 2u;
-    } else if (o.lod_role == LOD_TERRAIN) {
-        caster = false;
-        mid_caster = false;
-        far_caster = false;
     } else if (o.lod_role >= LOD_STREET_NEAR && o.lod_role <= LOD_STREET_NEAR + 2u) {
         // street tile roles (near, far, coarse): only the level the group
         // shows casts (cull.wgsl ran first and set it). Inert for the street

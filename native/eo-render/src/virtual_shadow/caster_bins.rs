@@ -34,11 +34,18 @@ fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
     let count = 2 * cap + 1;
     let live = [(0, 0.), (3, 2.), (7, 4.)];
     for compact in [false, true] {
-        for pressure in [0, cap - 2, cap - 1] {
+        // Preserve the legacy receive-only cases. With virtual terrain
+        // enabled, check both sides of the camera's grid selection.
+        for (pressure, terrain_distance) in [
+            (0, None), (cap - 2, None), (cap - 1, None),
+            (cap - 2, Some(0.0)), (cap - 1, Some(crate::TERRAIN_LOD_DISTANCE_M + 10.0)),
+        ] {
             // Holes between the live commands and the last slot receive
             // shadows but never cast. The final building must survive.
             let terrain = GpuObject::new(ObjectKind::Terrain, [-10.; 3], [10.; 3], 0, 3, 0);
-            let mut objects = vec![terrain; count];
+            let mut hole = terrain;
+            if terrain_distance.is_some() { hole.index_count = 0; }
+            let mut objects = vec![hole; count];
             let mut expected: [Vec<[u32; 5]>; SLOTS] = std::array::from_fn(|_| vec![]);
             let mut total = 0u32;
             let mut place = |id: usize, x: f32, z: f32, blend: bool| {
@@ -61,6 +68,28 @@ fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
             place(4, 8., 0., false); // in C0, outside every requested page
             for k in 0..pressure { place(k + 5, 0., 1., false); }
             place(count - 1, 4., -150., false);
+            if let Some(eye) = terrain_distance {
+                // A tile without levels, a split tile and a translucent
+                // non-caster. All overlap only slot seven.
+                for (id, role) in [(count - 4, 0), (count - 3, 3), (count - 2, 3)] {
+                    let mut tile = terrain;
+                    tile.min = [3.5, -1., -1.];
+                    tile.max = [4.5, 1., 1.];
+                    tile.lod_role = role;
+                    tile.first_index = 90;
+                    tile.far_first_index = 180;
+                    tile.far_index_count = 6;
+                    if id == count - 2 { tile.kind |= BLEND_BIT; }
+                    objects[id] = tile;
+                    if id == count - 2 { continue; }
+                    total += 1;
+                    let (n, first) = if role == 3 && eye > crate::TERRAIN_LOD_DISTANCE_M {
+                        (6, 180)
+                    } else { (3, 90) };
+                    expected[7].push([n, 1, first, 0, id as u32]);
+                }
+                expected[7].sort_unstable_by_key(|c| c[4]);
+            }
             // C0 is 100 x 100 m with the entire 400 m light depth.
             // ShadowCull's first 18 rows are the three boxes' planes.
             let mut params = [[0f32; 4]; 33];
@@ -71,7 +100,8 @@ fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
                     plane[3] = if a == 2 { 200. } else { 50. };
                 }
             }
-            params[19] = [count as u32, u32::from(compact), 1, 0].map(f32::from_bits);
+            params[18] = [4., 0., terrain_distance.unwrap_or(0.), crate::TERRAIN_LOD_DISTANCE_M];
+            params[19] = [count as u32, u32::from(compact), 1, u32::from(terrain_distance.is_some())].map(f32::from_bits);
             let mut views = [[0f32; 64]; 3 + SLOTS];
             for (slot, centre) in live {
                 let vp = glam::Mat4::from_scale_rotation_translation(
@@ -127,6 +157,7 @@ fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
                 }
             }
             assert_eq!(bins[SLOTS] & 0xff, overflow);
+            assert_eq!(bins[SLOTS + 1], if terrain_distance.is_some() { 1 << 7 } else { 0 });
             assert_eq!(overflow, u32::from(pressure == cap - 1));
             eprintln!("C0 compact={compact}, groups={workgroups}, page counts {:?}, overflow={overflow}", &bins[..SLOTS]);
         }
