@@ -275,6 +275,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["lamp_maps_rest"] = serde_json::json!(renderer.light_shadow.stats().rest_why);
     status["gpu_passes"]["software_vehicles"] = renderer.ambient.software_status(renderer);
     status["gpu_passes"]["terrain_visibility"] = renderer.ambient.terrain_status(renderer);
+    status["gpu_passes"]["lumen_hair"] = renderer.lumen_hair_status();
     // the traced copies' room: a model left out of a full pool is missing from every ray
     status["rt_scene"] = serde_json::json!(renderer.rt_scene().map(|s| s.stats().room()));
     if renderer.view_rt_scene().is_some() {

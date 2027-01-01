@@ -487,6 +487,7 @@ struct FrameState {
     total_strands: u32,
     active_draws: Vec<ActiveDraw>,
     dom_active: bool,
+    dom_generation: u64,
     // Exact measured slot in the DOM uniform written by this preparation.
     measured_dom_slot: Option<u32>,
     frame_index: u32,
@@ -1056,6 +1057,11 @@ impl PeopleStrandsGpu {
             .filter(|d| d.ordered).map(|d| d.active_strands * order::SECTIONS).sum()
     }
 
+    /// Only a current simulation followed by a completed opacity pass counts.
+    pub(crate) fn dom_generation(&self) -> u64 {
+        self.state.lock().unwrap().dom_generation
+    }
+
     pub fn has_active_strands(&self) -> bool {
         self.state.lock().unwrap().total_strands > 0
     }
@@ -1332,6 +1338,10 @@ impl PeopleStrandsGpu {
         }
         if dom_active && !leaves_out(part::HAIR_DOM) {
             self.encode_dom(enc, &draws);
+            if !leaves_out(part::HAIR_SIM) {
+                let mut state = self.state.lock().unwrap();
+                state.dom_generation = state.dom_generation.wrapping_add(1);
+            }
         }
     }
 

@@ -5403,6 +5403,7 @@ impl Renderer {
         // TEMP (rest track, measurement only): `rest_meas` bits leave parts of the frame out.
         let rest_meas = lab::toggle_u32("rest_meas", 0);
         let agents = self.agents.get().filter(|_| self.planet.is_none() && rest_meas & 1 == 0);
+        let groom_start = self.rt_gi.as_ref().and_then(|g| g.start_groom(agents));
         let props = self.props.get().filter(|_| self.planet.is_none() && rest_meas & 2 == 0);
         // (`--merge-caster-passes`) their culls first, their casters at the end
         // of each cascade's own pass.
@@ -6637,7 +6638,7 @@ impl Renderer {
                     let finish = environment.as_ref().filter(|_| g.directional);
                     g.encode_with_finish(enc, scene, &self.look, active_depth, n, finish, rc_bg, lts, probe_ts,
                         lumen_screen.as_ref(), samples,
-                        (self.planet.is_none() && g.history_active()).then(|| [self.vis_writes(), self.vis_added()]))
+                        (self.planet.is_none() && g.history_active()).then(|| [self.vis_writes(), self.vis_added()]), groom_start)
                 }
                 None if pt.is_some() => None,
                 None => {

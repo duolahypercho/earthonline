@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use wgpu::util::DeviceExt;
 
+mod hair;
 #[path = "lumen/mod.rs"]
 pub(crate) mod lumen;
 #[path = "lumen/final_gather.rs"]
@@ -417,6 +418,7 @@ type FrameBgKey = (
     Option<wgpu::Texture>,
     Option<wgpu::Texture>,
     Option<[wgpu::TextureView; 3]>,
+    Option<wgpu::TextureView>,
 );
 
 struct State {
@@ -472,6 +474,7 @@ pub struct RtGi {
     /// (`--lumen-hit-cache`) the light both sets of rays share.
     hit_cells: Option<std::sync::Arc<lumen::hit_cache::Cells>>,
     screen_fallback: Option<lumen::screen::Frame>,
+    hair: Option<hair::Hair>,
     temporal: wgpu::ComputePipeline,
     /// (`--traced-near-hits`) the same pass with its history proof on the near query.
     temporal_near: Option<wgpu::ComputePipeline>,
@@ -497,7 +500,12 @@ pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
     )))))))));
-    crate::gi_contact::gather(source)
+    let source = crate::gi_contact::gather(source);
+    if trace && crate::people_hero::hero_features().strand_hair {
+        hair::inject(source)
+    } else {
+        source
+    }
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
@@ -599,6 +607,11 @@ impl RtGi {
         if screen_fallback.is_some() {
             frame_entries.extend(lumen::screen::layout_entries(5));
         }
+        let hair = (features.rt_gi && !features.path_trace && lumen_screen_probes_enabled()
+            && crate::people_hero::hero_features().strand_hair).then(|| {
+                frame_entries.extend([e(8, depth_tex), e(9, tex), e(10, ubuf)]);
+                hair::Hair::new(device)
+            });
         let bgl_frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-gi-bgl-frame"), entries: &frame_entries });
         // An independent directional moment reuses the existing cosine rays.
         // The z target is scratch until the last filter pass writes depth.
@@ -772,6 +785,7 @@ impl RtGi {
             fallback_list,
             hit_cells,
             screen_fallback,
+            hair,
             probes,
             temporal,
             temporal_near,
@@ -1059,7 +1073,7 @@ impl RtGi {
         rc_bg: Option<&wgpu::BindGroup>,
         ts: lighting::Ts<'_>,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
-        self.encode_with_finish(enc, scene, look, depth, gb_n, None, rc_bg, ts, None, None, None, None)
+        self.encode_with_finish(enc, scene, look, depth, gb_n, None, rc_bg, ts, None, None, None, None, None)
     }
 
     /// The opaque reflection buffer holds the final perceptual roughness.
@@ -1078,6 +1092,7 @@ impl RtGi {
         screen: Option<&lumen::screen::Frame>,
         samples: Option<&crate::light_samples::Samples>,
         object_epoch: Option<[u64; 2]>,
+        groom_start: Option<(&crate::people_strands::PeopleStrandsGpu, u64)>,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
         let t0 = std::time::Instant::now();
         let mut guard = self.state.lock().unwrap();
@@ -1134,12 +1149,15 @@ impl RtGi {
                 .unwrap_or_else(|| look.sky.dummy_hist.clone())
         });
         let bg_slot = if prev_hdr.is_some() { sky_p & 1 } else { 0 };
+        let groom = groom_start.and_then(|(g, old)| (g.dom_generation() != old).then_some(g));
+        let strands = self.hair.as_ref().map(|h| h.views(groom));
         let key: FrameBgKey = (
             dt.clone(),
             gb_n.texture().clone(),
             finish.map(|v| v.texture().clone()),
             prev_hdr.as_ref().map(|v| v.texture().clone()),
             screen_bound.map(lumen::screen::Frame::key),
+            strands.map(|(front, _, _)| front.clone()),
         );
         if st.frame_bg[bg_slot].as_ref().is_none_or(|(k, _)| *k != key) {
             crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 1);
@@ -1156,6 +1174,9 @@ impl RtGi {
             }
             if let Some(frame) = screen_bound {
                 entries.extend(frame.entries(5));
+            }
+            if let Some(views) = strands {
+                entries.extend(hair::entries(views));
             }
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rt-gi-bg-frame"),
@@ -1241,6 +1262,9 @@ impl RtGi {
         if let (Some(pipeline), Some(lp)) = (&self.probes, &mut t.probes) {
             let trace_probes = !leaves_out(part::PROBE_TRACE);
             let integrate = !leaves_out(part::INTEGRATE);
+            if let Some(hair) = &self.hair {
+                hair.active.store(groom.is_some() && trace_probes, Ordering::Relaxed);
+            }
             let waves = pipeline.waves.as_ref().filter(|_| crate::rt_waves::active()).and_then(|w| {
                 let grid = (lp.full.0.div_ceil(16), lp.full.1.div_ceil(16));
                 let targets = lp.waves.get_or_init(|| w.targets(&self.device, &lp.atlas, grid));
