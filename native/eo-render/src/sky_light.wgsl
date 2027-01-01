@@ -764,6 +764,9 @@ var<private> sky_headlamp_pavement_n: vec3<f32>;
 // sf:SOURCE_LIGHTING+
 var<private> sky_street_pool: vec4f;
 // sf:end
+// sf:RESTIR_DI+
+var<private> sky_rdi_opaque: bool;
+var<private> sky_rdi_diffuse: bool;
 // sf:PT_RESTIR_DI+
 var<private> rtg_di_active: bool = false;
 var<private> sky_restir_direct_scale: f32 = 1.0;
@@ -1267,6 +1270,12 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:end
         if (e > 0.0) {
             var diffuse = pigment;
+// sf:RESTIR_DI+
+            if (sky_rdi_diffuse && d2_raw < li.range * li.range &&
+                lk_di_support(li.kind, li.range, li.intensity, li.cos_outer)) {
+                diffuse = vec3f(0.);
+            }
+// sf:end
             // CAR_DI_LAMP
             if (transport_enabled(1u)) {
                 diffuse *= lk_diffuse_transmission(f0, rough, dot(n, v), nl_raw);

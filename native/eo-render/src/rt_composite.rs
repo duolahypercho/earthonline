@@ -321,6 +321,10 @@ fn output_wgsl(gi: bool, refl: bool, shadows: bool, pt_restir_di: bool, input: &
     s += "};\n\nfn rtg_init() {\n    rtg_a = vec4f(0.);\n    rtg_b = vec4f(0.);\n    rtg_n = vec4f(0.);\n    rtg_c = vec4f(0.);\n    rtg_d = vec4f(0.);\n    rtg_k = vec4f(0.);\n";
     if pt_restir_di {
         s += "    rtg_di_active = true;\n";
+    } else if sf.restir_di && input == "VOut" {
+        // Forward-only and fallback draws share this module. Only fs_rtg
+        // supplies the city receiver. Other receiver types specialize separately.
+        s += "    sky_rdi_opaque = true;\n";
     }
     s += "}\n\nfn rtg_pack(color: vec4f) -> RtgOut {\n    var out: RtgOut;\n    out.color = color;\n";
     for (slot, _) in &layout {

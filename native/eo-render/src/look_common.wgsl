@@ -541,6 +541,17 @@ fn lk_pane_unpack(e: vec3<f32>) -> vec3<f32> {
 }
 // sf:end
 
+// One lamp support test for both the clustered diffuse handoff and ray proposals.
+fn lk_di_support(kind: u32, reach: f32, intensity: f32, outer: f32) -> bool {
+    if (kind == 5u || kind == 6u || kind == 10u) { return false; }
+// sf:RT_INTERIOR_EMITTERS+
+    if ((kind == 4u || kind == 11u) && outer < 0.) {
+        return reach > 0. && intensity > 0.;
+    }
+// sf:end
+    return reach > 0.1 && intensity > 0.;
+}
+
 fn lk_smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);

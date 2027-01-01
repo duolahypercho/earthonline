@@ -972,6 +972,8 @@ pub fn cpu_temporal_merge(
 #[cfg(test)]
 mod ordered;
 #[cfg(test)]
+mod ownership;
+#[cfg(test)]
 mod splitlight;
 #[cfg(test)]
 mod visibility;

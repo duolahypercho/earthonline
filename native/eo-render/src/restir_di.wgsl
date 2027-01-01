@@ -267,7 +267,8 @@ fn rdi_load_surface(hp: vec2<i32>) -> RdiSurface {
         return RdiSurface(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), RDI_SURF_NONE, 0.0, false);
     }
     let gb_n = textureLoad(rdi_gb_n, fp, 0);
-    if (gb_n.a <= 0.01) {
+    // Match the composite's receiver classes before spending a shadow ray.
+    if (gb_n.a < 0.25 || gb_n.a >= 0.85) {
         return RdiSurface(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), RDI_SURF_NONE, 0.0, false);
     }
     let n_raw = gb_n.xyz * 2.0 - 1.0;
@@ -295,13 +296,7 @@ fn rdi_lamp_head(li: RtLocalLight) -> vec3<f32> {
 
 // Both the tile proposal and target evaluator admit the same emitter support.
 fn rdi_light_eligible(li: RtLocalLight) -> bool {
-    if (li.kind == 5u || li.kind == 6u || li.kind == 10u) { return false; }
-// sf:RT_INTERIOR_EMITTERS+
-    if ((li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.) {
-        return li.range > 0. && li.intensity > 0.;
-    }
-// sf:end
-    return !(li.range <= 0.1 || li.intensity <= 0.);
+    return lk_di_support(li.kind, li.range, li.intensity, li.cos_outer);
 }
 
 // Physical local-light diffuse irradiance (lux = cd / m^2) at `(world, n)` for `li`.
