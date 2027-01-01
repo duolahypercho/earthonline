@@ -76,7 +76,9 @@ pub const NO_CACHE_SWITCH: &str = "--no-fillmore-geary-detail-cache";
 
 const CACHE_DIR: &str = "fillmore-geary-detail";
 const CACHE_MAGIC: &[u8; 8] = b"EOFGDT01";
-const CACHE_FORMAT: u32 = 5;
+const CACHE_FORMAT: u32 = 6;
+// The source panel extrusion and the optical path share this dimension.
+const WINDSCREEN_THICKNESS_M: f64 = 0.022;
 const SOURCE_SELF: &[u8] = include_bytes!("fillmore_geary_detail.rs");
 
 /// Whether the build-once startup disk cache is enabled (`--no-fillmore-geary-detail-cache` disables reads).
@@ -1025,6 +1027,7 @@ struct Batches {
     banners_fabric: MeshArrays,
     soffit_lenses: MeshArrays,
     blue_glass_wall: MeshArrays,
+    wall_faces: Vec<u32>,
     blue_glass_canopy: MeshArrays,
     walk_faces: Vec<[[f32; 3]; 3]>,
     barrier_faces: Vec<[[f32; 3]; 3]>,
@@ -1051,6 +1054,7 @@ impl Batches {
             banners_fabric: MeshArrays::new("fillmore-geary:banners-fabric:stucco"),
             soffit_lenses: MeshArrays::new("fillmore-geary:soffit-lenses:precast"),
             blue_glass_wall: MeshArrays::new("fillmore-geary:blue-glass-wall:glass"),
+            wall_faces: Vec::new(),
             blue_glass_canopy: MeshArrays::new("fillmore-geary:blue-glass-canopy:glass"),
             walk_faces: Vec::new(),
             barrier_faces: Vec::new(),
@@ -1062,7 +1066,16 @@ impl Batches {
     fn into_structures(self) -> Vec<Structure> {
         let mut out = Vec::new();
         let mut push = |mesh: MeshArrays, cast: bool, footway: bool, material: Material| {
-            let frozen = mesh.freeze();
+            let mut frozen = mesh.freeze();
+            if material.surface_options.as_ref().is_some_and(|o| o["slabThicknessM"].is_number()) {
+                let mut tags = vec![0i8; frozen.vertices()];
+                for &first in &self.wall_faces {
+                    // Only the two opposing broad faces. End caps and the
+                    // decorative etching in the same draw have no slab path.
+                    tags[first as usize..first as usize + 8].fill(i8::MAX);
+                }
+                frozen.tags = Some(tags);
+            }
             if !frozen.is_empty() {
                 out.push(Structure {
                     name: frozen.name.clone(),
@@ -1102,7 +1115,9 @@ impl Batches {
         push(self.soffit_lenses, false, false, plain_material(0.24, 0.0, "facade-glass"));
 
         // Blended dark-tinted laminated architectural glass (`F_GLASS | F_BLEND`, `laminated_blue: true`).
-        push(self.blue_glass_wall, false, false, laminated_glass(0.46, 0.05));
+        let mut wall = laminated_glass(0.46, 0.05);
+        wall.surface_options.as_mut().unwrap()["slabThicknessM"] = serde_json::json!(WINDSCREEN_THICKNESS_M);
+        push(self.blue_glass_wall, false, false, wall);
         push(self.blue_glass_canopy, false, false, laminated_glass(0.54, 0.14));
 
         out
@@ -1940,10 +1955,11 @@ fn build_blue_glass_canopies(f: &LocalFrame, p: &BridgeProfile, b: &mut Batches,
                     let drift = 0.96 + 0.08 * hash_f64((i as u64) * 97 + (bi as u64) * 19 + if side > 0.0 { 7 } else { 0 });
                     let gcol = shade(base_col, drift);
                     // Real 22 mm thick architectural laminated glass slab (`glass-pane` + `laminated_blue: true`)
+                    let first = b.blue_glass_wall.vertex_count();
                     f.add_sloped_z_box(
                         &mut b.blue_glass_wall,
-                        glass_x - 0.011,
-                        glass_x + 0.011,
+                        glass_x - 0.5 * WINDSCREEN_THICKNESS_M,
+                        glass_x + 0.5 * WINDSCREEN_THICKNESS_M,
                         sy0 + by0,
                         sy0 + by1,
                         sy1 + by0,
@@ -1955,6 +1971,9 @@ fn build_blue_glass_canopies(f: &LocalFrame, p: &BridgeProfile, b: &mut Batches,
                         true,
                         true,
                     );
+                    if b.blue_glass_wall.vertex_count() == first + 24 {
+                        b.wall_faces.push(first);
+                    }
                     rep.blue_glass_panels += 1;
 
                     // Crisp 4-point stainless-steel spider clamps aligned to sloped glass panel corners (Photo 11)
@@ -4945,6 +4964,9 @@ fn encode_detail(d: &FillmoreGearyDetail) -> Vec<u8> {
         write_u32_slice(&mut buf, &s.mesh.lens_quads);
         buf.extend_from_slice(&s.mesh.min_y.to_le_bytes());
         buf.extend_from_slice(&s.mesh.max_y.to_le_bytes());
+        let tags = s.mesh.tags.as_deref().unwrap_or_default();
+        buf.extend_from_slice(&(tags.len() as u32).to_le_bytes());
+        buf.extend(tags.iter().map(|&tag| tag as u8));
     }
 
     buf.extend_from_slice(&(d.lights.len() as u32).to_le_bytes());
@@ -5030,7 +5052,7 @@ fn decode_detail(bytes: &[u8]) -> Result<FillmoreGearyDetail> {
             Some(s) => Some(serde_json::from_str(&s)?),
             None => None,
         };
-        let mesh = Frozen {
+        let mut mesh = Frozen {
             name: rd.string()?,
             positions: rd.f32_vec()?,
             normals: rd.f32_vec()?,
@@ -5047,6 +5069,11 @@ fn decode_detail(bytes: &[u8]) -> Result<FillmoreGearyDetail> {
             sky: None,
             tags: None,
         };
+        let tags = rd.u32()? as usize;
+        ensure!(tags == 0 || tags == mesh.vertices(), "invalid glass tag count");
+        if tags != 0 {
+            mesh.tags = Some(rd.take(tags)?.iter().map(|&tag| tag as i8).collect());
+        }
         structures.push(Structure {
             name,
             cast,
@@ -5361,6 +5388,31 @@ mod tests {
 
         assert!(warm.report.cache_hit);
         assert_eq!(warm.structures.len(), cold.structures.len());
+        let mut tagged_pairs = 0;
+        for (source, cached) in cold.structures.iter().zip(&warm.structures) {
+            assert_eq!(cached.mesh.tags, source.mesh.tags);
+            let Some(tags) = cached.mesh.tags.as_ref() else { continue };
+            assert_eq!(cached.material.draw.as_deref(), Some("glass-pane"));
+            assert_eq!(cached.material.surface_options.as_ref().unwrap()["slabThicknessM"], 0.022);
+            assert_eq!(tags.len(), cached.mesh.vertices());
+            assert_eq!(tags.len() % 24, 0);
+            for (i, faces) in tags.chunks_exact(24).enumerate() {
+                // The first corners on the two outer faces have matching
+                // local y and z. Recheck their actual post-cook separation.
+                let pos = &cached.mesh.positions[72 * i..];
+                let width = ((pos[0] - pos[15]).powi(2) + (pos[2] - pos[17]).powi(2)).sqrt();
+                if faces[0] == i8::MAX {
+                    assert!((width - 0.022).abs() < 0.0002, "wrong registered slab {width}");
+                    assert_eq!(&faces[..8], &[i8::MAX; 8]);
+                    assert_eq!(&faces[8..], &[0; 16]);
+                    tagged_pairs += 1;
+                } else {
+                    assert!((width - 0.003).abs() < 0.0002, "unregistered panel {width}");
+                    assert_eq!(faces, &[0; 24], "engraving is not a windscreen");
+                }
+            }
+        }
+        assert!(tagged_pairs > 0);
         assert_eq!(warm.lights.len(), cold.lights.len());
         assert_eq!(warm.walk_faces.len(), cold.walk_faces.len());
         assert_eq!(warm.barrier_faces.len(), cold.barrier_faces.len());
