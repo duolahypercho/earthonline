@@ -5672,8 +5672,8 @@ impl Renderer {
         // 0 (no pane) before the transparent glass writes them
         let glass_hit = match (&self.glass_hit_bgl, use_blend_rt) {
             (Some((bgl, front)), true) => Some(self.glass_hit_target(bgl, *front, render_size, active_depth, enc)),
-            (Some((_, true)), false) => {
-                // Never present the prior view's observed pane depths.
+            (Some(_), false) => {
+                // Retire pane depths, layers and history even outside a diagnostic view.
                 *self.glass_hit.lock().unwrap() = None;
                 None
             }
