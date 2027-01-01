@@ -184,6 +184,46 @@ fn finishes(group: &str) -> Value {
     json!({"finishes": groups, "groups": eo_agents::automotive::choose::GROUPS})
 }
 
+type Receipts = VecDeque<(String, String, String, Value)>;
+
+/// Resolve the original acknowledgement once, even for retries queued in
+/// the same frame. An edit overwritten before submission never reached play.
+fn present_edit(
+    scene: &Scene,
+    receipts: &mut Receipts,
+    actor: &str,
+    request: &str,
+    data: &mut Value,
+    frame: u64,
+) {
+    let cached = receipts.iter_mut().rev().find(|(a, id, _, _)| a == actor && id == request);
+    if data["replayed"] == true {
+        if let Some((_, _, _, original)) = cached {
+            *data = original.clone();
+            data["replayed"] = json!(true);
+        }
+        return;
+    }
+    data["presented_frame"] = json!(frame);
+    data["presented_revision"] = json!(scene.revision());
+    if let Some(id) = data["change"].as_u64() {
+        let event = scene.events.iter().rev().find(|e| e["id"] == id);
+        if let Some(fields) = event.and_then(|e| e.get("superseded")) {
+            data["superseded"] = fields.clone();
+        }
+        if event.is_none_or(|e| e["presented_frame"] != frame) {
+            data["presented_frame"] = Value::Null;
+            data["presented_revision"] = Value::Null;
+            data["presentation"] = json!(if event.is_some() { "superseded" } else { "unknown" });
+        } else {
+            data["presentation"] = json!(if data.get("superseded").is_some() { "partial" } else { "presented" });
+        }
+    }
+    if let Some((_, _, _, original)) = cached {
+        *original = data.clone();
+    }
+}
+
 pub(super) struct Session {
     pub(super) offscreen: bool,
     city_return: CityReturn,
@@ -220,7 +260,7 @@ pub(super) struct Session {
     /// (scene version, when) the placed plants were last handed to the props.
     plants_synced: Option<(u64, Instant)>,
     roofs: editor::Roofs,
-    seen: VecDeque<(String, String, String, Value)>,
+    seen: Receipts,
     started: Option<Instant>,
     test_seconds: Option<u64>,
     test_agents_from: Option<Instant>,
@@ -1295,8 +1335,12 @@ impl Session {
                     renderer.planet_scene().is_some(),
                 );
             }
-            p.data["presented_frame"] = json!(frame);
-            p.data["presented_revision"] = json!(self.scene.revision());
+            if let Command::Edit { actor, request, .. } = &p.request.command {
+                present_edit(&self.scene, &mut self.seen, actor, request, &mut p.data, frame);
+            } else {
+                p.data["presented_frame"] = json!(frame);
+                p.data["presented_revision"] = json!(self.scene.revision());
+            }
             city_stream::attach(
                 &mut city_sample, &p.request.command, &mut p.data,
                 offscreen && renderer.planet_scene().is_none(),

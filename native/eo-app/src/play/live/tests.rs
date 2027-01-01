@@ -781,6 +781,32 @@ fn simultaneous_sessions_may_place_independent_assets() {
 }
 
 #[test]
+fn editor_replay_keeps_original_frame_and_reports_overwritten_fields() {
+    let mut s = scene();
+    let mut receipts = Receipts::new();
+    let mut first = set("hour", json!(11));
+    first.insert("fog".into(), json!(true));
+    s.apply("first", &s.revision(), &first).unwrap();
+    s.apply("second", &s.revision(), &set("hour", json!(12))).unwrap();
+    s.apply("third", &s.revision(), &set("hour", json!(13))).unwrap();
+    s.presented(31);
+    for (id, who, status) in [(1, "first", "partial"), (2, "second", "superseded"), (3, "third", "presented")] {
+        let mut reply = json!({"change":id});
+        receipts.push_back((who.into(), "edit".into(), "fingerprint".into(), reply.clone()));
+        let mut retry = json!({"change":id, "replayed":true});
+        present_edit(&s, &mut receipts, who, "edit", &mut reply, 31);
+        assert_eq!(reply["presented_frame"], s.events[id - 1]["presented_frame"]);
+        assert_eq!(reply["presentation"], status);
+        if id < 3 { assert_eq!(reply["superseded"], json!(["hour"])); }
+        present_edit(&s, &mut receipts, who, "edit", &mut retry, 31);
+        reply["replayed"] = json!(true);
+        assert_eq!(retry, reply);
+        present_edit(&s, &mut receipts, who, "edit", &mut retry, 80);
+        assert_eq!(retry, reply);
+    }
+}
+
+#[test]
 fn engine_dock_history_distinguishes_replaced_and_presented_edits() {
     let mut s = scene();
     s.apply("first", &s.revision(), &set("hour", json!(11))).unwrap();
