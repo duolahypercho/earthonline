@@ -186,8 +186,8 @@ fn features(v: &Value) -> Vec<PhotoRow> {
         );
         if software["active"] == true {
             row = row.note(&format!(
-                "{} vehicle models · {} frames · opaque bounds only",
-                software["registered_models"], software["frames"]
+                "{} mesh grids · {} box fallbacks · {} frames",
+                software["mesh_models"], software["box_fallback_models"], software["frames"]
             ));
         }
         out.push(row);

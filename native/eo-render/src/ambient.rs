@@ -566,7 +566,7 @@ impl AmbientGpu {
     ) {
         if !vehicles::requested(ctx, look) { return; }
         if let Some(v) = vehicles::Vehicles::new(&ctx.device, agents.sky_buffers().0, lib) {
-            eprintln!("ambient: registered {} road vehicle box proxies for non-query sky visibility", v.registered);
+            eprintln!("ambient: registered {} road vehicles ({} mesh grids) for non-query sky visibility", v.registered, v.mesh_models);
             let _ = self.vehicles.set(v);
         } else {
             eprintln!("ambient: no eligible road vehicles, using static sky visibility");
@@ -588,6 +588,7 @@ impl AmbientGpu {
             agents: agents.map(|(_, _, n)| n),
             compatible: agents.zip(feed).is_some_and(|((actors, _, _), v)| v.matches(actors)),
             pending: feed.is_some_and(vehicles::Vehicles::pending),
+            mesh_models: feed.map_or(0, |v| v.mesh_models),
             stats: self.stats(),
         }.json()
     }
