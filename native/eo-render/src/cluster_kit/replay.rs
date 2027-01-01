@@ -787,6 +787,8 @@ fn cook_bytes(c: &Candidate) -> Option<usize> {
 #[derive(Default)]
 struct RayModels {
     registered: BTreeMap<u32, u64>,
+    triangles: u64,
+    pending: usize,
     published: u64,
     retired: u64,
     refused: u64,
@@ -800,12 +802,14 @@ impl RayModels {
             let count = model.geoms.iter().map(|g| u64::from(g.index_count / 3)).sum();
             add(model);
             entry.insert(count);
+            self.triangles += count;
             self.published += 1;
         }
     }
 
     fn remove(&mut self, base: u32, retire: impl FnOnce(crate::rt_scene::RtKey)) {
-        if self.registered.remove(&base).is_some() {
+        if let Some(count) = self.registered.remove(&base) {
+            self.triangles -= count;
             retire(crate::rt_scene::RtKey::Model(base));
             self.retired += 1;
         }
@@ -907,10 +911,30 @@ impl Catalog {
             + self.saved.iter().map(|item| item.bytes).sum::<usize>()
     }
 
+    pub(super) fn registered_asset(&self, object: u32, owner: u32) -> bool {
+        self.resident.get(&object).filter(|r| r.owner == owner)
+            .and_then(|r| r.source.as_ref()).and_then(|s| s.registration.as_ref())
+            .is_some_and(|p| p.scene_id == object)
+    }
+
+    fn queue_model(&mut self, base: u32, pending: PendingModel) {
+        self.take_model(base);
+        if !pending.parts.is_empty() {
+            self.rays.pending += usize::from(pending.ray.is_some());
+            self.pending.insert(base, pending);
+        }
+    }
+
+    fn take_model(&mut self, base: u32) -> Option<PendingModel> {
+        let model = self.pending.remove(&base)?;
+        self.rays.pending -= usize::from(model.ray.is_some());
+        Some(model)
+    }
+
     fn finish_model(
         &mut self, base: u32, publish: impl FnOnce(nanite::Model),
     ) -> Option<PendingModel> {
-        let mut pending = self.pending.remove(&base)?;
+        let mut pending = self.take_model(base)?;
         if let Some(ray) = pending.ray.take() {
             self.rays.publish(base, ray, publish);
         }
@@ -918,7 +942,7 @@ impl Catalog {
     }
 
     fn cancel_or_retire_model(&mut self, base: u32, retire: impl FnOnce(crate::rt_scene::RtKey)) {
-        if self.pending.remove(&base).is_some_and(|p| p.ray.is_some()) {
+        if self.take_model(base).is_some_and(|p| p.ray.is_some()) {
             self.rays.cancelled += 1;
         }
         self.rays.remove(base, retire);
@@ -927,8 +951,8 @@ impl Catalog {
     pub(super) fn ray_stats(&self) -> serde_json::Value {
         let r = &self.rays;
         serde_json::json!({
-            "resident_models": r.registered.len(), "resident_triangles": r.registered.values().sum::<u64>(),
-            "pending": self.pending.values().filter(|m| m.ray.is_some()).count(),
+            "resident_models": r.registered.len(), "resident_triangles": r.triangles,
+            "pending": r.pending,
             "published": r.published, "retired": r.retired, "cancelled": r.cancelled,
             "unsupported": r.refused, "disabled": r.disabled,
         })
@@ -1308,11 +1332,7 @@ impl ClusterDraw {
         } else if pending.ray.is_none() {
             catalog.rays.refused += 1;
         }
-        if pending.parts.is_empty() {
-            catalog.pending.remove(&base);
-        } else {
-            catalog.pending.insert(base, pending);
-        }
+        catalog.queue_model(base, pending);
     }
 
     pub fn model_resident(&self, base: u32) {
@@ -1328,7 +1348,7 @@ impl ClusterDraw {
         let ready = if let Some(scene) = scene {
             s.kit.catalog.finish_model(base, |ray| ray.publish(scene, base))
         } else {
-            s.kit.catalog.pending.remove(&base)
+            s.kit.catalog.take_model(base)
         };
         if let Some(pending) = ready {
             pending.publish(&mut s.kit, base, first);
@@ -1347,7 +1367,7 @@ impl ClusterDraw {
         if let Some(scene) = scene {
             s.kit.catalog.cancel_or_retire_model(base, |key| scene.remove(key));
         } else {
-            s.kit.catalog.pending.remove(&base);
+            s.kit.catalog.take_model(base);
         }
         // Parts of an uploaded model form a single contiguous reservation.
         let last = s
@@ -1456,7 +1476,7 @@ mod tests {
             pending
         };
         let mut roster = Roster::with_camera(&[], 1);
-        roster.catalog.pending.insert(10, prepare(&up, 515, 900));
+        roster.catalog.queue_model(10, prepare(&up, 515, 900));
         assert_eq!(roster.catalog.ray_stats()["pending"], 1);
         roster.catalog.cancel_or_retire_model(10, |_| panic!("cancel published a key"));
         assert!(roster.catalog.finish_model(10, |_| panic!("stale completion")).is_none());
@@ -1467,7 +1487,7 @@ mod tests {
             up.objects[0].first_index = i + 3;
             up.objects[0].material = serial as u32;
             let expected = model_geoms(&up.objects, i, &up.indices).0;
-            roster.catalog.pending.insert(10, prepare(&up, v, i));
+            roster.catalog.queue_model(10, prepare(&up, v, i));
             let mut exported = None;
             let ready = roster.catalog.finish_model(10, |ray| exported = Some(ray.geoms)).unwrap();
             ready.publish(&mut roster, 10, serial);
@@ -1475,6 +1495,8 @@ mod tests {
             assert_eq!(exported, expected);
             assert_eq!(roster.catalog.ray_triangles(10), Some(up.triangles));
             assert_eq!(roster.catalog.ray_stats()["resident_models"], 1);
+            assert_eq!(roster.catalog.ray_stats()["resident_triangles"], up.triangles);
+            assert_eq!(roster.catalog.ray_stats()["pending"], 0);
             let published = roster.catalog.rays.published;
             for page in [0, 1, 0, 1] {
                 assert_eq!(pages.update(&[page], 1).len(), 1);
@@ -1505,6 +1527,7 @@ mod tests {
             assert_eq!(removed, [RtKey::Model(10)]);
             roster.catalog.remove_range(10..11);
             assert_eq!(roster.catalog.ray_triangles(10), None);
+            assert_eq!(roster.catalog.ray_stats()["resident_triangles"], 0);
         }
         assert_eq!((roster.catalog.rays.published, roster.catalog.rays.retired), (2, 2));
     }

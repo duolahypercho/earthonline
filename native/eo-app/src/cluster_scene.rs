@@ -389,11 +389,22 @@ pub(crate) fn page_status(s: &eo_render::cluster_draw::ClusterStats) -> Value {
     })
 }
 
+fn snapshot(draw: &eo_render::cluster_draw::ClusterDraw) -> (eo_render::cluster_draw::ClusterStats, Value) {
+    let (stats, coverage) = draw.gameplay_coverage();
+    let mut pages = page_status(&stats);
+    pages["coverage"] = coverage;
+    (stats, pages)
+}
+
+pub(crate) fn gameplay_pages(draw: &eo_render::cluster_draw::ClusterDraw) -> Value {
+    snapshot(draw).1
+}
+
 pub fn stats(r: &eo_render::Renderer) -> Option<Value> {
     // The parked city can retain a roster and counters from its last frame.
     if r.planet_scene().is_some() { return None; }
     let c = r.cluster_draw.as_ref()?;
-    let s = c.stats();
+    let (s, pages) = snapshot(c);
     let mut result = json!({
         "submitted_serial":s.submitted_serial, "consumed_serial":s.consumed_serial,
         "missed_copies":s.missed_copies,
@@ -413,7 +424,7 @@ pub fn stats(r: &eo_render::Renderer) -> Option<Value> {
         "kit_source_triangles":s.kit_source_triangles, "kit_coarse_bytes":s.kit_coarse_bytes,
         "kit_cache_hits":s.kit_cache_hits, "evicted_pages":s.evicted_pages,
     });
-    result["nanite_pages"] = page_status(&s);
+    result["nanite_pages"] = pages;
     if s.assembled_index_bytes > 0 {
         result["shared_geometry"] = json!(s.shared_geometry);
         result["city_vertex_bytes"] = json!(r.bytes.vertex);

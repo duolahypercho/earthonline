@@ -646,6 +646,74 @@ impl ClusterDraw {
         Some(result)
     }
 
+    /// Snapshot the frame and its active banks under one lock. Only visit the
+    /// fixed bank slots and a small rejection sample, never the city roster.
+    pub fn gameplay_coverage(&self) -> (super::ClusterStats, serde_json::Value) {
+        use serde_json::json;
+        let stream = self.stream.lock().unwrap();
+        let s = stream.stats;
+        if stream.parked {
+            return (s, json!({ "parked": true }));
+        }
+        let r = &stream.kit;
+        let mut active = Vec::new();
+        let mut models = BTreeSet::new();
+        let mut missing = 0;
+        let mut registered = 0;
+        let mut secondary = 0;
+        let mut by_kind = [0usize; 4];
+        for (bank, slot) in r.active.iter().enumerate() {
+            let Some(id) = *slot else { continue };
+            let (owner, c) = &r.candidates[&id];
+            by_kind[bank_class(c.kind)] += 1;
+            let asset = r.catalog.registered_asset(id, *owner);
+            registered += usize::from(asset);
+            let ray = if c.kind == ObjectKind::Model {
+                let triangles = r.catalog.ray_triangles(*owner);
+                if models.insert(*owner) && triangles.is_none() {
+                    missing += 1;
+                }
+                triangles
+            } else {
+                None
+            };
+            secondary += r.secondary_leaves[bank];
+            let first = self.static_pages + bank * self.bank_pages;
+            let pages = c.mesh.pages.len();
+            let resident = stream.residency.slots()[first..].iter().take(pages)
+                .filter(|&&slot| slot != MISSING).count();
+            active.push(json!({
+                "bank": bank, "object": id, "source": format!("{:?}", c.kind),
+                "owner": owner, "first_serial": r.born[bank], "registered": asset,
+                "pages": pages, "resident_pages": resident,
+                "secondary_view_leaves": r.secondary_leaves[bank],
+                "ray_model_triangles": ray,
+            }));
+        }
+        let diagnostics = self.diagnostics.load(std::sync::atomic::Ordering::Relaxed);
+        let rejected: Vec<_> = stream.rejected.iter().take(if diagnostics { 8 } else { 0 })
+            .map(|x| json!({"cluster":x.cluster_id, "object":x.object_id, "reason":x.reason}))
+            .collect();
+        let frame = json!({
+            "submitted_serial":s.submitted_serial, "consumed_serial":s.consumed_serial,
+            "missed_copies":s.missed_copies, "visible":s.visible, "fine":s.fine, "coarse":s.coarse,
+            "groups_drawn":s.groups_drawn, "groups_refined":s.groups_refined,
+            "kit_visible":s.kit_visible, "kit_fine":s.kit_fine, "kit_triangles":s.kit_triangles,
+            "kit_switches":s.kit_switches, "diagnostics":diagnostics,
+            "rejected_count":diagnostics.then_some(stream.rejected.len()), "rejected":rejected,
+        });
+        (s, json!({
+            "parked": false, "frame":frame, "camera":r.catalog.enabled(),
+            "camera_fallback":self.camera_fallback, "model_pages_enabled":self.model_pages_enabled(),
+            "resident_sources":r.catalog.len(), "bank_capacity":if self.kit_config.is_some() { BANKS } else { 0 },
+            "active_banks":{"kit":by_kind[0], "model":by_kind[1], "landmark":by_kind[2], "building":by_kind[3]},
+            "registered_banks":registered, "secondary_view_banks":self.secondary_views.get().is_some(),
+            "secondary_view_leaves":secondary, "active_model_owners":models.len(),
+            "active_models_without_ray_export":missing, "ray_models":r.catalog.ray_stats(),
+            "active":active,
+        }))
+    }
+
     /// Bind dynamic GPU IDs to immutable bake records for independent
     /// replay. The bank layout is fixed even while the active counts vary.
     pub fn roster(&self) -> serde_json::Value {

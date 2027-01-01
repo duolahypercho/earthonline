@@ -388,6 +388,14 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
         assert!(draw.stats().uploaded_pages > 0);
         let cold_header = view_header();
         assert!(cold_header[1] > 1);
+        let (stats, coverage) = draw.gameplay_coverage();
+        assert_eq!(coverage["frame"]["consumed_serial"], stats.consumed_serial);
+        assert_eq!(coverage["registered_banks"], 1);
+        assert_eq!(coverage["active_banks"]["model"], 1);
+        assert_eq!(coverage["active_model_owners"], 1);
+        assert_eq!(coverage["active_models_without_ray_export"], 1);
+        assert_eq!(coverage["secondary_view_leaves"], cold_header[1]);
+        assert_eq!(coverage["active"][0]["object"], MODEL);
         assert_eq!(&cold_header[2..], &[original[2], original[0]]);
         assert!(draw.roster()["active"].as_array().unwrap().iter().any(|row| {
             row["object"] == MODEL && row["source"] == "Model" && row["model_cook"]["path"] == "paged"
@@ -419,6 +427,11 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
         assert_eq!(view_header(), cold_header);
         draw.remove_model(q, MODEL as u32);
         assert_eq!(view_header(), [0;4]);
+        let (_, coverage) = draw.gameplay_coverage();
+        assert_eq!(coverage["registered_banks"], 0);
+        assert_eq!(coverage["active_models_without_ray_export"], 0);
+        assert_eq!(coverage["secondary_view_leaves"], 0);
+        assert!(coverage["active"].as_array().unwrap().is_empty());
         assert_eq!(frame(1, 1, 0), (original, 0));
         return;
     }
