@@ -2767,7 +2767,7 @@ impl Renderer {
             rc
         });
         let restir_di = rt_scene.as_ref().filter(|_| rt_restir_on && ctx.ray_query).map(|s| {
-            let r = restir_di::RestirDi::new(d, 1, 1, s, look_gpu.main_bind_group_layout());
+            let r = restir_di::RestirDi::new_with_sky(d, 1, 1, s, Some(&look_gpu.sky.uniform));
             eprintln!("restir-di: on (half-res stochastic many-light shadowing)");
             std::sync::Mutex::new(RestirState {
                 pass: r,
@@ -6562,7 +6562,12 @@ impl Renderer {
                 }
             }
         }
-        if city_view && let Some(c) = &self.cluster_draw { c.feedback_for(enc, origin, shading_active); }
+        if city_view && let Some(c) = &self.cluster_draw {
+            if shading_active && scene_light::enabled() && devlog::enabled() {
+                c.audit_camera(enc, &draw_bg, self, active_depth, active_size);
+            }
+            c.feedback_for(enc, origin, shading_active);
+        }
         if city_view && rest_meas & 2 == 0 && let Some(p) = self.props.get() {
             p.foliage_feedback(enc);
         }
