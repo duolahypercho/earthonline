@@ -220,5 +220,161 @@ class LightingReceipts(unittest.TestCase):
             check.verify(self.on, self.off)
 
 
+def editor(root, disabled=False):
+    root.mkdir()
+    switches = (["--no-light-shadows", "--headlight-shadows", "0"] if disabled else
+                ["--light-shadow-moving", "--light-shadows", "16", "--headlight-shadows", "2"])
+    save(root / "inputs.json", dict(args=["--play", "--no-smooth-time"]+switches, commits={"test":"a"*40},
+                                    editor_check=True, atlas_check=True))
+    trace = []
+    for i, name in enumerate(["01-play", "11-restored"]):
+        frame = 10*(i+1)+int(disabled)
+        rev = f"rev-{frame}"
+        trace.append(dict(image=name, revision=rev, frame=frame, panel=None, viewport=[1920, 1080],
+                          camera=dict(eye_m=[0, 2, 0], forward=[0, 0, -1], fov_y_deg=52)))
+        (root / (name+".png")).write_bytes(b"\x89PNG\r\n\x1a\n"+struct.pack(">I4sII", 13, b"IHDR", 1920, 1080))
+        car = dict(upload_slot=4+i, kind="regional_traffic", key="000000000000000c", model=7,
+                   position_m=[1, 0, -9+i], speed_m_s=1)
+        tiles = []
+        commands = {}
+        for group in ("lamp", "headlight"):
+            for kind in check.CASTERS:
+                key = ("moving_lamp" if group == "lamp" and kind == "grove" else group)+"_"+kind
+                n = int(key in ("lamp_agents", "headlight_city"))
+                commands[key] = dict(records=n, demand=n, triangles=n*2, indirect_vertices=6*n,
+                                     capacity=8192, overflow=0)
+        for ident, cls in ((1, "lamp"), (16, "moving_lamp"), (20, "headlight")):
+            beam = cls == "headlight"
+            records = {} if cls == "lamp" else {"city" if beam else "agents":dict(triangles=2, records=1)}
+            tiles.append(dict(tile=ident, origin_m=[1, 8, ident+i*int(beam)], selected=True,
+                              redrawn=cls != "lamp", clustered_assignments=1+int(beam), linked_with_depth=True,
+                              nonclear_texels=10, axial_depth_m=[2., 6.], depth_checksum=98+i,
+                              headlight_owner=car if beam else None, owner_rejection=None,
+                              vehicle_casters=[car] if cls == "moving_lamp" else [], redraw_casters=records))
+            tiles[-1]["class"] = cls
+        atlas = dict(frame=frame, status="measured", atlas_sequence=i+1, map_assignments_enabled=True,
+                     map_commands=commands, headlight_candidate_overflow=0,
+                     gather=dict(raw=6, stored=6, capacity=128, saturated=False, overflow=0),
+                     selected_lamp_count=2, selected_vehicles=1, tiles=tiles, linked_tiles_with_depth=3,
+                     identified_headlights=1, vehicle_sample_current=True, vehicle_sample_size=1, agent_draws=1,
+                     identified_vehicle_draws=1)
+        if disabled:
+            atlas = dict(frame=frame, status="disabled")
+        save(root / (name+".atlas.json"), dict(revision=rev, presented_frame=frame, atlas=atlas))
+    save(root / "editor.json", trace)
+    return root
+
+
+class AtlasReceipts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.on = editor(Path(tmp.name) / "on")
+        self.off = editor(Path(tmp.name) / "off", disabled=True)
+        self.path = self.on / "11-restored.atlas.json"
+
+    def test_match_motion_across_slot_changes_and_independent_presentation_clocks(self):
+        result = check.verify_atlas(self.on, self.off)
+        self.assertEqual(result["state"], "observed")
+        self.assertEqual(result["gaps"], [])
+        self.assertEqual({(r["role"], r["tile_class"]) for r in result["motion"]},
+                         {("owner", "headlight"), ("caster", "moving_lamp")})
+        self.assertEqual(result["off"]["01-play"]["frame"], 11)
+        self.assertEqual(check.verify_atlas(self.on)["state"], "partial")
+        self.assertEqual(check.verify_atlas(self.off)["state"], "disabled")
+
+    def test_reused_slots_and_stationary_poses_do_not_prove_motion(self):
+        original = self.path.read_bytes()
+        for edit in (dict(upload_slot=4, key="0000000000000012"), dict(kind="corridor"),
+                     dict(position_m=[1, 0, -9]), dict(model=11)):
+            self.path.write_bytes(original)
+            def update(record):
+                a = record["atlas"]["tiles"]
+                a[1]["vehicle_casters"][0].update(edit)
+                a[2]["headlight_owner"].update(edit)
+            replace(self.path, update)
+            result = check.verify_atlas(self.on, self.off)
+            self.assertEqual(result["motion"], [])
+            self.assertIn("no_moving_owner", result["gaps"])
+
+    def test_reject_stale_atlas_wrong_depth_and_draw_counts(self):
+        original = self.path.read_bytes()
+        for edit in (
+            lambda r: r.update(revision="old"),
+            lambda r: r["atlas"].update(frame=11),
+            lambda r: r["atlas"].update(atlas_sequence=1),
+            lambda r: r["atlas"]["tiles"][0].update(axial_depth_m=[10, 1]),
+            lambda r: r["atlas"]["tiles"][1].update(redrawn=False),
+            lambda r: r["atlas"]["tiles"][2].update(nonclear_texels=0),
+            lambda r: r["atlas"]["tiles"][2].update(clustered_assignments=0),
+            lambda r: r["atlas"].update(identified_headlights=0),
+            lambda r: r["atlas"]["map_commands"]["lamp_agents"].update(indirect_vertices=0),
+            lambda r: r["atlas"]["map_commands"]["lamp_props"].update(overflow=1),
+            lambda r: r["atlas"]["gather"].update(raw=200),
+        ):
+            self.path.write_bytes(original)
+            replace(self.path, edit)
+            with self.assertRaises(ValueError):
+                check.verify_atlas(self.on)
+
+    def test_overflow_is_partial_even_on_linked_tiles(self):
+        def edit(row):
+            a = row["atlas"]
+            a["gather"].update(raw=129, stored=128, overflow=1, saturated=True)
+            a["map_commands"]["lamp_agents"].update(demand=2, capacity=1, overflow=1)
+            a.update(headlight_candidate_overflow=3)
+        replace(self.path, edit)
+        result = check.verify_atlas(self.on, self.off)
+        self.assertEqual(result["frames"]["11-restored"]["overflow"],
+                         dict(gather=1, lamp_agents=1, headlight_candidates=3))
+        self.assertEqual(result["motion"], [])
+        self.assertEqual(result["state"], "partial")
+
+    def test_unavailable_and_no_sources_remain_distinct(self):
+        for status, state in [("unavailable", "unavailable"), ("read_failed", "unavailable"),
+                              ("no_shadow_sources", "fallback")]:
+            for path in self.on.glob("*.atlas.json"):
+                replace(path, lambda r: r.update(atlas=dict(frame=r["presented_frame"], status=status)))
+            result = check.verify_atlas(self.on)
+            self.assertEqual(result["state"], state)
+            self.assertEqual(result["motion"], [])
+
+    def test_rejected_owner_and_incomplete_capture_stay_partial(self):
+        def edit(row):
+            a = row["atlas"]
+            a["identified_headlights"] = 0
+            a["tiles"][2].update(headlight_owner=None, owner_rejection="ambiguous_vehicle_source")
+        replace(self.path, edit)
+        result = check.verify_atlas(self.on, self.off)
+        self.assertEqual(result["frames"]["11-restored"]["owner_rejections"][20], "ambiguous_vehicle_source")
+        self.assertIn("no_moving_owner", result["gaps"])
+        self.assertNotIn("no_moving_caster", result["gaps"])
+        replace(self.on / "editor.json", lambda t: t.pop())
+        with self.assertRaisesRegex(ValueError, "unpaired"):
+            check.verify_atlas(self.on)
+        self.path.unlink()
+        self.assertIn("incomplete_editor_capture", check.verify_atlas(self.on)["gaps"])
+
+    def test_mismatched_png_dimensions_and_unconfirmed_off(self):
+        replace(self.off / "01-play.atlas.json", lambda r: r["atlas"].update(status="unavailable"))
+        result = check.verify_atlas(self.on, self.off)
+        self.assertIn("disabled_state_unconfirmed", result["gaps"])
+        (self.on / "01-play.png").write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError, "native image"):
+            check.verify_atlas(self.on)
+
+    def test_require_matching_camera_args_and_explicit_off(self):
+        replace(self.off / "editor.json", lambda t: t[1]["camera"].update(fov_y_deg=65))
+        with self.assertRaisesRegex(ValueError, "poses"):
+            check.verify_atlas(self.on, self.off)
+        replace(self.off / "editor.json", lambda t: t[1]["camera"].update(fov_y_deg=52))
+        replace(self.off / "inputs.json", lambda r: r["args"].append("--light-shadows"))
+        with self.assertRaisesRegex(ValueError, "both local"):
+            check.verify_atlas(self.on, self.off)
+        replace(self.off / "inputs.json", lambda r: r["args"].append("--no-lumen"))
+        with self.assertRaisesRegex(ValueError, "unmatched"):
+            check.verify_atlas(self.on, self.off)
+
+
 if __name__ == "__main__":
     unittest.main()

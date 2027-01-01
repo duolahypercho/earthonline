@@ -1,7 +1,9 @@
 """Read completed native --light-check / --light-reference reports.
 
 From native run python3 -m tools.earth_perf.light_receipts REPORT [--against REPORT].
-Each report must contain the frozen camera plan and at least two named poses.
+Fixed-light reports require a frozen camera plan and at least two named poses.
+Use --atlas-check to inspect native editor images and optionally compare a
+matching local-shadows-off editor capture via --against.
 The command reads the original reports without modifying them and emits JSON.
 """
 import argparse
@@ -375,13 +377,260 @@ def verify(folder, against=None):
     ])
 
 
+# Requested editor images use an independent presentation clock per launch.
+# The earlier *.renderer.json surveys cannot stand in for an image's atlas.
+ATLAS_CLASSES = ("lamp", "moving_lamp", "headlight")
+CASTERS = ("city", "props", "agents", "grove")
+
+
+def atlas_args(args):
+    common, switches = [], {}
+    seq = iter(range(len(args)))
+    for i in seq:
+        arg = args[i]
+        key = arg.removeprefix("--").removeprefix("no-")
+        if key not in ("light-shadows", "headlight-shadows", "light-shadow-moving"):
+            common.append(arg)
+            continue
+        enabled = not arg.startswith("--no-")
+        if enabled and key != "light-shadow-moving" and i+1 < len(args) and args[i+1].isdigit():
+            enabled = int(args[next(seq)]) != 0
+        switches[key] = enabled
+    return common, switches
+
+
+def atlas_limits(atlas):
+    overflow = {}
+    for name, data in [("gather", atlas["gather"]), *atlas["map_commands"].items()]:
+        gather = name == "gather"
+        demand, stored, cap, excess = (data[k] for k in (
+            "raw" if gather else "demand", "stored" if gather else "records", "capacity", "overflow"))
+        require(all(map(count, (demand, stored, cap, excess))) and cap > 0
+                and stored == min(demand, cap) and excess == demand-stored, f"invalid {name} capacity")
+        if gather:
+            require(data["saturated"] is (demand >= cap), "invalid gather saturation")
+        if excess:
+            overflow[name] = excess
+    excess = atlas["headlight_candidate_overflow"]
+    require(count(excess), "invalid candidate overflow")
+    if excess:
+        overflow["headlight_candidates"] = excess
+    return overflow
+
+
+def xyz(values):
+    return isinstance(values, list) and len(values) == 3 and all(map(finite, values))
+
+
+def atlas_measurement(atlas, frame):
+    """Reconstruct depth-linked maps and draw counts from individual tiles."""
+    overflow = atlas_limits(atlas)
+    tiles = atlas["tiles"]
+    require(isinstance(tiles, list) and len(tiles) <= 60, "invalid atlas size")
+    totals = {("moving_lamp" if group == "lamp" and k == "grove" else group)+"_"+k: [0, 0]
+              for group in ("lamp", "headlight") for k in CASTERS}
+    linked = dict.fromkeys(ATLAS_CLASSES, 0)
+    sample = atlas["vehicle_sample_size"]
+    require(count(sample) and sample <= 32 and type(atlas["vehicle_sample_current"]) is bool
+            and (atlas["vehicle_sample_current"] or sample == 0), "invalid vehicle sample")
+    enabled = atlas["map_assignments_enabled"]
+    require(type(enabled) is bool, "missing map assignment state")
+    seen, slots, identities, observations = set(), {}, {}, {}
+    winners = identified = draws = lamps = 0
+    rejections = {}
+    for t in tiles:
+        index, cls = t["tile"], t["class"]
+        require(count(index) and index < 60 and index not in seen and cls in linked, "invalid or duplicate tile")
+        seen.add(index)
+        selected, redrawn = t["selected"], t["redrawn"]
+        beam = cls == "headlight"
+        require(xyz(t["origin_m"]) and type(selected) is bool and type(redrawn) is bool
+                and (cls == "lamp" or selected and redrawn), "invalid tile owner or redraw")
+        winners += beam
+        lamps += selected and not beam
+        n, depth, checksum = t["nonclear_texels"], t["axial_depth_m"], t["depth_checksum"]
+        require(count(n) and n <= 512**2 and count(checksum) and checksum < 2**32, "invalid depth count")
+        if n:
+            require(isinstance(depth, list) and len(depth) == 2 and all(map(finite, depth))
+                    and 0 < depth[0] <= depth[1], "invalid axial depth")
+        else:
+            require(depth is None and checksum == 0, "depth on clear tile")
+        links = t["clustered_assignments"]
+        require(count(links) and (not links or enabled and selected), "unowned map link")
+        live = enabled and selected and n > 0 and links > 0
+        require(t["linked_with_depth"] is live, "incorrect depth link")
+        linked[cls] += live
+        records = t["redraw_casters"]
+        require(isinstance(records, dict) and (redrawn or not records)
+                and (not redrawn or not n or records), "missing or stale caster draws")
+        for kind, row in records.items():
+            group = cls if kind == "grove" or beam else "lamp"
+            key = group+"_"+kind
+            require(key in totals and count(row["records"]) and 0 < row["records"]
+                    and count(row["triangles"]) and row["triangles"] >= row["records"], "invalid caster draw")
+            totals[key][0] += row["records"]
+            totals[key][1] += row["triangles"]
+        casters, owner = t["vehicle_casters"], t["headlight_owner"]
+        require(isinstance(casters, list) and len(casters) <= records.get("agents", {}).get("records", 0),
+                "unsubmitted vehicle caster")
+        draws += len(casters)
+        if owner is not None:
+            require(beam and live and links == 2 and t["owner_rejection"] is None, "invalid headlight owner")
+            identified += 1
+        elif beam:
+            require(isinstance(t["owner_rejection"], str) and t["owner_rejection"], "missing winner rejection")
+            rejections[index] = t["owner_rejection"]
+        occupied = set()
+        for role, vehicle in [("caster", c) for c in casters] + ([("owner", owner)] if owner is not None else []):
+            kind, key, slot = vehicle["kind"], vehicle["key"], vehicle["upload_slot"]
+            require(kind in ("regional_traffic", "corridor", "player_vehicle", "parked")
+                    and isinstance(key, str) and len(key) == 16 and all(c in "0123456789abcdef" for c in key)
+                    and count(slot) and slot not in occupied and count(vehicle["model"])
+                    and xyz(vehicle["position_m"]) and finite(vehicle["speed_m_s"]), "invalid vehicle identity")
+            occupied.add(slot)
+            require(slots.setdefault(slot, vehicle) == vehicle
+                    and identities.setdefault((kind, key), slot) == slot, "conflicting vehicle upload")
+            if live and not overflow:
+                identity = (role, cls, kind, key)
+                if role == "owner":
+                    require(identity not in observations, "duplicate headlight winner")
+                observations[identity] = dict(frame=frame, tile=index, model=vehicle["model"],
+                                              position_m=vehicle["position_m"], speed_m_s=vehicle["speed_m_s"])
+    require(len(slots) <= sample, "identity outside current vehicle sample")
+    commands = atlas["map_commands"]
+    require(commands.keys() == totals.keys(), "incomplete caster commands")
+    for name, (records, triangles) in totals.items():
+        cmd = commands[name]
+        require(cmd["records"] == records and count(cmd["triangles"]) and cmd["triangles"] == triangles
+                and count(cmd["indirect_vertices"]) and cmd["indirect_vertices"] == triangles*3,
+                f"{name} disagrees with tile draws")
+    expected = dict(selected_vehicles=winners, identified_headlights=identified, identified_vehicle_draws=draws,
+                    linked_tiles_with_depth=sum(linked.values()),
+                    agent_draws=totals["lamp_agents"][0]+totals["headlight_agents"][0])
+    require(all(count(atlas[k]) and atlas[k] == n for k, n in expected.items())
+            and count(atlas["selected_lamp_count"]) and lamps <= atlas["selected_lamp_count"] <= 48
+            and winners <= 8, "atlas totals disagree with tiles")
+    state = "partial" if overflow else "measured" if sum(linked.values()) else "fallback"
+    return dict(state=state, linked=linked, overflow=overflow, assignments=enabled,
+                selected_vehicles=winners, identified_headlights=identified, owner_rejections=rejections,
+                agent_draws=expected["agent_draws"], identified_vehicle_draws=draws), observations
+
+
+def atlas_run(folder):
+    def load(name):
+        return json.loads((folder / name).read_bytes())
+
+    info = load("inputs.json")
+    args = info["args"]
+    require(info.get("editor_check") is True and info.get("atlas_check") is True and "--play" in args,
+            "expected a native --play --editor-check --atlas-check report")
+    commits = list(info["commits"].values())
+    require(len(commits) == 1 and len(commits[0]) == 40
+            and all(c in "0123456789abcdef" for c in commits[0]), "missing release revision")
+    common, switches = atlas_args(args)
+    settings = folder / "settings.json"
+    setup = (commits[0], common, digest(settings.read_bytes()) if settings.is_file() else None)
+    frames, poses, history, motion = {}, {}, {}, {}
+    previous = seq = 0
+    for row in load("editor.json"):
+        if "image" not in row:
+            continue
+        name, rev, frame = row["image"], row["revision"], row["frame"]
+        require(isinstance(name, str) and name and name == Path(name).name and name not in frames,
+                "missing or duplicate editor image")
+        try:
+            require(isinstance(rev, str) and rev and count(frame) and frame > previous, "stale presentation")
+            previous = frame
+            camera = row["camera"]
+            require(row["viewport"] == [1920, 1080] and xyz(camera["eye_m"]) and xyz(camera["forward"])
+                    and finite(camera["fov_y_deg"]) and 0 < camera["fov_y_deg"] < 180, "invalid native camera")
+            with (folder / (name+".png")).open("rb") as image:
+                require(image.read(24) == b"\x89PNG\r\n\x1a\n"+struct.pack(">I4sII", 13, b"IHDR", *row["viewport"]),
+                        "missing native image or mismatched dimensions")
+            poses[name] = (camera, row["viewport"], row["panel"])
+            wrapper = load(name+".atlas.json")
+            atlas = wrapper["atlas"]
+            require(wrapper["revision"] == rev and count(wrapper["presented_frame"]) and count(atlas["frame"])
+                    and wrapper["presented_frame"] == frame == atlas["frame"], "atlas presentation mismatch")
+            status = atlas["status"]
+            if status == "measured":
+                require(count(atlas["atlas_sequence"]) and atlas["atlas_sequence"] > seq, "stale atlas sequence")
+                seq = atlas["atlas_sequence"]
+                result, observations = atlas_measurement(atlas, frame)
+                for identity, item in observations.items():
+                    old = history.get(identity)
+                    if (old and old["model"] == item["model"] and old["position_m"] != item["position_m"]
+                            and (old["speed_m_s"] or item["speed_m_s"])):
+                        role, cls, kind, key = identity
+                        motion.setdefault(identity, dict(role=role, tile_class=cls, kind=kind, key=key,
+                                                         first=old, second=item))
+                    history[identity] = item
+            else:
+                require(status in ("unavailable", "read_failed", "unpaired_pass", "layout_changed",
+                                   "regional_view", "no_shadow_sources", "disabled")
+                        and not ({"tiles", "identified_headlights", "linked_tiles_with_depth"} & atlas.keys()),
+                        "invalid fallback receipt")
+                if status == "layout_changed":
+                    seq = 0
+                state = {"disabled": "disabled", "regional_view": "fallback", "no_shadow_sources": "fallback"}
+                result = dict(state=state.get(status, "unavailable"), reason=atlas.get("reason") or status)
+            frames[name] = dict(frame=frame, revision=rev, status=status, **result)
+        except (OSError, KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
+            raise ValueError(f"{folder}/{name}: {exc}") from exc
+    require(frames and {p.name for p in folder.glob("*.atlas.json")} == {n+".atlas.json" for n in frames},
+            "missing editor images or unpaired atlas records")
+    return dict(commit=commits[0], switches=switches, frames=frames, motion=list(motion.values())), setup, poses
+
+
+def verify_atlas(folder, against=None):
+    run, setup, poses = atlas_run(Path(folder))
+    frames = run["frames"]
+    gaps = []
+    states = {r["state"] for r in frames.values()}
+    linked = {k for r in frames.values() if r["state"] == "measured" for k, n in r["linked"].items() if n}
+    if next(iter(frames)) != "01-play" or next(reversed(frames)) != "11-restored":
+        gaps.append("incomplete_editor_capture")
+    if "partial" in states:
+        gaps.append("overflow")
+    if "unavailable" in states:
+        gaps.append("unavailable_readback")
+    if "disabled" in states and len(states) > 1:
+        gaps.append("unexpected_disabled_frame")
+    gaps.extend("missing_linked_"+k for k in ATLAS_CLASSES if k not in linked)
+    for role, cls in (("owner", "headlight"), ("caster", "moving_lamp")):
+        if not any(r["role"] == role and r["tile_class"] == cls for r in run["motion"]):
+            gaps.append("no_moving_"+role)
+    if against is None:
+        gaps.append("no_shadows_off_comparison")
+    else:
+        off, off_setup, off_poses = atlas_run(Path(against))
+        require(off_setup == setup and off["switches"] != run["switches"], "unmatched local-shadow inputs")
+        require(list(poses) == list(off_poses) and poses == off_poses, "unmatched editor poses")
+        require(all(off["switches"].get(k) is False for k in ("light-shadows", "headlight-shadows")),
+                "comparison needs both local shadow groups off")
+        require(all(f["state"] in ("disabled", "unavailable") for f in off["frames"].values()),
+                "comparison retained active shadow maps")
+        run["off"] = {n: dict(frame=f["frame"], revision=f["revision"], status=f["status"])
+                      for n, f in off["frames"].items()}
+        if any(f["status"] != "disabled" for f in off["frames"].values()):
+            gaps.append("disabled_state_unconfirmed")
+    state = "partial" if gaps else "observed"
+    if len(states) == 1 and not linked and "measured" not in states:
+        state = next(iter(states))
+    return dict(state=state, gaps=gaps, **run,
+                scope="Same-frame depth and map links. Motion uses vehicle identity and world position across frames. "
+                      "Draw records do not identify the winning depth pixel or prove receiver visibility.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     parser.add_argument("--against", type=Path)
+    parser.add_argument("--atlas-check", action="store_true", help="check local shadow maps from editor captures")
     args = parser.parse_args(argv)
     try:
-        print(json.dumps(verify(args.report, args.against), indent=2, allow_nan=False))
+        check = verify_atlas if args.atlas_check else verify
+        print(json.dumps(check(args.report, args.against), indent=2, allow_nan=False))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, IndexError) as exc:
         parser.error(str(exc))
 
