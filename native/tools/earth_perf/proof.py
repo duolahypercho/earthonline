@@ -23,6 +23,11 @@ import uuid
 from . import game, release
 
 
+def editor_home():
+    # The release coordinator and the live game keep separate stores.
+    return Path(os.environ.get("EO_PERF_HOME", Path.home() / ".cache/earth-online/performance")).expanduser().absolute()
+
+
 def revision(root):
     def git(*args):
         return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
@@ -378,7 +383,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
                     if editor_check:
                         env.update(EO_EDITOR_CHECK="1", EO_LIVE="edit", EO_LIVE_TEST_SECONDS="90",
                                    EO_LIVE_WAIT_FOR_AGENTS="1", EO_LIVE_FRAME_EDGE="1920")
-                        env["EO_EDITOR_TASK_FEED"] = str(home / "editor-work.json")
+                        from . import task_feed
+                        env["EO_EDITOR_TASK_FEED"] = str(editor_home() / task_feed.FILE)
                         if "--devlogs" in args and "--no-devlogs" not in args:
                             # Capture-only counters must stay out of timing and regular play.
                             env["EO_LUMEN_EVIDENCE"] = "1"
@@ -390,8 +396,9 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
             with log.open("w") as out:
                 if task == "--play" and (editor_check or "--switch-report" in args):
                     if editor_check:
-                        from . import task_feed, work
-                        with task_feed.active(home, work.repository(root)):
+                        from . import work
+                        editor_home().mkdir(parents=True, exist_ok=True, mode=0o700)
+                        with task_feed.active(editor_home(), work.repository(root)):
                             rc = play_report(cmd, root / "native", env, out, report)
                     else:
                         rc = play_report(cmd, root / "native", env, out, report)

@@ -8,6 +8,11 @@ from earth_perf import editor_proof, proof
 
 
 class EditorProofTests(unittest.TestCase):
+    def test_feed_comes_from_the_scene_store_not_the_release_coordinator(self):
+        from unittest.mock import patch
+        with patch.dict("os.environ", {"EO_PERF_HOME": "shared-scene", "BENCH_BOT_HOME": "proof"}):
+            self.assertEqual(proof.editor_home(), Path("shared-scene").absolute())
+
     def test_rows_must_match_the_presented_page_and_report_refusals(self):
         check = editor_proof.check_panel
         panel = dict(title="Errors", rows=[dict(value="refused", note="invalid fov")])
