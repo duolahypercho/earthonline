@@ -1101,6 +1101,20 @@ fn atlas_probe(@builtin(global_invocation_id) id: vec3u) {
             let p = records[r] * 12u + 4u + 2u * k;
             atomicAdd(&result[p], 1u);
             atomicAdd(&result[p + 1u], records[r + 2u]);
+            // ls_cull_agents writes one record per slot and redraw. Only
+            // an explicit live ownership check supplies the extra space.
+            let base = LS_MAX_HEADS * 17u;
+            if (k == 2u && arrayLength(&selected_agents) > base) {
+                let slot = records[r + 4u] & 0x0fffffffu;
+                let at = base + (i + select(0u, LS_REC_CAP, list == 5u)) * 18u;
+                if (slot < arrayLength(&instances) / 4u) {
+                    selected_agents[at] = records[r];
+                    selected_agents[at + 1u] = slot + 1u;
+                    for (var j = 0u; j < 16u; j++) {
+                        selected_agents[at + 2u + j] = instances[4u * slot + j / 4u][j % 4u];
+                    }
+                }
+            }
         }
     }
     let grid = vec4u(chart[0]);
@@ -1134,9 +1148,20 @@ fn atlas_probe(@builtin(global_invocation_id) id: vec3u) {
 
 const HEAD_WORDS: usize = 1 + size_of::<eo_agents::GpuAgent>() / 4;
 const _: () = assert!(HEAD_WORDS == 17);
+const CASTER_WORDS: usize = 1 + HEAD_WORDS;
+const CASTER_LIST_WORDS: usize = REC_CAP as usize * CASTER_WORDS;
+
+/// One submitted agent draw. Its tile's depth combines all casters.
+/// Match these temporary bytes to the accepted upload before naming a source.
+pub struct AtlasCaster {
+    pub tile: u32,
+    pub slot: u32,
+    pub agent: eo_agents::GpuAgent,
+}
 
 fn atlas_probe(
     ctx: &crate::GpuContext, gpu: &Gpu, sky: &crate::sky::SkyGpu, instances: &wgpu::Buffer,
+    include_casters: bool,
 ) -> anyhow::Result<(Vec<u32>, Vec<u32>, Option<f64>)> {
     use wgpu::BufferUsages as U;
     let d = &ctx.device;
@@ -1154,7 +1179,9 @@ fn atlas_probe(
     });
     let bins = buf(gpu.layout.tiles() as u64 * 48 + 8, U::STORAGE | U::COPY_SRC);
     // Inspect the same winners as ls_select. Both tails may hold old data.
-    let heads = buf((MAX_HEADLIGHTS as usize * HEAD_WORDS * 4) as u64, U::STORAGE | U::COPY_SRC);
+    let instance_words = MAX_HEADLIGHTS as usize * HEAD_WORDS
+        + if include_casters { 2 * CASTER_LIST_WORDS } else { 0 };
+    let heads = buf((instance_words * 4) as u64, U::STORAGE | U::COPY_SRC);
     let inputs = [&gpu.frame, &gpu.lists, &gpu.table, &bins, &gpu.cand, &gpu.order, &heads];
     let size = inputs.iter().map(|b| b.size()).sum::<u64>();
     let read = buf(size, U::COPY_DST | U::MAP_READ);
@@ -1187,7 +1214,7 @@ fn atlas_probe(
     }
     ctx.queue.submit([enc.finish()]);
     let mut data: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &read)?);
-    let selected = data.split_off(data.len() - MAX_HEADLIGHTS as usize * HEAD_WORDS);
+    let selected = data.split_off(data.len() - instance_words);
     let took = clock.map(|q| span_ms(ctx, &q)).transpose()?;
     Ok((data, selected, took))
 }
@@ -1251,7 +1278,18 @@ impl LiveAtlasCandidate {
         -> anyhow::Result<serde_json::Value>
     {
         AtlasCandidate { renderer, index: self.index, before: self.before }
-            .read_scoped(ctx, saved, Some(&self.table))
+            .read_scoped(ctx, saved, Some(&self.table), None)
+    }
+
+    /// For an explicitly requested native frame only. One read of the
+    /// same atlas and indirect records as the ordinary winning-frame probe.
+    pub fn read_with_casters(self, renderer: &crate::Renderer, ctx: &crate::GpuContext, saved: usize)
+        -> anyhow::Result<(serde_json::Value, Vec<AtlasCaster>)>
+    {
+        let mut casters = Vec::new();
+        let report = AtlasCandidate { renderer, index: self.index, before: self.before }
+            .read_scoped(ctx, saved, Some(&self.table), Some(&mut casters))?;
+        Ok((report, casters))
     }
 }
 
@@ -1262,11 +1300,11 @@ impl<'a> AtlasCandidate<'a> {
 
     /// After the saved image drains the queue, still under its GPU lease.
     pub fn read(self, ctx: &crate::GpuContext, saved: usize) -> anyhow::Result<serde_json::Value> {
-        self.read_scoped(ctx, saved, None)
+        self.read_scoped(ctx, saved, None, None)
     }
 
-    fn read_scoped(self, ctx: &crate::GpuContext, saved: usize, live: Option<&Option<wgpu::Buffer>>)
-        -> anyhow::Result<serde_json::Value>
+    fn read_scoped(self, ctx: &crate::GpuContext, saved: usize, live: Option<&Option<wgpu::Buffer>>,
+        casters: Option<&mut Vec<AtlasCaster>>) -> anyhow::Result<serde_json::Value>
     {
         use anyhow::ensure;
         ensure!(self.index == saved, "local atlas candidate {} for saved frame {saved}", self.index);
@@ -1285,17 +1323,57 @@ impl<'a> AtlasCandidate<'a> {
         // Without agents the shader selects zero vehicles. A read-only
         // placeholder keeps the probe layout valid for lamp-only scenes.
         let (instances, _, count) = agents.unwrap_or((&gpu.table, &gpu.table, 0));
-        let (data, selected, took) = atlas_probe(ctx, gpu, &self.renderer.look.sky, instances)?;
+        let (data, selected, took) = atlas_probe(ctx, gpu, &self.renderer.look.sky, instances, casters.is_some())?;
         let (lights, clusters) = self.renderer.look.sky.lights_readback(ctx)?;
         let maps_enabled = !shadow.maps_unread.load(std::sync::atomic::Ordering::Relaxed);
         let mut report = atlas_report(gpu.layout, gpu.records, after.frames as u32, &data, &lights, &clusters, maps_enabled)?;
-        attach_winning_agents(&mut report, &selected, count)?;
+        let (winners, rows) = selected.split_at(MAX_HEADLIGHTS as usize * HEAD_WORDS);
+        attach_winning_agents(&mut report, winners, count)?;
+        if let Some(out) = casters {
+            *out = checked_casters(&report, rows, count)?;
+        }
         report["frame"] = saved.into();
         report["readback_ms"] = took.into();
         report["city_geometry_bound"] = gpu.city_ok.into();
         report["grove_descriptors_live"] = gpu.grove_active.into();
         Ok(report)
     }
+}
+
+/// Cross-check the per-tile counts already measured by the independent
+/// draw bins. An absent row, duplicate or descriptor from another list
+/// cannot stand in for the same number of submitted records.
+fn checked_casters(report: &serde_json::Value, rows: &[u32], count: u32) -> anyhow::Result<Vec<AtlasCaster>> {
+    use anyhow::ensure;
+    let tiles = report["tiles"].as_array().ok_or_else(|| anyhow::anyhow!("missing local tiles"))?;
+    ensure!(rows.len() == 2 * CASTER_LIST_WORDS, "invalid caster readback length");
+    let mut seen = std::collections::HashSet::new();
+    let mut records = std::collections::BTreeMap::new();
+    let mut out = Vec::new();
+    for (index, key) in ["lamp_agents", "headlight_agents"].iter().enumerate() {
+        let n = report["commands"][*key]["records"].as_u64()
+            .filter(|n| *n <= u64::from(REC_CAP)).ok_or_else(|| anyhow::anyhow!("invalid {key} count"))?;
+        let start = index * CASTER_LIST_WORDS;
+        let (used, unused) = rows[start..start + CASTER_LIST_WORDS].split_at(n as usize * CASTER_WORDS);
+        ensure!(unused.iter().all(|&v| v == 0), "unexpected {key} row");
+        for words in used.chunks_exact(CASTER_WORDS) {
+            let tile = words[0];
+            let slot = words[1].checked_sub(1).filter(|&s| s < count)
+                .ok_or_else(|| anyhow::anyhow!("missing current {key} instance"))?;
+            ensure!(seen.insert((tile, slot)), "duplicate local caster");
+            *records.entry((tile, index == 1)).or_insert(0u64) += 1;
+            out.push(AtlasCaster { tile, slot, agent: bytemuck::pod_read_unaligned(bytemuck::cast_slice(&words[2..])) });
+        }
+    }
+    for t in tiles {
+        let id = t["tile"].as_u64().ok_or_else(|| anyhow::anyhow!("missing local tile id"))? as u32;
+        let n = records.remove(&(id, t["class"] == "headlight")).unwrap_or_default();
+        ensure!(n == t["redraw_casters"]["agents"]["records"].as_u64().unwrap_or_default(),
+            "local caster count mismatch at tile {id}");
+    }
+    ensure!(records.is_empty(), "caster on invalid map");
+    out.sort_unstable_by_key(|c| (c.tile, c.slot));
+    Ok(out)
 }
 
 /// Join only the verified winners to the captured instance rows, in rank order.
@@ -2419,6 +2497,30 @@ mod tests {
         let heads = LightShadowStats { depth_passes: [false, true], ..s };
         assert_eq!(local_shadow_sources(heads, bright), [(false, "no_depth_pass"), (true, "headlights")]);
         assert!(local_shadow_sources(s, ["no-gather"; 2]).iter().all(|g| !g.0));
+    }
+
+    #[test]
+    fn atlas_evidence_caster_draws_reject_crossed_lists_and_stale_slots() {
+        let report = serde_json::json!({
+            "commands":{"lamp_agents":{"records":1},"headlight_agents":{"records":1}},
+            "tiles":[
+                {"tile":16,"class":"moving_lamp","redraw_casters":{"agents":{"records":1}}},
+                {"tile":20,"class":"headlight","redraw_casters":{"agents":{"records":1}}}
+            ]
+        });
+        let mut rows = vec![0; 2 * CASTER_LIST_WORDS];
+        rows[..3].copy_from_slice(&[16,2,12f32.to_bits()]);
+        rows[CASTER_LIST_WORDS..][..3].copy_from_slice(&[20,1,18f32.to_bits()]);
+        let casters = checked_casters(&report, &rows, 2).unwrap();
+        assert_eq!(casters.len(), 2);
+        assert_eq!((casters[0].slot, casters[0].agent.pos[0]), (1,12.));
+        assert_eq!((casters[1].slot, casters[1].agent.pos[0]), (0,18.));
+        assert!(checked_casters(&report, &rows, 1).is_err());
+        rows.swap(0, CASTER_LIST_WORDS);
+        assert!(checked_casters(&report, &rows, 2).is_err());
+        rows.swap(0, CASTER_LIST_WORDS);
+        rows[CASTER_WORDS] = 16;
+        assert!(checked_casters(&report, &rows, 2).is_err());
     }
 
     #[test]

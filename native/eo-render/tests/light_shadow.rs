@@ -355,12 +355,23 @@ fn local_shadow_atlas_follows_the_current_vehicle_and_lamp_gpu() {
             }
             agents.upload(&ctx.queue, &cars);
             r.look.sky.set_lamps(&ctx.queue, &[street_lamp(lamp)]);
+            let live = light_shadow::LiveAtlasCandidate::begin(&r, i);
             let capture = light_shadow::AtlasCandidate::begin(&r, i);
             draw(&ctx, &r, &f, &cam, None);
             let report = capture.read(&ctx, i).unwrap();
             assert_eq!(report["status"], "measured", "{report}");
             assert_eq!(shadow.bytes(), bytes);
             assert_eq!(report["lamp_assignments"], 1);
+            let (receipt, submitted) = live.read_with_casters(&r, &ctx, i).unwrap();
+            assert_eq!(receipt["tiles"], report["tiles"]);
+            let under_lamp: Vec<_> = submitted.iter().filter(|c| c.tile == layout.lamps).collect();
+            assert_eq!(under_lamp.len(), cars.len());
+            for (slot, caster) in under_lamp.into_iter().enumerate() {
+                assert_eq!(caster.slot as usize, slot);
+                assert_eq!(bytemuck::bytes_of(&caster.agent), bytemuck::bytes_of(&cars[slot]));
+            }
+            assert!(!submitted.iter().any(|c| c.tile >= layout.lamps + layout.moving
+                && Some(c.slot as usize) == owner), "a headlight emitter cannot cast into its own tile");
             assert_eq!(report["selected_lamps"][0]["head_m"], serde_json::json!(lamp.to_array()));
             assert_eq!(report["selected_lamps"][0]["selected_tile"], layout.lamps);
             assert_eq!(report["new_lamp_maps"], u32::from(i == 1));
@@ -400,9 +411,12 @@ fn local_shadow_atlas_follows_the_current_vehicle_and_lamp_gpu() {
         // or resubmitting its instances. Re-enable them on the next frame.
         for (i, enabled) in [(4, false), (5, true)] {
             agents.set_enabled(enabled);
+            let live = light_shadow::LiveAtlasCandidate::begin(&r, i);
             let capture = light_shadow::AtlasCandidate::begin(&r, i);
             draw(&ctx, &r, &f, &cam, None);
             let report = capture.read(&ctx, i).unwrap();
+            let (_, submitted) = live.read_with_casters(&r, &ctx, i).unwrap();
+            assert_eq!(submitted.is_empty(), !enabled, "a disabled roster cannot retain caster draws");
             assert_eq!(report["status"], "measured", "{report}");
             assert_eq!(report["headlamp_assignments"], if enabled { 2 } else { 0 });
             assert_eq!(report["selected_vehicles"], u32::from(enabled));
