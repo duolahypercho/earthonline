@@ -578,6 +578,10 @@ impl Drop for Permit {
 }
 
 pub(crate) struct ModelPages {
+    parents: Vec<PartPages>,
+}
+
+struct PartPages {
     registration: Primitive,
     part: usize,
     signature: [u8; 32],
@@ -612,24 +616,53 @@ impl ModelPages {
         upload: &crate::authored::ModelUpload, base: u32,
         materials: &crate::authored::MaterialTable,
         budget: &Arc<std::sync::atomic::AtomicUsize>,
-        register: impl FnOnce(usize) -> Option<Primitive>,
+        mut register: impl FnMut(usize) -> Option<Primitive>,
     ) -> Option<Self> {
-        use crate::cluster_geometry::submission::{validate_and_cook, opaque_material};
+        use crate::cluster_geometry::submission::opaque_material;
         use std::sync::atomic::Ordering::Relaxed;
-        // A single bounded part per upload. Other parts retain their own
-        // exact routes, including glass, masks and independent LOD owners.
-        let (part, object) = upload.objects.iter().enumerate().filter(|(_, o)| {
-            (MIN_COOK..=WORDS).contains(&(o.index_count as usize))
-                && model_indices(o, &upload.indices, base).is_some()
-                && opaque_material(&materials.gpu, o.material as usize) == Ok(true)
-        }).max_by_key(|(_, o)| o.index_count)?;
+        // Use the same bounded shortlist as a kit tile. Each sibling has
+        // its own permit, material, source signature and residency vote.
+        let mut ranked = Vec::with_capacity(PER_TILE);
+        for (part, o) in upload.objects.iter().enumerate() {
+            if !(MIN_COOK..=WORDS).contains(&(o.index_count as usize))
+                || model_indices(o, &upload.indices, base).is_none()
+                || opaque_material(&materials.gpu, o.material as usize) != Ok(true)
+            {
+                continue;
+            }
+            let key = (o.index_count, part);
+            let at = ranked.partition_point(|&old| old > key);
+            if at < PER_TILE {
+                if ranked.len() == PER_TILE { ranked.pop(); }
+                ranked.insert(at, key);
+            }
+        }
+        let mut parents = Vec::new();
+        for (_, part) in ranked {
+            if budget.fetch_update(Relaxed, Relaxed, |n| (n < OFFERS).then_some(n + 1)).is_err() {
+                break;
+            }
+            let permit = Permit(budget.clone());
+            let Some(registration) = register(part) else { continue };
+            if let Some(p) = PartPages::cook(upload, base, materials, part, registration, permit) {
+                parents.push(p);
+            }
+        }
+        (!parents.is_empty()).then_some(Self { parents })
+    }
+}
+
+impl PartPages {
+    fn cook(
+        upload: &crate::authored::ModelUpload, base: u32, materials: &crate::authored::MaterialTable,
+        part: usize, registration: Primitive, permit: Permit,
+    ) -> Option<Self> {
+        use crate::cluster_geometry::submission::validate_and_cook;
+        let object = upload.objects.get(part)?;
         let indices = model_indices(object, &upload.indices, base)?;
-        budget.fetch_update(Relaxed, Relaxed, |n| (n < OFFERS).then_some(n + 1)).ok()?;
-        let permit = Permit(budget.clone());
         let mut local = *object;
         local.first_index = 0;
         local.base_vertex = 0;
-        let registration = register(part)?;
         if registration.key.part as usize != part || registration.scene_id != 0 {
             return None;
         }
@@ -656,7 +689,7 @@ impl ModelPages {
 struct PendingModel {
     ray: Option<nanite::Model>,
     parts: Vec<(u32, Source)>,
-    parent: Option<Candidate>,
+    parents: Vec<Candidate>,
 }
 
 impl PendingModel {
@@ -664,7 +697,7 @@ impl PendingModel {
         base: u32, objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], base_i: u32,
         pages: Option<ModelPages>, opaque: impl Fn(u32) -> bool,
     ) -> Self {
-        let mut parent = None;
+        let mut parents = Vec::new();
         let parts = objects.iter().enumerate().filter_map(|(offset, o)| {
             let i = model_indices(o, indices, base_i)?;
             if !opaque(o.material) { return None; }
@@ -672,9 +705,9 @@ impl PendingModel {
             source.check = CookCheck::new("no_reduced_parent");
             source.model_first = Some(o.first_index);
             let id = base.checked_add(offset.try_into().ok()?)?;
-            if let Some(p) = pages.as_ref().filter(|p| p.part == offset) {
+            if let Some(p) = pages.as_ref().and_then(|pages| pages.parents.iter().find(|p| p.part == offset)) {
                 if model_signature(o.material, vertices, i) == Some(p.signature) {
-                    parent = Some(Candidate {
+                    parents.push(Candidate {
                         object: id, kind: ObjectKind::Model,
                         min: source.min, max: source.max, vertex_start: 0, vertex_count: 0,
                         materials: vec![o.material; p.mesh.clusters.len()],
@@ -690,7 +723,7 @@ impl PendingModel {
             }
             Some((id, source))
         }).collect();
-        Self { parts, parent, ray: None }
+        Self { parts, parents, ray: None }
     }
 
     // Every ordinary opaque sibling must also be traceable. Small triangles
@@ -729,7 +762,7 @@ impl PendingModel {
         for (id, source) in self.parts {
             roster.catalog.register(id, base, first, Some(source));
         }
-        if let Some(c) = self.parent {
+        for c in self.parents {
             // As for a kit arrival, ownership still needs a fresh visibility
             // vote for this serial. The ordinary route is untouched here.
             roster.offer(c.object, base, c);
@@ -911,10 +944,10 @@ impl Catalog {
             + self.saved.iter().map(|item| item.bytes).sum::<usize>()
     }
 
-    pub(super) fn registered_asset(&self, object: u32, owner: u32) -> bool {
+    pub(super) fn registered_asset(&self, object: u32, owner: u32) -> Option<&Primitive> {
         self.resident.get(&object).filter(|r| r.owner == owner)
-            .and_then(|r| r.source.as_ref()).and_then(|s| s.registration.as_ref())
-            .is_some_and(|p| p.scene_id == object)
+            .and_then(|r| r.source.as_ref()).and_then(|s| s.registration.as_deref())
+            .filter(|p| p.scene_id == object)
     }
 
     fn queue_model(&mut self, base: u32, pending: PendingModel) {
@@ -1309,12 +1342,9 @@ impl ClusterDraw {
         );
         let limit = self.arena.as_ref().map_or(WORDS as u32, |a| a.kit_stride());
         pending.parts.retain(|(_, s)| s.draw_count() <= limit);
-        if let Some(c) = &pending.parent
-            && (!self.model_pages_enabled() || !dynamic.accepts(c)
-                || !pending.parts.iter().any(|(id, _)| *id == c.object))
-        {
-            pending.parent = None;
-        }
+        let enabled = self.model_pages_enabled();
+        pending.parents.retain(|c| enabled && dynamic.accepts(c)
+            && pending.parts.binary_search_by_key(&c.object, |(id, _)| *id).is_ok());
         // The CPU arrays are transferred to the upload job immediately
         // after this call. Keep only the exact ranges and optional card plan.
         let rays = scene.filter(|_| self.model_pages_enabled());
@@ -1573,7 +1603,8 @@ mod tests {
         let mut up = streamed_model();
         let budget = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let pages = ModelPages::cook(&up, 900, &Default::default(), &budget, register_model).unwrap();
-        assert_eq!(pages.part, 1);
+        assert_eq!(pages.parents.len(), 1);
+        assert_eq!(pages.parents[0].part, 1);
         // Both offsets can change after the worker finishes.
         up.objects[1].first_index = 103;
         up.objects[1].base_vertex = 43;
@@ -1623,6 +1654,80 @@ mod tests {
     }
 
     #[test]
+    fn camera_model_pages_preserve_multipart_materials_votes_and_stale_siblings() {
+        use crate::authored::{GpuMaterial, MaterialTable, model_primitive};
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut up = streamed_model();
+        let mut sibling = up.objects[1];
+        sibling.material = 1;
+        sibling.first_index = 900 + up.indices.len() as u32;
+        up.indices.extend_from_within(3..);
+        up.objects.push(sibling);
+        let mut glass = sibling;
+        glass.kind |= crate::scene::BLEND_BIT;
+        up.objects.push(glass);
+        let mut materials = MaterialTable::default();
+        materials.gpu.push(GpuMaterial::vertex_colour());
+        let budget = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let register = |part: usize| {
+            assert!(matches!(part, 1 | 2));
+            model_primitive("mesh.glb", "placed-42", &"5a".repeat(32), part, 7 + part as u32, part as u32 - 1)
+        };
+        let cook = |up: &crate::authored::ModelUpload| ModelPages::cook(up, 900, &materials, &budget, register).unwrap();
+        let pages = cook(&up);
+        assert_eq!(pages.parents.len(), 2);
+        assert_eq!(budget.load(Relaxed), 2);
+        let prepared = PendingModel::prepare(
+            10, &up.objects, &up.vertices, &up.indices, 900, Some(pages), |_| true,
+        );
+        assert_eq!(budget.load(Relaxed), 0);
+        assert_eq!(prepared.parents.len(), 2);
+        let mut roster = Roster::with_camera(&[], 1);
+        roster.view(&Camera::new(Vec3::ZERO, 0., 0., 1.));
+        prepared.publish(&mut roster, 10, 5);
+        assert_eq!(roster.catalog.len(), 2);
+        for id in [11,12] {
+            let (owner, candidate) = &roster.candidates[&id];
+            assert_eq!(*owner, 10);
+            let asset = roster.catalog.registered_asset(id, *owner).unwrap();
+            assert_eq!(asset.key.part, id - 10);
+            assert_eq!((asset.scene_id,asset.original_material,asset.resolved_material), (id,id-3,id-11));
+            assert!(candidate.materials.iter().all(|&m| m == id-11));
+            assert!(!candidate.mesh.pages.is_empty());
+            let o = up.objects[id as usize - 10];
+            assert_eq!(roster.catalog.model_range(id, 10), Some((o.first_index,o.index_count)));
+        }
+        assert_eq!(roster.next(), None);
+        roster.feedback(5, &[1 << 12]);
+        assert_eq!(roster.next(), Some((0,12)));
+        roster.activate(0,12,6);
+        assert_eq!(roster.next(), None);
+        roster.feedback(6, &[(1 << 11) | (1 << 12)]);
+        assert_eq!(roster.next(), Some((1,11)));
+
+        // A late material change invalidates only that part. Keep a complete
+        // exact recipe for the stale slot and the surviving sibling's pages.
+        let pages = cook(&up);
+        up.objects[2].material = 0;
+        let changed = PendingModel::prepare(
+            80, &up.objects, &up.vertices, &up.indices, 900, Some(pages), |_| true,
+        );
+        assert_eq!(changed.parents.len(), 1);
+        assert_eq!(changed.parents[0].object, 81);
+        assert_eq!(changed.parts[1].1.check.reason, "changed_upload");
+        assert!(changed.parts[1].1.registration.is_none());
+        assert_eq!(changed.parts[1].1.draw_count(), sibling.index_count);
+        up.objects[2].material = 1;
+
+        budget.store(OFFERS - 1, Relaxed);
+        let limited = cook(&up);
+        assert_eq!(limited.parents.len(), 1);
+        assert_eq!(budget.load(Relaxed), OFFERS);
+        drop(limited);
+        assert_eq!(budget.load(Relaxed), OFFERS - 1);
+    }
+
+    #[test]
     fn camera_model_pages_require_the_placed_asset_and_direct_uv_contract() {
         use crate::authored::{F_UV0_MAPS, MaterialTable, model_primitive};
         let mut up = streamed_model();
@@ -1665,7 +1770,7 @@ mod tests {
         let pending = PendingModel::prepare(
             10, &up.objects, &up.vertices, &up.indices, 900, Some(pages), |_| true,
         );
-        assert!(pending.parent.is_none());
+        assert!(pending.parents.is_empty());
         let mut r = Roster::with_camera(&[], 1);
         pending.publish(&mut r, 10, 1);
         let (owner, c) = r.catalog.rediscovered(11);

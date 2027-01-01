@@ -667,7 +667,7 @@ impl ClusterDraw {
             let (owner, c) = &r.candidates[&id];
             by_kind[bank_class(c.kind)] += 1;
             let asset = r.catalog.registered_asset(id, *owner);
-            registered += usize::from(asset);
+            registered += usize::from(asset.is_some());
             let ray = if c.kind == ObjectKind::Model {
                 let triangles = r.catalog.ray_triangles(*owner);
                 if models.insert(*owner) && triangles.is_none() {
@@ -684,7 +684,11 @@ impl ClusterDraw {
                 .filter(|&&slot| slot != MISSING).count();
             active.push(json!({
                 "bank": bank, "object": id, "source": format!("{:?}", c.kind),
-                "owner": owner, "first_serial": r.born[bank], "registered": asset,
+                "owner": owner, "first_serial": r.born[bank], "registered": asset.is_some(),
+                "asset": asset.map(|p| json!({
+                    "object":format!("{:016x}",p.key.object), "part":p.key.part,
+                    "original_material":p.original_material, "resolved_material":p.resolved_material,
+                })),
                 "pages": pages, "resident_pages": resident,
                 "secondary_view_leaves": r.secondary_leaves[bank],
                 "ray_model_triangles": ray,
