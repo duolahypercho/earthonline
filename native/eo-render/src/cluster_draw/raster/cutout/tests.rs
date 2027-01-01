@@ -88,13 +88,103 @@ fn nanite_cutout_holes_show_underlying_surface_and_follow_texture_updates_gpu() 
         eprintln!("SKIP Nanite cutout: hardware visibility unavailable");
         return;
     }
-    check(&ctx, false);
-    if d.features().contains(ATOMIC64) {
-        check(&ctx, true);
+    for wide in [false, true] {
+        if wide && !d.features().contains(ATOMIC64) {
+            continue;
+        }
+        check(&ctx, wide, false);
+        if d.limits().max_storage_buffers_per_shader_stage >= 11 {
+            check(&ctx, wide, true);
+        } else {
+            eprintln!("SKIP Nanite quad: camera storage slots unavailable");
+        }
     }
 }
 
-fn check(ctx: &GpuContext, wide: bool) {
+// Unlike the control below, build a real two-triangle mask through the camera
+// cook and registration. Only the tiny test projection and commands are fixed.
+fn single_quad(ctx: &GpuContext, wide: bool) -> (Raster, Vec<Vertex>, Vec<u32>) {
+    use crate::scene::{GpuObject, ObjectKind};
+    let mut m = GpuMaterial::vertex_colour();
+    m.flags = F_UV0_MAPS | F_ALPHA_MASK;
+    m.base[3] = 0.5;
+    m.layer = 0;
+    let materials = [GpuMaterial::vertex_colour(), m];
+    let mut objects = [
+        GpuObject::new(ObjectKind::Model, [-1.; 3], [18.; 3], 0, 12, 0),
+        GpuObject::new(ObjectKind::Model, [-1.; 3], [1.; 3], 12, 6, 0),
+    ];
+    objects[1].material = 1;
+    let mut vertices = Vec::new();
+    // Opaque backing triangle and three disjoint off-screen triangles.
+    for x in [-1., 4., 9., 14.] {
+        for pos in [[x, -1., 0.], [x + 4., -1., 0.], [x, 3., 0.]] {
+            vertices.push(Vertex {
+                pos,
+                normal: 0,
+                color: 0,
+            });
+        }
+    }
+    for [x, y] in [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]] {
+        vertices.push(Vertex {
+            pos: [x, y, 0.],
+            normal: 0,
+            color: crate::authored::pack_uv0_f16([0.5 + x * 0.5, 0.5 - y * 0.5]),
+        });
+    }
+    let mut indices: Vec<u32> = (0..12).collect();
+    indices.extend([12, 13, 14, 12, 14, 15]);
+    let mesh = crate::cluster_geometry::cook_camera_material_pages(
+        &vertices,
+        &indices,
+        &objects,
+        &[0, 1],
+        None,
+        &[1],
+        true,
+        &materials,
+    )
+    .unwrap();
+    assert_eq!(mesh.object_ids, [0, 1]);
+    assert_eq!(mesh.clusters.len(), 2);
+    assert_eq!(mesh.clusters[1].coarse_count, 6);
+    assert_eq!(mesh.coarse_indices, [0, 3, 6, 9, 0, 3]);
+    let init = RendererInit {
+        vertices: &vertices,
+        indices: &indices,
+        objects: &objects,
+        extra_vertices: 0,
+        extra_indices: 0,
+        materials: &materials,
+        groups: &[],
+        hlod_enter_m: 0.,
+        hlod_exit_m: 0.,
+        kit_layers: 1,
+        kit_res: 32,
+        color_format: wgpu::TextureFormat::Rgba8Unorm,
+        sample_count: 1,
+        multiplier: 1,
+        debug_ids: false,
+        blend_first_object: 2,
+    };
+    let mut features = crate::look::shader_features();
+    features.park_aaa = true;
+    let mut raster = crate::look::with_shader_features(features, || {
+        Raster::new(ctx, &init, &mesh.clusters, 2, true).unwrap()
+    });
+    assert_eq!(raster.slots.as_ref(), &[[0, 0, 0, 0], [1, 1, 1, 0]]);
+    raster.atomic64 = wide;
+    let commands = [12u32, 1, 0, 0, 0, 6, 1, 12, 0, 1];
+    ctx.queue.write_buffer(
+        &raster.commands,
+        raster.first,
+        bytemuck::cast_slice(&commands),
+    );
+    (raster, vertices, indices)
+}
+
+fn check(ctx: &GpuContext, wide: bool, quad: bool) {
     const W: u32 = 32;
     const H: u32 = 8;
     const N: u64 = W as u64 * H as u64 * 8;
@@ -172,22 +262,32 @@ fn check(ctx: &GpuContext, wide: bool) {
             usage,
         })
     };
-    let slots = [[0, 0, 0, 0], [1, 1, 1, 0]];
-    let materials = material_table(&slots, |_| [1, 0]).unwrap();
-    let commands = [0u32, 1, 3, 1, 0, 0, 0, 3, 1, 0, 0, 1];
-    let raster = Raster {
-        commands: upload(
-            bytemuck::cast_slice(&commands),
-            Usage::INDIRECT | Usage::STORAGE,
-        ),
-        first: 8,
-        records: upload(bytemuck::cast_slice(&slots), Usage::VERTEX | Usage::STORAGE),
-        material_words: upload(bytemuck::cast_slice(&materials), Usage::STORAGE),
-        streamed: None,
-        slots: Arc::from(slots),
-        atomic64: wide,
-        gpu: OnceLock::new(),
-        frame: Mutex::new(None),
+    let (raster, vertices, indices) = if quad {
+        single_quad(ctx, wide)
+    } else {
+        let slots = [[0, 0, 0, 0], [1, 1, 1, 0]];
+        let materials = material_table(&slots, |_| [1, 0]).unwrap();
+        let commands = [0u32, 1, 3, 1, 0, 0, 0, 3, 1, 0, 0, 1];
+        let raster = Raster {
+            commands: upload(
+                bytemuck::cast_slice(&commands),
+                Usage::INDIRECT | Usage::STORAGE,
+            ),
+            first: 8,
+            records: upload(bytemuck::cast_slice(&slots), Usage::VERTEX | Usage::STORAGE),
+            material_words: upload(bytemuck::cast_slice(&materials), Usage::STORAGE),
+            streamed: None,
+            slots: Arc::from(slots),
+            atomic64: wide,
+            gpu: OnceLock::new(),
+            frame: Mutex::new(None),
+        };
+        let vertices = [[-1., -1., 0.], [3., -1., 0.], [-1., 3., 0.]].map(|pos| Vertex {
+            pos,
+            normal: 0,
+            color: 0,
+        });
+        (raster, vertices.to_vec(), vec![0u32, 1, 2])
     };
     raster.install(
         d,
@@ -196,13 +296,8 @@ fn check(ctx: &GpuContext, wide: bool) {
         VS,
         &wgpu::vertex_attr_array![0 => Float32x3],
     );
-    let vertices = [[-1., -1., 0.], [3., -1., 0.], [-1., 3., 0.]].map(|pos| Vertex {
-        pos,
-        normal: 0,
-        color: 0,
-    });
     let vb = upload(bytemuck::cast_slice(&vertices), Usage::VERTEX);
-    let ib = upload(bytemuck::cast_slice(&[0u32, 1, 2]), Usage::INDEX);
+    let ib = upload(bytemuck::cast_slice(&indices), Usage::INDEX);
     let stage = d.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: 3 * N,
@@ -267,9 +362,11 @@ fn check(ctx: &GpuContext, wide: bool) {
             let raw = (i * 2) as usize;
             let ids = raw + N as usize / 4;
             let depth = 2 * N as usize / 4 + ((i / W) * W * 2 + i % W) as usize;
+            let upper = (2 * (i % W) + 1) * H + (2 * (i / W) + 1) * W < 2 * W * H;
+            let triangle = u32::from(quad && id == 1 && upper);
             assert_eq!(
                 &words[raw..raw + 2],
-                &visibility::pack(id, 0, z).unwrap(),
+                &visibility::pack(id, triangle, z).unwrap(),
                 "pixel {i}"
             );
             assert_eq!(&words[ids..ids + 2], &[id, id], "IDs {i}");

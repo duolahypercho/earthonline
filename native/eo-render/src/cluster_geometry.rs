@@ -267,16 +267,30 @@ fn select<'a>(
     objects: &'a [GpuObject],
     ids: &[u32],
 ) -> Vec<Part<'a>> {
+    select_with_masks(vertices, indices, objects, ids, &[])
+}
+
+fn select_with_masks<'a>(
+    vertices: &'a [Vertex], indices: &'a [u32], objects: &'a [GpuObject],
+    ids: &[u32], masked_quads: &[u32],
+) -> Vec<Part<'a>> {
     let mut seen = HashSet::new();
     ids.iter().copied().filter(|&id| seen.insert(id))
-        .filter_map(|id| checked_part(vertices, indices, objects.get(id as usize)?, id))
+        .filter_map(|id| {
+            let object = objects.get(id as usize)?;
+            let masked = object.index_count == 6 && masked_quads.contains(&id);
+            checked_part(vertices, indices, object, id, masked)
+        })
         .collect()
 }
 
 fn checked_part<'a>(
     vertices: &'a [Vertex], indices: &'a [u32], object: &'a GpuObject, id: u32,
+    masked_quad: bool,
 ) -> Option<Part<'a>> {
-    if object.kind & BLEND_BIT != 0 || object.index_count < 12 || object.index_count % 3 != 0 {
+    if object.kind & BLEND_BIT != 0 || object.index_count % 3 != 0
+        || (object.index_count < 12 && !(masked_quad && object.index_count == 6))
+    {
         return None;
     }
     let end = object.first_index.checked_add(object.index_count)?;
@@ -287,7 +301,7 @@ fn checked_part<'a>(
             return None;
         }
     }
-    Some(Part { packed_uv0: false, id, object, vertices, indices })
+    Some(Part { packed_uv0: masked_quad, id, object, vertices, indices })
 }
 
 fn stationary(part: &Part<'_>, moving: &[std::ops::Range<u32>]) -> bool {
@@ -318,7 +332,27 @@ fn rigid_parent(part: &Part<'_>) -> bool {
 pub fn rigid_source_excluding(
     vertices: &[Vertex], indices: &[u32], object: &GpuObject, moving: &[std::ops::Range<u32>],
 ) -> bool {
-    checked_part(vertices, indices, object, 0).is_some_and(|part| stationary(&part, moving))
+    checked_part(vertices, indices, object, 0, false).is_some_and(|part| stationary(&part, moving))
+}
+
+/// Small masked panes are eligible only for camera visibility. The ordinary
+/// static cook and every unmapped or blended surface keep the usual minimum.
+pub fn rigid_cutout_quad(
+    vertices: &[Vertex], indices: &[u32], object: &GpuObject, rows: &[crate::authored::GpuMaterial],
+    moving: &[std::ops::Range<u32>],
+) -> bool {
+    if object.index_count != 6 || !submission::camera_cutout(object, rows)
+        || !submission::exact_cutout_source(object, vertices, indices)
+    {
+        return false;
+    }
+    let Some(part) = checked_part(vertices, indices, object, 0, true) else { return false };
+    let (a, b) = part.indices.split_at(3);
+    // Two triangles with four distinct corners and one reversed shared edge.
+    let edge = (0..3).any(|i| (0..3).any(|j| {
+        a[i] == b[(j + 1) % 3] && a[(i + 1) % 3] == b[j]
+    }));
+    edge && part.indices.iter().collect::<HashSet<_>>().len() == 4 && stationary(&part, moving)
 }
 
 /// Validate one candidate before it takes a slot in the static group cook.
@@ -1179,6 +1213,7 @@ enum CookTarget<'a> {
     Static,
     Shared {
         uv0_objects: &'a [u32],
+        masked_quads: &'a [u32],
         nanite_pages: bool,
         nanite_groups: bool,
         stream: bool,
@@ -1269,7 +1304,7 @@ pub fn cook_mapped_static_cached(
     uv0_objects: &[u32],
     nanite_pages: bool,
 ) -> Result<Cooked> {
-    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, nanite_pages, false, false)
+    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, nanite_pages, false, false, &[])
 }
 
 /// Rigid Nanite cook. The layout-only entry above remains available for
@@ -1287,7 +1322,7 @@ pub fn cook_nanite_cached(
         .filter(rigid_parent)
         .map(|part| part.id)
         .collect();
-    cook_rigid(vertices, indices, objects, &rigid, cache_dir, uv0_objects, true, true, false)
+    cook_rigid(vertices, indices, objects, &rigid, cache_dir, uv0_objects, true, true, false, &[])
 }
 
 /// Gameplay static pages. The legacy cook remains available to callers
@@ -1296,7 +1331,20 @@ pub fn cook_camera_pages(
     vertices: &[Vertex], indices: &[u32], objects: &[GpuObject], object_ids: &[u32],
     cache_dir: Option<&Path>, uv0_objects: &[u32], nanite_lod: bool,
 ) -> Result<Cooked> {
-    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, true, nanite_lod, true)
+    cook_camera_material_pages(vertices, indices, objects, object_ids, cache_dir, uv0_objects, nanite_lod, &[])
+}
+
+/// A material table allows the gameplay camera to prove a six-index mask.
+/// UV0 mapping alone is insufficient to relax the normal parent threshold.
+#[allow(clippy::too_many_arguments)]
+pub fn cook_camera_material_pages(
+    vertices: &[Vertex], indices: &[u32], objects: &[GpuObject], object_ids: &[u32],
+    cache_dir: Option<&Path>, uv0_objects: &[u32], nanite_lod: bool, rows: &[crate::authored::GpuMaterial],
+) -> Result<Cooked> {
+    let masks: Vec<_> = uv0_objects.iter().copied().filter(|&id| {
+        nanite_lod && objects.get(id as usize).is_some_and(|o| rigid_cutout_quad(vertices, indices, o, rows, &[]))
+    }).collect();
+    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, true, nanite_lod, true, &masks)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1310,6 +1358,7 @@ fn cook_rigid(
     nanite_pages: bool,
     nanite_groups: bool,
     stream: bool,
+    masked_quads: &[u32],
 ) -> Result<Cooked> {
     let mut candidate = cook_cached_inner(
         vertices,
@@ -1319,6 +1368,7 @@ fn cook_rigid(
         cache_dir,
         CookTarget::Shared {
             uv0_objects,
+            masked_quads,
             nanite_pages,
             nanite_groups,
             stream,
@@ -1379,7 +1429,11 @@ fn cook_cached_inner(
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     let palette = target == CookTarget::KitPalette;
     let kit = palette || target == CookTarget::Kit;
-    let mut parts = select(vertices, indices, objects, object_ids);
+    let quads = match target {
+        CookTarget::Shared { masked_quads, stream: true, .. } => masked_quads,
+        _ => &[],
+    };
+    let mut parts = select_with_masks(vertices, indices, objects, object_ids, quads);
     let stream = matches!(target, CookTarget::Shared { stream:true, .. });
     if stream { parts.retain(rigid_parent); }
     let (nanite, nanite_groups) = if let CookTarget::Shared {

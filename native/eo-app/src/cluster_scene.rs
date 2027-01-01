@@ -109,20 +109,31 @@ fn static_candidates(
     rank_checked(
         &s.objects, eye, city_limit.unwrap_or(MAX_INDICES),
         if city_limit.is_some() { MAX_PARENTS * CITY_RESERVE } else { MAX_PARENTS },
-        |id, o| opaque.is_none_or(|rows| {
-            opaque_candidate(o, rows) || (city_limit.is_some() && camera_cutout(o, rows))
-        }) && loader_rigid(landmarks, id, o),
-        |o| cluster_geometry::rigid_source_excluding(&s.vertices, &s.indices, o, moving)
-            && (opaque.is_none_or(|rows| !camera_cutout(o, rows))
-                || cluster_geometry::submission::exact_cutout_source(o, &s.vertices, &s.indices)),
+        |id, o| {
+            let eligible = if o.index_count == 6 {
+                city_limit.is_some() && opaque.is_some_and(|rows| camera_cutout(o, rows))
+            } else {
+                opaque.is_none_or(|rows| {
+                    opaque_candidate(o, rows) || (city_limit.is_some() && camera_cutout(o, rows))
+                })
+            };
+            eligible && loader_rigid(landmarks, id, o)
+        },
+        |o| if o.index_count == 6 {
+            opaque.is_some_and(|rows| cluster_geometry::rigid_cutout_quad(&s.vertices, &s.indices, o, rows, moving))
+        } else {
+            cluster_geometry::rigid_source_excluding(&s.vertices, &s.indices, o, moving)
+                && (opaque.is_none_or(|rows| !camera_cutout(o, rows))
+                    || cluster_geometry::submission::exact_cutout_source(o, &s.vertices, &s.indices))
+        },
     )
 }
 
 fn rank_where(
     objects: &[scene::GpuObject], eye: [f32; 2], index_limit: usize,
-    accept: impl FnMut(usize, &scene::GpuObject) -> bool,
+    mut accept: impl FnMut(usize, &scene::GpuObject) -> bool,
 ) -> Vec<u32> {
-    rank_checked(objects, eye, index_limit, MAX_PARENTS, accept, |_| true)
+    rank_checked(objects, eye, index_limit, MAX_PARENTS, |id, o| o.index_count >= 12 && accept(id, o), |_| true)
 }
 
 // Limit both heap size and vertex work when all near models have moving
@@ -139,7 +150,7 @@ fn rank_checked(
         if o.copy != 0
             || eo_render::rigid_vegetation::grove::is_source(o)
             || o.kind & scene::BLEND_BIT != 0
-            || o.index_count < 12
+            || (o.index_count < 12 && o.index_count != 6)
             || o.index_count as usize > MAX_INDICES
             || !matches!(
                 o.lod_role,
@@ -292,8 +303,9 @@ pub(crate) fn prepare(
                     || (city && camera_cutout(&s.objects[id as usize], &materials.gpu))
             })
             .collect();
-        cluster_geometry::cook_camera_pages(
+        cluster_geometry::cook_camera_material_pages(
             &s.vertices, &s.indices, &s.objects, &ids, dir.as_deref(), &mapped, nanite_lod,
+            if city { &materials.gpu } else { &[] },
         )?
     } else {
         let cook = if shared {
@@ -835,6 +847,29 @@ mod tests {
         assert!(select(&s, m, true, Some(12), &[]).is_empty());
         s.vertices[4] = s.vertices[0]; // weld across the two cards
         assert!(select(&s, m, true, Some(12), &[]).is_empty());
+
+        s.objects[0].index_count = 6;
+        s.indices.truncate(6);
+        s.vertices.truncate(4);
+        let single = select(&s, m, true, Some(6), &[]);
+        assert_eq!(single, [0]);
+        assert!(select(&s, m, true, Some(5), &[]).is_empty());
+        assert!(select(&s, m, false, Some(6), &[]).is_empty());
+        assert!(select(&s, m, true, Some(6), &[3..4]).is_empty());
+        assert!(select(&s, m, true, None, &[]).is_empty());
+        assert!(select(&s, GpuMaterial::vertex_colour(), true, Some(6), &[]).is_empty());
+        assert!(candidates(&s.objects, [128.; 2]).is_empty());
+        let cook = |rows: &[GpuMaterial]| cluster_geometry::cook_camera_material_pages(
+            &s.vertices, &s.indices, &s.objects, &single, None, &single, true, rows,
+        ).unwrap();
+        let quad = cook(&[m]);
+        assert_eq!(quad.object_ids, single);
+        assert_eq!(quad.coarse_indices, [0, 3]);
+        assert!(quad.pages.is_empty());
+        assert!(cook(&[GpuMaterial::vertex_colour()]).object_ids.is_empty());
+        assert!(cook(&[]).object_ids.is_empty());
+        s.indices[3..].copy_from_slice(&[0, 1, 2]);
+        assert!(select(&s, m, true, Some(6), &[]).is_empty());
     }
 
     #[test]
