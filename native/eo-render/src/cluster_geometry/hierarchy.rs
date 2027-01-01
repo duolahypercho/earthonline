@@ -6,6 +6,9 @@ use anyhow::{Result, ensure};
 #[path = "rigid_groups.rs"]
 mod rigid_groups;
 
+#[cfg(test)]
+mod coarse_travel;
+
 pub(super) fn build_nanite_groups(parts: &[Part<'_>], out: &mut Cooked) -> Result<()> {
     let mut arena = std::mem::take(&mut out.coarse_indices);
     rigid_groups::build(parts, &mut arena, out)?;
