@@ -35,7 +35,7 @@ pub struct RtPathTraceConfig {
     /// The ray's origin off the surface along its normal: a constant (m) and per metre of view depth.
     pub origin_m: f32,
     pub origin_per_m: f32,
-    /// Maximum bounces per path (2 real-time, 4 in `--pt-reference`; clamped to 1..=6 in shader).
+    /// Maximum bounces per path (2 real-time, 4 in reference mode or 8 with true sources).
     pub max_bounces: u32,
     /// Maximum frames averaged while the camera is moving.
     pub max_frames_moving: f32,
@@ -141,6 +141,9 @@ pub struct RtPathTraceStats {
     pub frames: u64,
     pub traced_frames: u64,
     pub stationary_frames: u64,
+    /// Consecutive compatible reference dispatches, before per-pixel rejection.
+    pub reference_frames: u64,
+    pub reference_reset: Option<&'static str>,
     pub spec_frames: u64,
     pub encode_ms_sum: f64,
     pub encode_ms_max: f64,
@@ -152,6 +155,8 @@ impl RtPathTraceStats {
             "frames": self.frames,
             "traced_frames": self.traced_frames,
             "stationary_frames": self.stationary_frames,
+            "reference_frames": self.reference_frames,
+            "reference_reset": self.reference_reset,
             "spec_frames": self.spec_frames,
             "encode_cpu_ms_mean": if self.frames > 0 { self.encode_ms_sum / self.frames as f64 } else { 0.0 },
             "encode_cpu_ms_max": self.encode_ms_max,
@@ -165,6 +170,71 @@ struct Cam {
     eye: Vec3,
     fwd: Vec3,
     half: (u32, u32),
+    reference: Option<Reference>,
+}
+
+#[derive(Clone, Copy)]
+struct Reference {
+    frame: u32,
+    extent: (u32, u32),
+    fov: f32,
+    scene: (u64, u64, u64),
+    lights: bool,
+    sky: crate::radiance_cache::LightingSnapshot,
+}
+
+impl Cam {
+    /// Reprojected real-time light must never become part of a stationary
+    /// reference mean. Projection jitter is parallel to the view axis
+    /// in row 1, so its cross product leaves lens roll unchanged.
+    fn reference_reset(self, previous: Option<Self>) -> Option<&'static str> {
+        let now = self.reference?;
+        let Some((old, before)) = previous.and_then(|p| p.reference.map(|r| (p, r))) else {
+            return Some("no prior reference");
+        };
+        let roll = |p: Self| p.vp.row(1).truncate().cross(p.fwd).normalize_or_zero();
+        if now.frame != before.frame && now.frame != before.frame.wrapping_add(1) {
+            Some("skipped view")
+        } else if now.extent != before.extent {
+            Some("viewport changed")
+        } else if self.eye != old.eye || self.fwd != old.fwd || now.fov != before.fov || roll(self).dot(roll(old)) <= 0.999999 {
+            Some("camera changed")
+        } else if now.lights != before.lights || now.sky != before.sky {
+            Some("lighting changed")
+        } else if now.scene != before.scene {
+            Some("traced scene changed")
+        } else {
+            None
+        }
+    }
+}
+
+/// The reference is the existing native path tracer in stationary mode.
+/// Its temporal depth is a maximum, never a per-pixel sample guarantee.
+pub fn reference_status(pt: Option<&RtPathTrace>, look: &crate::look::LookGpu) -> serde_json::Value {
+    let requested = look.options.lighting.pt_reference || pt.is_some_and(|p| p.config.pt_reference);
+    let pass = pt.filter(|p| p.config.pt_reference);
+    let frame = look.sky.frame_index();
+    let latest = pass.and_then(|p| {
+        let st = p.state.lock().unwrap();
+        st.made?.reference.filter(|v| v.frame == frame).map(|_| st.stats)
+    });
+    let reason = if !requested { Some("not requested") }
+        else if pt.is_none() { Some("requires path tracing, ray queries and a live traced view") }
+        else if pass.is_none() { Some("real-time path tracer selected") }
+        else if latest.is_none() { Some("no reference dispatch for this view") }
+        else { None };
+    serde_json::json!({
+        "requested":requested, "compiled":pass.is_some(), "active":latest.is_some(), "reason":reason,
+        "submitted_frames":pass.map(|p|p.stats().traced_frames),
+        "stationary_run":latest.map(|s|s.reference_frames),
+        "reset":latest.and_then(|s|s.reference_reset),
+        "max_frames":pass.map(|p|p.config.max_frames_stationary),
+        "max_bounces":pass.map(|p|p.config.max_bounces),
+        "restir_gi":pass.is_some_and(|p|p.has_restir_gi),
+        "specular":pass.is_some_and(|p|p.has_pt_specular),
+        "scope":"Consecutive compatible native reference dispatches. Individual receivers can reject history."
+    })
 }
 
 struct SpecTargets {
@@ -192,7 +262,7 @@ struct State {
     frame: u32,
     made: Option<Cam>,
     targets: Option<Targets>,
-    frame_bg: Option<((wgpu::Texture, wgpu::Texture, Option<wgpu::Texture>), wgpu::BindGroup)>,
+    frame_bg: Option<(([wgpu::Texture; 5], Option<wgpu::Texture>), wgpu::BindGroup)>,
     stats: RtPathTraceStats,
 }
 
@@ -209,6 +279,7 @@ pub struct RtPathTrace {
     pub config: RtPathTraceConfig,
     has_sharc: bool,
     has_restir_gi: bool,
+    binds_initial_reservoir: bool,
     has_pt_specular: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -406,6 +477,7 @@ impl RtPathTrace {
             config,
             has_sharc,
             has_restir_gi,
+            binds_initial_reservoir: sf.restir_gi,
             has_pt_specular,
             device: device.clone(),
             queue: queue.clone(),
@@ -473,7 +545,6 @@ impl RtPathTrace {
 
     fn make_targets(&self, alloc_half: (u32, u32)) -> Targets {
         let d = &self.device;
-        let sf_restir = crate::look::shader_features().restir_gi;
         let px = alloc_half.0 as u64 * alloc_half.1 as u64;
         let raw = target(d, "rt-pt-raw", alloc_half, RESULT_FORMAT);
         let gi_resampled = self.has_restir_gi.then(|| target(d, "rt-pt-gi-res", alloc_half, RESULT_FORMAT));
@@ -495,7 +566,7 @@ impl RtPathTrace {
         }
 
         let mut total_bytes = px * 108;
-        let res_bufs = sf_restir.then(|| {
+        let res_bufs = self.binds_initial_reservoir.then(|| {
             let sz = px.max(1) * GI_RESERVOIR_BYTES;
             total_bytes += sz * 3;
             let mk = |label| {
@@ -646,19 +717,23 @@ impl RtPathTrace {
         ts: lighting::Ts<'_>,
     ) -> Option<RtPathTraceOutput> {
         let t0 = std::time::Instant::now();
-        let Some((vp, eye, fwd, _)) = look.current_camera() else {
+        let camera = look.current_camera();
+        let mut st = self.state.lock().unwrap();
+        st.stats.frames += 1;
+        let mut previous = st.made.take();
+        let run = std::mem::take(&mut st.stats.reference_frames);
+        st.stats.reference_reset = None;
+        let Some((vp, eye, fwd, fov)) = camera else {
             lighting::empty_span(enc, ts, lighting::Q_RT_GI, "rt-pt (no camera)");
             if self.has_pt_specular {
                 lighting::empty_span(enc, ts, lighting::Q_RT_REFLECT, "rt-pt-spec (no camera)");
             }
             return None;
         };
-        let mut st = self.state.lock().unwrap();
-        st.stats.frames += 1;
-        if !scene.live() {
-            lighting::empty_span(enc, ts, lighting::Q_RT_GI, "rt-pt (no tlas)");
+        if !scene.live() || (self.has_sharc && sharc_bg.is_none()) {
+            lighting::empty_span(enc, ts, lighting::Q_RT_GI, "rt-pt (missing scene or cache)");
             if self.has_pt_specular {
-                lighting::empty_span(enc, ts, lighting::Q_RT_REFLECT, "rt-pt-spec (no tlas)");
+                lighting::empty_span(enc, ts, lighting::Q_RT_REFLECT, "rt-pt-spec (missing scene or cache)");
             }
             return None;
         }
@@ -669,10 +744,10 @@ impl RtPathTrace {
         let half = ((full.0 / 2).max(1), (full.1 / 2).max(1));
         if st.targets.as_ref().map(|t| t.alloc_half) != Some(alloc_half) {
             st.targets = Some(self.make_targets(alloc_half));
-            st.made = None;
+            previous = None;
         }
         let vel_view = velocity.unwrap_or(&self.dummy_vel);
-        let key = (dt.clone(), gb_n.texture().clone(), velocity.map(|v| v.texture().clone()));
+        let key = ([depth, gb_n, gb_b, gb_c, gb_d].map(|v| v.texture().clone()), velocity.map(|v| v.texture().clone()));
         if st.frame_bg.as_ref().is_none_or(|(k, _)| *k != key) {
             let tv = |v| wgpu::BindingResource::TextureView(v);
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -691,7 +766,23 @@ impl RtPathTrace {
             st.frame_bg = Some((key, bg));
         }
 
-        let prev = st.made.filter(|p| crate::camera::history_continues(p.vp, p.eye, vp, eye));
+        let reference = self.config.pt_reference.then(|| Reference {
+            frame: look.sky.frame_index(),
+            extent: full,
+            fov,
+            scene: scene.lumen_generation().1,
+            lights: look.sky.options().lights,
+            sky: crate::radiance_cache::LightingSnapshot::from_look(look, eye, false),
+        });
+        let current = Cam { vp, eye, fwd, half, reference };
+        let mut prev = previous.filter(|p| crate::camera::history_continues(p.vp, p.eye, vp, eye));
+        if reference.is_some() {
+            st.stats.reference_reset = current.reference_reset(prev);
+            if st.stats.reference_reset.is_some() {
+                prev = None;
+            }
+            st.stats.reference_frames = if prev.is_some() { run + 1 } else { 1 };
+        }
         let stationary = prev.is_some_and(|p| (p.eye - eye).length_squared() < 1e-8 && p.fwd.dot(fwd) > 0.999999);
         if stationary {
             st.stats.stationary_frames += 1;
@@ -790,7 +881,7 @@ impl RtPathTrace {
 
         let gi_out = (targets.out_view.clone(), targets.z_view.clone());
         st.frame = st.frame.wrapping_add(1);
-        st.made = Some(Cam { vp, eye, fwd, half });
+        st.made = Some(current);
         st.stats.traced_frames += 1;
         if spec_out.is_some() {
             st.stats.spec_frames += 1;
@@ -805,6 +896,39 @@ impl RtPathTrace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_reference_resets_on_view_light_and_scene_changes_but_keeps_jitter() {
+        let camera = crate::camera::Camera::new(Vec3::ZERO, 0., -0.3, 1.6);
+        let first = Reference {
+            frame: 10, extent: (640, 360), fov: camera.fov_y_deg.to_radians(),
+            scene: (1, 2, 3), lights: true,
+            sky: crate::radiance_cache::LightingSnapshot::new(Vec3::Y, [1.; 3], [0.5; 3], Vec3::ZERO, false),
+        };
+        let vp = camera.view_proj();
+        let old = Cam { vp, eye: Vec3::ZERO, fwd: vp.row(3).truncate(), half: (320, 180), reference: Some(first) };
+        let next = Reference { frame: 11, ..first };
+        let current = Cam { reference: Some(next), ..old };
+        let change = |c: Cam| c.reference_reset(Some(old));
+        assert_eq!(change(current), None);
+        let mut jitter = camera;
+        jitter.jitter = [0.0004, -0.0003];
+        assert_eq!(change(Cam { vp: jitter.view_proj(), ..current }), None);
+        jitter.roll = 0.1;
+        assert_eq!(change(Cam { vp: jitter.view_proj(), ..current }), Some("camera changed"));
+        assert_eq!(change(Cam { eye: Vec3::X, ..current }), Some("camera changed"));
+        for (key, reason) in [
+            (Reference { frame: 12, ..next }, "skipped view"),
+            (Reference { fov: first.fov + 0.1, ..next }, "camera changed"),
+            (Reference { extent: (641, 360), ..next }, "viewport changed"),
+            (Reference { lights: false, ..next }, "lighting changed"),
+            (Reference { scene: (1, 2, 4), ..next }, "traced scene changed"),
+        ] {
+            assert_eq!(change(Cam { reference: Some(key), ..current }), Some(reason));
+        }
+        assert_eq!(current.reference_reset(None), Some("no prior reference"));
+        assert_eq!(change(Cam { reference: None, ..current }), None);
+    }
 
     #[test]
     fn path_trace_shader_validates_and_matches_uniform_size() {

@@ -310,6 +310,7 @@ pub(super) fn state(r: &Renderer) -> Value {
         "gi_contact":eo_render::gi_contact::status(gi, compiled.light_field, current_probes),
         "probe_sampling":rt_gi::lumen_probe_sampling_status(gi, current_probes),
         "world_cache":rt_gi::lumen_world_cache_status(gi, current_probes),
+        "reference":eo_render::rt_path_trace::reference_status(scene.and(r.rt_path_trace()), &r.look),
         "final_gather":rt_gi::lumen_final_gather_status(gi,cache.is_some_and(|c| c.lumen_radiance_cache_active()),
             compiled.light_field,gi.map(|g|g.stats().traced_frames)),
         "radiance_coverage": cache.filter(|c| c.lumen_radiance_cache_active()

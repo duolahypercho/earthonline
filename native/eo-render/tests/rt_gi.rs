@@ -78,6 +78,10 @@ fn read_depth(ctx: &GpuContext, tex: &wgpu::Texture) -> Vec<f32> {
 
 /// Draw `frames` frames; the HDR target's bytes.
 fn render(ctx: &GpuContext, r: &Renderer, frames: u32) -> Vec<u8> {
+    render_from(ctx, r, frames, camera())
+}
+
+fn render_from(ctx: &GpuContext, r: &Renderer, frames: u32, cam: Camera) -> Vec<u8> {
     let d = &ctx.device;
     let out = d.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -91,7 +95,6 @@ fn render(ctx: &GpuContext, r: &Renderer, frames: u32) -> Vec<u8> {
     });
     let ov = out.create_view(&Default::default());
     let targets = Targets::new(d, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
-    let cam = camera();
     for _ in 0..frames {
         r.update(&ctx.queue, &cam);
         let mut enc = d.create_command_encoder(&Default::default());
@@ -312,6 +315,24 @@ fn realtime_pt_and_reference_run_on_gpu() {
             let pt = r.rt_path_trace().unwrap();
             assert!(pt.stats().traced_frames >= 11, "pt stats: {:?}", pt.stats());
             assert!(pt.stats().spec_frames >= 11, "pt spec stats: {:?}", pt.stats());
+            let report = || eo_render::rt_path_trace::reference_status(Some(pt), &r.look);
+            assert_eq!(report()["active"], pt_reference);
+            if pt_reference {
+                assert!(pt.stats().reference_frames > 1, "stable view: {:?}", pt.stats());
+                let mut translated = camera();
+                translated.eye.x += 0.5;
+                render_from(&ctx, &r, 1, translated);
+                assert_eq!(report()["stationary_run"], 1);
+                assert_eq!(report()["reset"], "camera changed");
+                render_from(&ctx, &r, 1, translated);
+                assert_eq!(report()["stationary_run"], 2);
+                r.look.set_time_of_day(8.);
+                render_from(&ctx, &r, 1, translated);
+                assert_eq!(report()["stationary_run"], 1);
+                assert_eq!(report()["reset"], "lighting changed");
+            } else {
+                assert_eq!(pt.stats().reference_frames, 0);
+            }
             let di = r.rt_restir_di().unwrap();
             assert!(di.stats().traced_frames >= 11, "di stats: {:?}", di.stats());
             if let Some(sh) = r.rt_sharc() {
@@ -393,6 +414,9 @@ fn path_reference_convergence_and_cost_gpu() {
                 elapsed += timer.elapsed();
                 let stats = pt.stats();
                 assert_eq!(stats.traced_frames, u64::from(target), "{stats:?}");
+                if reference {
+                    assert_eq!(stats.reference_frames, u64::from(target), "reference history broke: {stats:?}");
+                }
                 assert!(stats.stationary_frames >= stats.traced_frames - 1, "{stats:?}");
                 if let Some(last) = &previous {
                     late = relative(last, &frame);
