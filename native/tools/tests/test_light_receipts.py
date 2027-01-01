@@ -398,5 +398,160 @@ class AtlasReceipts(unittest.TestCase):
             check.verify_atlas(self.on, self.off)
 
 
+def clip_fixture(folder, off=False):
+    import zlib
+
+    def png_chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    def counters(n):
+        # Includes an earlier warmup, and page misses distinct from sample misses.
+        return dict(plans=n, requested=2*n, mapped=n, unmapped=n, static_redraws=0, static_reuse=n,
+                    posed_redraws=n, allocations=n, evicted=0, invalidated=n, receipts=n,
+                    depth_samples=dict(stride=8, candidates=5*n, misses=2*n, mapped=3*n, overflow=0,
+                                       clipmap_address_reads=7*n, clipmap_repeated_reads=0))
+
+    spec = dict(name="road", seconds=0.2, fps=10, fov=74, time_of_day=14, hour_end=16, weather="clear",
+                keys=[dict(t=0, eye=[0, 1, 0], look_at=[0, 1, -1]),
+                      dict(t=0.2, eye=[2, 1, 0], look_at=[2, 1, -1])])
+    (folder / "capture").mkdir(parents=True)
+    (folder / "road").mkdir()
+    plan = folder / "capture/clip.json"
+    save(plan, [spec])
+    args = ["--clip", "route", "--play-look", "--no-virtual-shadow-maps" if off else "--virtual-shadow-maps"]
+    save(folder / "inputs.json", dict(args=args, commits={"tree": "a"*40},
+         camera=dict(path="capture/clip.json", sha256=hashlib.sha256(plan.read_bytes()).hexdigest())))
+    frames = []
+    for n, tick in enumerate([0, 6, 12]):
+        eye = [n, 1, 0]
+        filename = f"road/{n:04}.png"
+        (folder / filename).write_bytes(b"\x89PNG\r\n\x1a\n"
+             + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+             + png_chunk(b"IDAT", zlib.compress(bytes([0, 0, n, int(off)]))) + png_chunk(b"IEND", b""))
+        if off:
+            pages = dict(active=False, allocated=False, fallback_reason="disabled", interval=None)
+        else:
+            pages = dict(active=True, allocated=True, fallback_reason=None, capacity=8, mapped=1,
+                         layout="clipmap", requested=2, last_overflow_pages=0,
+                         overflow_receipt=dict(mask=0, owner=1, serial=7+tick),
+                         clipmap_table=dict(eye=eye, owner=1, serial=9+tick, cell_slots=[[2, 0]]),
+                         totals=dict(counters(9+tick), held=1),
+                         interval=dict(counters(6 if n else 1), held_before=1, held_after=1,
+                                       first_sim_frame=tick-5 if n else 0, last_sim_frame=tick))
+        frames.append(dict(frame=n, file=filename, sim_frame=tick, t_s=tick/60,
+                           eye=eye, yaw_rad=0, pitch_rad=0, time_of_day=14+n, virtual_shadow_maps=pages))
+    save(folder / "road.json", dict(mode="clip", name="road", width=1, height=1, weather="clear", command_line=args,
+         time_of_day=14, day_of_year=120, world_time_s=0, switches=dict(play_look=True),
+         build=dict(checkout_commit="a"*40, profile="release", checkout_changed_tracked_files=0),
+         sequence=dict(seconds=0.2, sim_fps=60, written_fps=10, written_frames=3, fov_deg=74, keys=spec["keys"]),
+         frames=frames))
+
+
+class ClipReceipts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.on, self.off = (Path(tmp.name) / name for name in ("on", "off"))
+        clip_fixture(self.on)
+        clip_fixture(self.off, True)
+
+    def verify(self):
+        return check.verify_clip(self.on, self.off)
+
+    def test_clip_integrates_deltas_without_warmup_or_direct_light_record(self):
+        result = self.verify()
+        self.assertEqual(result["state"], "observed")
+        clip = result["clips"]["road"]
+        self.assertTrue(clip["moving"] and clip["sun_change"])
+        self.assertEqual(clip["totals"]["plans"], 13)
+        self.assertEqual(clip["totals"]["static_reuse"], 13)
+        self.assertEqual(clip["totals"]["depth_samples"]["misses"], 26)
+        self.assertEqual(clip["totals"]["depth_samples"]["clipmap_address_reads"], 91)
+        self.assertEqual(clip["frames"][1]["vsm"]["window"]["first_sim_frame"], 1)
+        self.assertEqual(clip["frames"][1]["off"]["fallback"], "disabled")
+        self.assertNotIn("window", clip["frames"][1]["off"])
+        self.assertIn("no_shadows_off_comparison", check.verify_clip(self.on)["gaps"])
+
+    def test_clip_rejects_interval_reset_missing_maps_and_stale_table(self):
+        path = self.on / "road.json"
+        original = path.read_bytes()
+        for edit in (lambda s: s.update(interval=None),
+                     lambda s: s["interval"].update(first_sim_frame=0),
+                     lambda s: s["interval"].update(last_sim_frame=5),
+                     lambda s: s["totals"].update(invalidated=0),
+                     lambda s: s["totals"]["depth_samples"].update(clipmap_address_reads=1),
+                     lambda s: s["interval"].update(held_before=0),
+                     lambda s: s["clipmap_table"].update(cell_slots=[]),
+                     lambda s: s["clipmap_table"].update(serial=9),
+                     lambda s: s["clipmap_table"].update(eye=[0, 1, 0]),
+                     lambda s: s.update(mapped=0),
+                     lambda s: s.update(last_overflow_pages=1)):
+            with self.subTest(edit=edit):
+                path.write_bytes(original)
+                replace(path, lambda r: edit(r["frames"][1]["virtual_shadow_maps"]))
+                with self.assertRaisesRegex(ValueError, "road image 1"):
+                    self.verify()
+
+    def test_clip_rejects_clock_camera_release_and_png_mismatch(self):
+        path = self.off / "road.json"
+        original = path.read_bytes()
+        for edit in (lambda r: r["frames"][1].update(pitch_rad=1),
+                     lambda r: r["frames"][1].update(time_of_day=16),
+                     lambda r: r["frames"][1].update(sim_frame=5),
+                     lambda r: r["frames"].pop(),
+                     lambda r: r.update(world_time_s=1),
+                     lambda r: r["build"].update(checkout_commit="b"*40),
+                     lambda r: r["command_line"].append("--virtual-shadow-maps"),
+                     lambda r: r["sequence"].update(fov_deg=55)):
+            with self.subTest(edit=edit):
+                path.write_bytes(original)
+                replace(path, edit)
+                with self.assertRaises(ValueError):
+                    self.verify()
+        path.write_bytes(original)
+        (self.off / "road/0001.png").unlink()
+        with self.assertRaisesRegex(ValueError, "0001.png"):
+            self.verify()
+
+    def test_clip_checks_true_keyed_motion_and_exact_pair(self):
+        # Equality of two captures is insufficient if both camera tracks froze.
+        for root in (self.on, self.off):
+            replace(root / "road.json", lambda r: r["frames"][1].update(eye=[0, 1, 0]))
+        with self.assertRaisesRegex(ValueError, "keyed path"):
+            self.verify()
+        replace(self.on / "road.json", lambda r: r["frames"][1].update(eye=[1, 1, 0]))
+        replace(self.off / "road.json", lambda r: r["frames"][1].update(eye=[1.000000001, 1, 0]))
+        with self.assertRaisesRegex(ValueError, "unmatched camera"):
+            self.verify()
+
+    def test_clip_switches_and_frozen_plan_must_match(self):
+        replace(self.off / "inputs.json", lambda r: r["args"].append("--no-lumen"))
+        with self.assertRaisesRegex(ValueError, "unmatched clip inputs"):
+            self.verify()
+        (self.on / "capture/clip.json").write_text("[]")
+        with self.assertRaisesRegex(ValueError, "digest"):
+            self.verify()
+
+    def test_clip_preserves_fallback_and_overflow_instead_of_signing_off(self):
+        def overflow(report):
+            record = report["frames"][1]["virtual_shadow_maps"]
+            record.update(last_overflow_pages=1, fallback_reason="projected_c0_overlap")
+            record["overflow_receipt"]["mask"] = 4
+            record["interval"]["depth_samples"]["overflow"] = 1
+            for row in report["frames"][1:]:
+                row["virtual_shadow_maps"]["totals"]["depth_samples"]["overflow"] = 1
+
+        replace(self.on / "road.json", overflow)
+        result = self.verify()
+        self.assertEqual(result["state"], "partial")
+        self.assertEqual(result["gaps"], ["fallback", "overflow"])
+        self.assertEqual(result["clips"]["road"]["totals"]["depth_samples"]["overflow"], 1)
+        replace(self.on / "road.json", lambda r: [row.update(virtual_shadow_maps=dict(
+            allocated=False, active=False, interval=None, fallback_reason="atlas_too_small")) for row in r["frames"]])
+        result = self.verify()
+        self.assertIn("unavailable", result["gaps"])
+        self.assertIsNone(result["clips"]["road"]["totals"])
+
+
 if __name__ == "__main__":
     unittest.main()

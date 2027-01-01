@@ -4,6 +4,8 @@ From native run python3 -m tools.earth_perf.light_receipts REPORT [--against REP
 Fixed-light reports require a frozen camera plan and at least two named poses.
 Use --atlas-check to inspect native editor images and optionally compare a
 matching local-shadows-off editor capture via --against.
+Use --clip-check for native keyed --play-look --clip reports and --against
+for the same camera sequence with virtual shadow maps explicitly disabled.
 The command reads the original reports without modifying them and emits JSON.
 """
 import argparse
@@ -79,24 +81,32 @@ def linear(path, scene):
     return [w, h], y, dict(percentiles_cd_m2=stats, probes_cd_m2=values)
 
 
+PAGE_COUNTS = ("plans", "requested", "mapped", "unmapped", "allocations", "invalidated", "evicted",
+               "static_redraws", "static_reuse", "posed_redraws", "receipts")
+SAMPLE_COUNTS = ("candidates", "mapped", "misses", "overflow", "clipmap_address_reads", "clipmap_repeated_reads")
+
+
 def pages(vsm, direct, requested):
+    require(direct["active"] is vsm["active"] and direct["fallback_reason"] == vsm["fallback_reason"]
+            and direct["mapped"] == vsm.get("mapped"), "VSM state disagrees with lighting submission")
+    return page_window(vsm, requested, "shot")
+
+
+def page_window(vsm, requested, field):
     active, allocated, fallback = vsm["active"], vsm["allocated"], vsm["fallback_reason"]
     require(type(active) is bool and type(allocated) is bool, "invalid VSM state")
-    require(direct["active"] is active and direct["fallback_reason"] == fallback
-            and direct["mapped"] == vsm.get("mapped"), "VSM state disagrees with lighting submission")
     require((not active or allocated) and (active or isinstance(fallback, str) and fallback),
             "VSM missing allocation or fallback")
     require(not (requested is False and allocated), "VSM allocated despite explicit disable")
     result = dict(requested=requested, active=active, allocated=allocated, fallback=fallback,
                   mapped_last=vsm.get("mapped"), layout=vsm.get("layout"))
-    window = vsm["shot"]
+    window = vsm[field]
     if not allocated:
         require(window is None and vsm.get("mapped") is None, "unallocated VSM has page evidence")
         return result
-    require(isinstance(window, dict), "missing VSM shot deltas")
+    require(isinstance(window, dict), f"missing VSM {field} deltas")
     totals = vsm["totals"]
-    for key in ("plans", "requested", "mapped", "unmapped", "allocations", "invalidated", "evicted",
-                "static_redraws", "static_reuse", "posed_redraws", "receipts"):
+    for key in PAGE_COUNTS:
         require(count(window[key]) and count(totals[key]) and window[key] <= totals[key],
                 f"invalid VSM window {key}")
     for row in (window, totals):
@@ -111,17 +121,16 @@ def pages(vsm, direct, requested):
     require(sample["stride"] == totals["depth_samples"]["stride"] and all(
         sample[k] <= totals["depth_samples"][k] for k in ("mapped", "misses", "overflow")),
         "VSM sample window exceeds cumulative feedback")
-    require(count(window["held_before"]) and window["held_after"] == totals["held"],
+    require(count(window["held_before"]) and count(window["held_after"])
+            and count(totals["held"]) and window["held_after"] == totals["held"],
             "VSM residency window")
     if active:
-        require(count(vsm["mapped"]) and 0 < vsm["mapped"] <= vsm["requested"]
+        require(count(vsm["mapped"]) and count(vsm["requested"]) and 0 < vsm["mapped"] <= vsm["requested"]
                 and window["plans"] and vsm["mapped"] <= window["mapped"],
                 "no mapped pages for active VSM")
     else:
         require(not vsm.get("mapped"), "inactive VSM reports mapped pages")
-    result.update(window={k: window[k] for k in ("plans", "requested", "mapped", "unmapped",
-                  "allocations", "invalidated", "evicted", "static_reuse", "static_redraws", "receipts")},
-                  returned_depth_samples=sample)
+    result.update(window={k: window[k] for k in PAGE_COUNTS}, returned_depth_samples=sample)
     return result
 
 
@@ -625,14 +634,245 @@ def verify_atlas(folder, against=None):
                       "Draw records do not identify the winning depth pixel or prove receiver visibility.")
 
 
+def clip_plan(folder):
+    meta = json.loads((folder / "inputs.json").read_bytes())
+    args, camera = meta["args"], meta["camera"]
+    requested = flag(args, "virtual-shadow-maps")
+    require(args.count("--clip") == 1 and flag(args, "play-look") and requested is not None,
+            "expected --play-look --clip with explicit virtual shadow switch")
+    require(camera["path"] == "capture/clip.json", "missing recorded clip plan")
+    raw = (folder / camera["path"]).read_bytes()
+    require(digest(raw) == camera["sha256"], "clip plan digest mismatch")
+    clips = json.loads(raw)
+    clips = clips if isinstance(clips, list) else [clips]
+    names = [spec["name"] for spec in clips]
+    require(names and len(names) == len(set(names)) and all(
+        n and Path(n).name == n and n not in (".", "..") for n in names), "missing or duplicate clip")
+    commits = list(meta["commits"].values())
+    require(len(commits) == 1 and len(commits[0]) == 40 and all(
+        c in "0123456789abcdef" for c in commits[0]), "missing release revision")
+    common = [arg for arg in args if arg not in ("--virtual-shadow-maps", "--no-virtual-shadow-maps")]
+    common[common.index("--clip")+1] = digest(raw)
+    settings = folder / "settings.json"
+    return clips, requested, (commits[0], common, digest(settings.read_bytes()) if settings.is_file() else None)
+
+
+def clip_sequence(spec, clip, commit, requested):
+    build, sequence = clip["build"], clip["sequence"]
+    require(clip["mode"] == "clip" and clip["name"] == spec["name"] and clip["switches"]["play_look"] is True
+            and build["profile"] == "release" and build["checkout_commit"] == commit
+            and build["checkout_changed_tracked_files"] == 0
+            and flag(clip["command_line"], "virtual-shadow-maps") is requested,
+            "wrong clip release, route or switches")
+    require(not any(spec.get(k) for k in ("player", "ride", "anchor", "train_car", "player_car", "track_creature")),
+            "clip check requires world-space camera keys")
+    keys = [{k: p[k] for k in ("t", "eye", "look_at")} for p in spec["keys"]]
+    require(len(keys) >= 2 and keys == sequence["keys"] and all(
+        finite(p["t"]) and xyz(p["eye"]) and xyz(p["look_at"]) for p in keys)
+        and all(a["t"] < b["t"] for a, b in zip(keys, keys[1:])), "clip camera plan mismatch")
+    seconds = spec.get("seconds", keys[-1]["t"])
+    rate = spec.get("fps", 10)
+    require(finite(rate) and 1 <= rate <= 60 and finite(seconds) and 0.1 <= seconds <= 600,
+            "invalid clip cadence")
+    # clip.rs saves draw zero and every Nth draw, inclusive of the end if aligned.
+    step = math.floor(60 / rate + 0.5)
+    images = math.floor(seconds * 60 + 0.5) // step + 1
+    require(sequence["seconds"] == seconds and sequence["sim_fps"] == 60
+            and sequence["written_fps"] == 60 / step
+            and len(clip["frames"]) == sequence["written_frames"] == images > 1,
+            "missing clip frames or changed clock")
+    require(sequence["fov_deg"] == spec.get("fov", 52) and 0 < sequence["fov_deg"] < 180
+            and clip["time_of_day"] == spec.get("time_of_day", 13)
+            and clip["weather"] == spec.get("weather", "clear") and finite(clip["world_time_s"])
+            and clip["world_time_s"] == spec.get("world_time_s", clip["world_time_s"])
+            and count(clip["width"]) and count(clip["height"]) and min(clip["width"], clip["height"]) > 0,
+            "invalid clip optics, clock or weather")
+    return step
+
+
+def clip_camera(keys, elapsed):
+    """Independent world-space key check for the native Catmull-Rom path."""
+    t = min(keys[-1]["t"], keys[0]["t"] + elapsed)
+    i = next((i for i in range(len(keys)-1) if keys[i+1]["t"] >= t), len(keys)-2)
+    u = (t - keys[i]["t"]) / (keys[i+1]["t"] - keys[i]["t"])
+    controls = [keys[max(0, min(j, len(keys)-1))] for j in range(i-1, i+3)]
+
+    def point(field):
+        # Each tangent spans the neighboring keys. Clip endpoints repeat.
+        return [(2*b + (c-a)*u + (2*a-5*b+4*c-d)*(u*u) + (3*b-a-3*c+d)*(u*u*u))/2
+                for a, b, c, d in zip(*(key[field] for key in controls))]
+
+    eye = point("eye")
+    dx, dy, dz = [a-b for a, b in zip(point("look_at"), eye)]
+    length = math.hypot(dx, dy, dz)
+    yaw = math.atan2(dx, -dz) if length else 0
+    pitch = math.asin(max(-0.999, min(dy / length, 0.999))) if length else 0
+    return [*eye, yaw, pitch]
+
+
+def clip_frame(folder, spec, clip, row, n, tick):
+    path = f"{spec['name']}/{n:04}.png"
+    require(row["file"] == path and count(row["frame"]) and row["frame"] == n
+            and count(row["sim_frame"]) and row["sim_frame"] == tick and row["t_s"] == tick / 60,
+            "wrong clip image or simulation clock")
+    require(xyz(row["eye"]) and finite(row["yaw_rad"]) and finite(row["pitch_rad"]),
+            "invalid clip camera")
+    camera = [*row["eye"], row["yaw_rad"], row["pitch_rad"]]
+    expected_camera = clip_camera(spec["keys"], row["t_s"])
+    # Camera stores f32. The two recordings are still compared exactly.
+    require(all(struct.pack("f", a) == struct.pack("f", b) or abs(a-b) < 1e-11
+                for a, b in zip(camera, expected_camera)), "camera diverged from keyed path")
+    hour = clip["time_of_day"]
+    if "hour_end" in spec:
+        x = min(1, row["t_s"] / clip["sequence"]["seconds"])
+        expected = hour + (spec["hour_end"] - hour) * x**3 * (x * (6*x - 15) + 10)
+        hour = row["time_of_day"]
+        require(finite(hour) and any(math.isclose(hour, h, rel_tol=0, abs_tol=1e-10)
+                                     for h in (expected, expected % 24)), "wrong sun clock")
+    else:
+        require("time_of_day" not in row, "unexpected sun clock")
+    data = (folder / path).read_bytes()
+    require(data[:24] == b"\x89PNG\r\n\x1a\n"+struct.pack(">I4sII", 13, b"IHDR", clip["width"], clip["height"])
+            and data.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82"), "missing or incomplete clip PNG")
+    return dict(sim_frame=tick, file=path, sha256=digest(data), time_of_day=hour,
+                camera=camera, lens=row.get("lens"))
+
+
+def clip_pages(vsm, requested, previous, first, frame, gaps):
+    result = page_window(vsm, requested, "interval")
+    total, old = vsm.get("totals"), previous.get("totals")
+    if previous:
+        require(previous["allocated"] is vsm["allocated"], "VSM allocation changed mid-clip")
+    if not vsm["allocated"]:
+        require(total is None, "unallocated VSM retained counters")
+        if requested or result["fallback"] != "disabled":
+            gaps.add("unavailable" if requested else "disabled_state_unconfirmed")
+        return result
+
+    delta, end = vsm["interval"], frame["sim_frame"]
+    require(count(delta["first_sim_frame"]) and count(delta["last_sim_frame"])
+            and delta["first_sim_frame"] == first and delta["last_sim_frame"] == end
+            and delta["plans"] <= end-first+1, "overlapping or incomplete VSM interval")
+    result["window"].update(first_sim_frame=first, last_sim_frame=end,
+                            held_before=delta["held_before"], held_after=delta["held_after"])
+    depth, samples = delta["depth_samples"], total["depth_samples"]
+    require(all(count(depth[k]) and count(samples[k]) and depth[k] <= samples[k] for k in SAMPLE_COUNTS)
+            and (delta["receipts"] or not any(depth[k] for k in SAMPLE_COUNTS)),
+            "invalid clip depth feedback")
+    if old is not None:
+        require(all(total[k] - old[k] == delta[k] for k in PAGE_COUNTS)
+                and all(samples[k] - old["depth_samples"][k] == depth[k] for k in SAMPLE_COUNTS)
+                and old["depth_samples"]["stride"] == depth["stride"]
+                and old["held"] == delta["held_before"], "non-monotone or inconsistent VSM counters")
+    if delta["plans"] < end-first+1:
+        gaps.add("draws_without_page_plan")
+    if not vsm["active"]:
+        gaps.add("inactive_draw")
+    if result["fallback"]:
+        gaps.add("fallback")
+    overflow = vsm["last_overflow_pages"] if vsm["active"] else vsm.get("last_overflow_pages", 0)
+    require(count(vsm["capacity"]) and 0 < vsm["capacity"] <= 32 and count(overflow)
+            and overflow <= vsm["capacity"], "invalid overflow count")
+    receipt = vsm.get("overflow_receipt")
+    if receipt is not None:
+        require(count(receipt["mask"]) and receipt["mask"] < 1 << vsm["capacity"]
+                and bin(receipt["mask"]).count("1") == overflow, "invalid overflow feedback")
+    result["last_overflow_pages"] = overflow
+    if depth["overflow"] or overflow:
+        gaps.add("overflow")
+    if vsm["active"]:
+        table_key = "clipmap_table" if vsm["layout"] == "clipmap" else "c0_table"
+        table = vsm.get(table_key)
+        require(isinstance(table, dict) and table["eye"] == frame["camera"][:3]
+                and count(table["serial"]) and table["serial"] > 0, "absent or stale active VSM table")
+        prev = previous.get(table_key)
+        if prev is not None:
+            require(prev["owner"] == table["owner"] and prev["serial"] < table["serial"],
+                    "stale VSM table serial")
+        slots = table["cell_slots"]
+        require(len(slots) == vsm["mapped"] == len({s for _, s in slots}) == len({c for c, _ in slots})
+                and all(count(c) and count(s) and s < vsm["capacity"] for c, s in slots),
+                "missing or aliased VSM pages")
+        result.update(table_serial=table["serial"], requested_last=vsm["requested"])
+        if table.get("overflow_mask"):
+            gaps.add("overflow")
+    return result
+
+
+def clip_run(folder, spec, commit, requested):
+    clip = json.loads((folder / (spec["name"]+".json")).read_bytes())
+    step = clip_sequence(spec, clip, commit, requested)
+    frames, gaps, previous = [], set(), {}
+    for n, row in enumerate(clip["frames"]):
+        try:
+            frame = clip_frame(folder, spec, clip, row, n, n * step)
+            vsm = row["virtual_shadow_maps"]
+            frame["vsm"] = clip_pages(vsm, requested, previous, (n-1)*step+1 if n else 0, frame, gaps)
+            previous = vsm
+            frames.append(frame)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise ValueError(f"{spec['name']} image {n}: {exc}") from exc
+    totals = None
+    if previous["allocated"]:
+        # Sum intervals only. The lifetime totals include warmup and earlier clips.
+        records = [f["vsm"] for f in frames]
+        totals = {k: sum(r["window"][k] for r in records) for k in PAGE_COUNTS}
+        totals["depth_samples"] = {k: sum(r["returned_depth_samples"][k] for r in records)
+                                   for k in SAMPLE_COUNTS}
+        totals["depth_samples"]["stride"] = records[0]["returned_depth_samples"]["stride"]
+        if not totals["mapped"]:
+            gaps.add("no_mapped_pages")
+        if not totals["depth_samples"]["mapped"]:
+            gaps.add("no_mapped_depth_samples")
+    moving = any(f["camera"] != frames[0]["camera"] for f in frames)
+    sun_change = any(f["time_of_day"] != frames[0]["time_of_day"] for f in frames)
+    if requested and not (moving or sun_change):
+        gaps.add("no_camera_or_sun_motion")
+    context = {k: clip.get(k) for k in ("width", "height", "weather", "day_of_year", "sky_state_input",
+                                         "world_time_s", "rail_time_s", "time_of_day")}
+    return dict(context=context, moving=moving, sun_change=sun_change, totals=totals,
+                frames=frames, gaps=sorted(gaps))
+
+
+def verify_clip(folder, against=None):
+    specs, requested, inputs = clip_plan(Path(folder))
+    require(requested, "expected enabled VSM clip first")
+    clips, gaps = {}, set()
+    if against is None:
+        gaps.add("no_shadows_off_comparison")
+    else:
+        _, off_request, off_inputs = clip_plan(Path(against))
+        require(not off_request and off_inputs == inputs, "unmatched clip inputs or missing explicit off")
+    for spec in specs:
+        run = clip_run(Path(folder), spec, inputs[0], True)
+        clips[spec["name"]] = run
+        gaps.update(run["gaps"])
+        if against is not None:
+            off = clip_run(Path(against), spec, inputs[0], False)
+            require(run["context"] == off["context"], "unmatched clip environment")
+            gaps.update(off["gaps"])
+            for on_row, off_row in zip(run["frames"], off["frames"]):
+                require(all(on_row[k] == off_row[k] for k in ("sim_frame", "file", "time_of_day", "camera", "lens")),
+                        f"unmatched camera or clock at {on_row['file']}")
+                on_row.update(off=off_row["vsm"], off_sha256=off_row["sha256"])
+    if not any(run["moving"] for run in clips.values()):
+        gaps.add("no_camera_motion")
+    return dict(state="partial" if gaps else "observed", gaps=sorted(gaps), clips=clips, commit=inputs[0],
+                scope="Recorded images and page changes through the last saved draw. Depth samples are "
+                      "feedback received in each interval and can refer to earlier draws. "
+                      "Matching camera and clock do not establish visual quality.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     parser.add_argument("--against", type=Path)
-    parser.add_argument("--atlas-check", action="store_true", help="check local shadow maps from editor captures")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--atlas-check", action="store_true", help="check local shadow maps from editor captures")
+    mode.add_argument("--clip-check", action="store_true", help="check VSM intervals in native play-look clips")
     args = parser.parse_args(argv)
     try:
-        check = verify_atlas if args.atlas_check else verify
+        check = verify_clip if args.clip_check else verify_atlas if args.atlas_check else verify
         print(json.dumps(check(args.report, args.against), indent=2, allow_nan=False))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, IndexError) as exc:
         parser.error(str(exc))
