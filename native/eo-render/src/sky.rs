@@ -44,6 +44,7 @@ pub const Q_SKY_BLOOM: u32 = 30;
 /// The cloud-shadow map's pass (and the noise bake on the first frame).
 pub const Q_CLOUD_SHADOW: u32 = 32;
 
+pub(crate) mod glass_history;
 mod lamp_pools;
 #[cfg(test)]
 mod district_test;
@@ -1267,7 +1268,7 @@ impl SkyGpu {
             let (vol_src, _) = crate::wgsl!("sky_volume.wgsl").split_once("// ---- noise module").expect("noise marker");
             let vm = module("sky_volume.wgsl", volume_source(&common, vol_src));
             let rcm = module("sky_recon.wgsl", recon_source(&common));
-            let rm = module("sky_resolve.wgsl", resolve_source(&common));
+            let rm = module("sky_resolve.wgsl", self.glass_history.reader(resolve_source(&common)));
             let bm = module("sky_bloom.wgsl", bloom_source());
             let bl = layout("sky-bloom-layout", &self.bloom_bgl);
             let lights_streaks;
@@ -2051,6 +2052,8 @@ pub struct SkyGpu {
     /// groups when their textures change; 1 x 1 stand-ins without.
     glass_reproject_bind: Mutex<(u64, GlassReprojectViews)>,
     glass_reproject_stand_in: wgpu::TextureView,
+    pub(crate) glass_history: glass_history::Mode,
+    counted_glass_stand_in: Option<wgpu::TextureView>,
     targets: Mutex<Option<Targets>>,
     state: Mutex<State>,
     /// The exposure was asked to begin afresh (`snap_adaptation`), not yet told to the camera.
@@ -2624,6 +2627,7 @@ impl SkyGpu {
         // Resolve.
         let tsr_compiled = sf_init.tsr;
         let drs_compiled = sf_init.drs;
+        let glass_history = glass_history::Mode::select(d.features(), sf_init);
         let mut resolve_entries = vec![
             entry(0, fs, ubuf),
             entry(1, fs, ubuf),
@@ -2644,7 +2648,7 @@ impl SkyGpu {
             entry(12, fs, t2(false)),
             entry(13, fs, t2(false)),
             // (`--glass-reproject`) the transparent panes' mirror-image distances (lib.rs `GlassHit`)
-            entry(14, fs, t2(false)),
+            entry(14, fs, glass_history.reader_type(t2(false))),
         ];
         if tsr_compiled {
             // (`--tsr`) previous frame's per-pixel temporal confidence (R) & thin-detail lock (G)
@@ -2663,7 +2667,7 @@ impl SkyGpu {
             label: Some("sky-resolve-bgl"),
             entries: &resolve_entries,
         });
-        let rm = module("sky_resolve.wgsl", resolve_source(&common));
+        let rm = module("sky_resolve.wgsl", glass_history.reader(resolve_source(&common)));
         let resolve_layout = layout("sky-resolve-layout", &resolve_bgl);
         let (resolve_pipe, resolve_pre_aa_pipe, resolve_post_pipe) = resolve_pipes(d, &resolve_layout, &rm, init.hdr_format, tsr_compiled, sf_init.metalfx || sf_init.tsr || sf_init.taa_polish, post_mrt_built());
         let metalfx_supported = crate::metalfx::supports_device(d);
@@ -2881,6 +2885,8 @@ impl SkyGpu {
             far_shadow_bind: Mutex::new((0, None)),
             far_shadow_stand_in,
             glass_reproject_bind: Mutex::new((0, (None, None))),
+            glass_history,
+            counted_glass_stand_in: glass_history.counted().then(|| glass_history::counted_target(d, (1, 1))),
             glass_reproject_stand_in: tex(d, "sky-glass-reproject-stand-in", (1, 1), wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::TEXTURE_BINDING),
             targets: Mutex::new(None),
             snapped: std::sync::atomic::AtomicBool::new(false),
@@ -5730,7 +5736,7 @@ impl SkyGpu {
                     wgpu::BindGroupEntry { binding: 11, resource: fog_state.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(glass_bind.0.as_ref().map_or(&self.glass_reproject_stand_in, |b| &b.0)) },
                     wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(glass_bind.0.as_ref().map_or(&self.glass_reproject_stand_in, |b| &b.1)) },
-                    wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(glass_bind.1.as_ref().unwrap_or(&self.glass_reproject_stand_in)) },
+                    wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(glass_bind.1.as_ref().or(self.counted_glass_stand_in.as_ref()).unwrap_or(&self.glass_reproject_stand_in)) },
                 ];
                 if let Some(conf) = &t.tsr_conf {
                     entries.push(wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&conf[prev]) });

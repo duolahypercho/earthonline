@@ -788,8 +788,10 @@ impl GpuContext {
         let ray_query = rt_scene::wanted() && (info.backend == wgpu::Backend::Metal || cfg!(test) && info.backend == wgpu::Backend::Noop) && adapter_features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         if ray_query {
             wanted |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
-            if rt_scene::lumen_evidence::enabled()
+            if (rt_scene::lumen_evidence::enabled() || rt_reflect::lumen_reflections_enabled()
+                || rt_gi::process_args().iter().any(|s| matches!(s.as_str(), "--lumen" | "--lumen-reflections")))
                 && (look::shader_features().glass_reproject || rt_reflect::glass_reproject_from_args())
+                && adapter.get_texture_format_features(wgpu::TextureFormat::R32Uint).allowed_usages.contains(wgpu::TextureUsages::STORAGE_ATOMIC)
             {
                 wanted |= adapter_features & wgpu::Features::TEXTURE_ATOMIC;
             }
@@ -1564,6 +1566,7 @@ struct GlassHit {
     size: (u32, u32),
     depth: wgpu::Texture,
     view: wgpu::TextureView,
+    layers: Option<[wgpu::TextureView; 2]>,
     front: Option<wgpu::TextureView>,
     bg: wgpu::BindGroup,
 }
@@ -2495,14 +2498,16 @@ impl Renderer {
         });
         // (`--glass-reproject`) group 3 of `draw-blend-rt`: the panes' mirror-image distances
         let glass_hit_bgl = (rt_scene.is_some() && rt_features.glass_rt && rt_features.glass_reproject).then(|| {
-            let front = rt_scene::lumen_evidence::front::supported(d.features(), blend_features);
+            let front = rt_scene::lumen_evidence::enabled()
+                && rt_scene::lumen_evidence::front::supported(d.features(), blend_features);
+            let history = sky::glass_history::Mode::select(d.features(), blend_features);
             let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("glass-hit-bgl"),
                 entries: &[
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
                         visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: GLASS_HIT_FORMAT, view_dimension: wgpu::TextureViewDimension::D2 },
+                        ty: history.writer_type(),
                         count: None,
                     },
                     // the scene's depth (read-only in the glass's pass): a pane behind it writes nothing
@@ -4346,10 +4351,11 @@ impl Renderer {
     fn glass_hit_target(&self, bgl: &wgpu::BindGroupLayout, observe_front: bool, size: (u32, u32), depth: &wgpu::TextureView, enc: &mut wgpu::CommandEncoder) -> GlassHit {
         let mut slot = self.glass_hit.lock().unwrap();
         if slot.as_ref().is_none_or(|g| g.size != size || &g.depth != depth.texture()) {
-            let view = self
-                .look
-                .device
-                .create_texture(&wgpu::TextureDescriptor {
+            let counted = self.look.sky.glass_history.counted();
+            let view = if counted {
+                sky::glass_history::counted_target(&self.look.device, size)
+            } else {
+                self.look.device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("glass-hit"),
                     size: wgpu::Extent3d { width: size.0.max(1), height: size.1.max(1), depth_or_array_layers: 1 },
                     mip_level_count: 1,
@@ -4359,8 +4365,11 @@ impl Renderer {
                     usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
                 })
-                .create_view(&Default::default());
-            let front = observe_front.then(|| rt_scene::lumen_evidence::front::target(&self.look.device, view.texture().size()));
+                .create_view(&Default::default())
+            };
+            let layers = counted.then(|| [0, 1].map(|i| sky::glass_history::layer(&view, i)));
+            let front = observe_front.then(|| rt_scene::lumen_evidence::front::target(&self.look.device,
+                wgpu::Extent3d { depth_or_array_layers: 1, ..view.texture().size() }));
             let bg = self.look.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("glass-hit-bg"),
                 layout: bgl,
@@ -4370,7 +4379,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(front.as_ref().unwrap_or(&view)) },
                 ][..2 + usize::from(observe_front)],
             });
-            *slot = Some(GlassHit { size, depth: depth.texture().clone(), view, front, bg });
+            *slot = Some(GlassHit { size, depth: depth.texture().clone(), view, layers, front, bg });
         }
         let g = slot.as_ref().unwrap().clone();
         let clear = |view| wgpu::RenderPassColorAttachment {
@@ -4379,7 +4388,11 @@ impl Renderer {
         };
         enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("glass-hit clear"),
-            color_attachments: &[Some(clear(&g.view)), g.front.as_ref().map(clear)][..1 + usize::from(observe_front)],
+            color_attachments: &[
+                Some(clear(g.layers.as_ref().map_or(&g.view, |a| &a[0]))),
+                g.front.as_ref().or_else(|| g.layers.as_ref().map(|a| &a[1])).map(clear),
+                g.layers.as_ref().map(|a| clear(&a[1])),
+            ][..1 + usize::from(observe_front) + usize::from(g.layers.is_some())],
             ..Default::default()
         });
         g

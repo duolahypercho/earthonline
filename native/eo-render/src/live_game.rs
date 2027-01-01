@@ -108,7 +108,13 @@ impl CityRecipe {
     }
 
     pub(crate) fn blend_rt_source_on(d: &wgpu::Device, features: look::ShaderFeatures, strip: bool) -> String {
-        crate::rt_scene::lumen_evidence::front::instrument(Self::blend_rt_source(features, strip), d.features(), features)
+        let mode = crate::sky::glass_history::Mode::select(d.features(), features);
+        let source = mode.writer(Self::blend_rt_source(features, strip));
+        if crate::rt_scene::lumen_evidence::enabled() {
+            crate::rt_scene::lumen_evidence::front::instrument(source, d.features(), features)
+        } else {
+            source
+        }
     }
 
     /// The glass's pipelines, (`--glass-rt`) the traced one first over `rt` (its layout, and
