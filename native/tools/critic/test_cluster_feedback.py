@@ -203,6 +203,104 @@ class Feedback(unittest.TestCase):
             self.verify()
 
 
+class PhysicalStream(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.path = self.folder / ("clusters-" + "ab"*32 + ".pages")
+        self.key = b"p"*32
+        self.lo, self.hi = [-1., -1., -3.], [1., 1., -2.]
+        self.write()
+
+    def write(self, strip=True, offset=0):
+        # One coarse triangle in the pinned roots and a two-face detail page.
+        row = replay.CLUSTER.pack(*self.lo, 23, *self.hi, 2., 0, 3, offset, 6, 0, 0, 0, 0)
+        roots = (struct.pack("<QH3B", 3, 3, 0, 2, 2) if strip
+                 else struct.pack("<Q3I", 3, 0, 1, 2))
+        page = struct.pack("<QH2B", 2, 2, 0, 6)
+        digest = hashlib.sha256(struct.pack("<2I", 0, 3)).digest()
+        directory = (struct.pack("<6Q", 4, 1, 8, 8, 12, 1) + row + roots
+                     + struct.pack("<Q4I", 1, 0, 6, 0, 3)
+                     + struct.pack("<QII32s", 1, len(page), 2, digest))
+        tag = b"EOpage02" if strip else b"EOpage01"
+        sha = hashlib.sha256((tag if strip else b"") + self.key + directory).digest()
+        self.path.write_bytes(tag + self.key + struct.pack("<Q", len(directory)) + sha + directory + page)
+        layout = dict(static_objects=1, static_clusters=1, static_pages=1, static_cache=self.key.hex(),
+                      banks=0, active=[], sample_stride=1, cluster_capacity=1, page_capacity=1)
+        reads = dict(directory_bytes=80+len(directory), stored_root_bytes=len(roots),
+                     stored_page_bytes=len(page), active=True, uploaded_pages=1)
+        cut = dict(supplier="physical_cache", verified_uploads_before_draw=1, pinned_triangles=0,
+                   resident_leaf_detail_triangles=2, resident_child_triangles=0,
+                   packed_resident_triangles=0, miss_fallback_triangles=0)
+        feedback = dict(state="measured", source_serial=3, consumed_serial=3, submitted_serial=3)
+        runtime = dict(fine_reads=reads, static_assembly=cut, feedback=feedback)
+        sample = dict(id=0, object=23, level="fine", min=self.lo, max=self.hi, error_px=2.)
+        self.c = dict(roster=layout, consumed_serial=3, submitted_serial=3, kit_objects=0, kit_tiles=0, objects=1, clusters=1, pages=1,
+                      shared_geometry=True, nanite_pages=dict(runtime=runtime, applied=True, nanite_lod=True),
+                      visible_samples=[sample], visible=1, fine=1, fallback=0, triangles=2,
+                      source_triangles=2, requested_pages=1, kit_visible=0, kit_fine=0,
+                      kit_triangles=0, kit_source_triangles=0)
+
+    def test_static_replay_by_header_key_and_explicit_path(self):
+        for strip in (True, False):
+            self.write(strip=strip)
+            mesh = replay.load_roster(self.folder, self.c)
+            self.assertEqual(mesh, replay.load_roster(self.path, self.c))
+            self.assertEqual((mesh.pinned, mesh.sizes), (12, [8]))
+            unsupported = set()
+            counts, _, n = replay.selections(self.c, mesh, lambda lo, hi, sphere: 1., unsupported)
+            self.assertEqual((counts["fine"], n, unsupported), (1, 1, set()))
+            self.c["nanite_pages"]["runtime"]["static_assembly"]["resident_leaf_detail_triangles"] = 0
+            with self.assertRaisesRegex(ValueError, "wrong static assembly"):
+                replay.selections(self.c, mesh, lambda lo, hi, sphere: 1., set())
+
+    def test_old_camera_copy_cannot_prove_current_assembly(self):
+        mesh = replay.load_roster(self.folder, self.c)
+        self.c["nanite_pages"]["runtime"]["feedback"]["source_serial"] -= 1
+        with self.assertRaisesRegex(ValueError, "stale static assembly"):
+            replay.selections(self.c, mesh, lambda lo, hi, sphere: 1., set())
+
+    def test_replaced_stream_and_wrong_directory_or_page_fail(self):
+        replay.load_roster(self.path, self.c)
+        original = self.path.read_bytes()
+        for pos, reason in [(8, "stream identity"), (80, "directory digest"), (-1, "page digest")]:
+            bad = bytearray(original)
+            bad[pos] ^= 1
+            self.path.write_bytes(bad)
+            with self.assertRaisesRegex(ValueError, reason):
+                replay.load_roster(self.path, self.c)
+        self.path.write_bytes(original + b"x")
+        with self.assertRaisesRegex(ValueError, "file extent"):
+            replay.load_roster(self.path, self.c)
+
+    def test_invalid_address_and_duplicate_key_are_rejected(self):
+        self.write(offset=1)
+        with self.assertRaisesRegex(ValueError, "detail address"):
+            replay.load_roster(self.path, self.c)
+        self.write()
+        (self.folder / "clusters-second.pages").write_bytes(self.path.read_bytes())
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            replay.load_roster(self.folder, self.c)
+
+    def test_strip_edges_references_literals_and_bounds(self):
+        encoded = struct.pack("<QH", 7, 10) + bytes([0, 2, 2, 224, 193, 230]) + struct.pack("<I", 500)
+        decoded, end = replay.strip_words(encoded, 0, 7)
+        self.assertEqual(end, len(encoded))
+        self.assertEqual(struct.unpack("<7I", decoded), (0, 1, 2, 0, 2, 0, 500))
+        for invalid in (192, 224, 230, 231):
+            with self.assertRaisesRegex(ValueError, "invalid strip"):
+                replay.strip_words(struct.pack("<QHB", 1, 1, invalid), 0, 1)
+        with self.assertRaisesRegex(ValueError, "strip extent"):
+            replay.strip_words(encoded, 0, 6)
+
+    def test_perspective_lod_sphere_near_plane_and_tangent(self):
+        camera = replay.camera({}, dict(eye=[0, 0, 0], forward=[0, 0, -1], fov_y_deg=90), 100)
+        self.assertAlmostEqual(camera([-1, 0, -5], [1, 0, -5], True), 50/(4*(24/25)**.5))
+        self.assertAlmostEqual(camera([-1, 0, -5], [1, 0, -5]), 10)
+        self.assertEqual(camera([0, 0, 1], [0, 0, 2], True), float("inf"))
+
+
 class EditorPlay(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

@@ -17,6 +17,7 @@ import json
 import math
 import os
 from pathlib import Path
+from typing import NamedTuple
 import struct
 import sys
 
@@ -94,6 +95,183 @@ def cook(folder, objects, clusters, pages):
     return found[0] if found else None
 
 
+class Physical(NamedTuple):
+    """Physical static stream. The runtime can append uncached dynamic banks."""
+    rows: list
+    pinned: int
+    sizes: list
+
+
+def strip_words(data, pos, limit):
+    """Independent reader of disk_pages.rs. References restart every 16 KiB."""
+    n = u64(data, pos)
+    pos += 8
+    check(n <= limit and (n + 1)//2 <= len(data) - pos, "invalid strip extent")
+    out = bytearray()
+    edges = ((0, 2), (2, 1), (1, 0), (0, 1), (1, 2), (2, 0))
+    while n:
+        count = min(n, PAGE_BYTES // 4)
+        size, = struct.unpack_from("<H", data, pos)
+        pos += 2
+        end = pos + size
+        check((count + 1)//2 <= size <= 4*count and end <= len(data), "invalid strip block")
+        if size == 4*count:
+            out.extend(data[pos:end])
+            pos = end
+        else:
+            words = []
+            while pos < end:
+                tag = data[pos]
+                pos += 1
+                if tag < 192:
+                    delta = (tag >> 1) ^ -(tag & 1)
+                    words.append(((words[-1] if words else 0) + delta) & PINNED)
+                elif tag < 224:
+                    back = tag - 191
+                    check(back <= len(words), "invalid strip reference")
+                    words.append(words[-back])
+                elif tag < 230:
+                    check(len(words) >= 3, "invalid strip edge")
+                    a, b = edges[tag - 224]
+                    words.extend((words[a-3], words[b-3]))
+                else:
+                    check(tag == 230 and pos + 4 <= end, "invalid strip literal")
+                    words.append(struct.unpack_from("<I", data, pos)[0])
+                    pos += 4
+            check(len(words) == count, "strip length mismatch")
+            out.extend(struct.pack(f"<{count}I", *words))
+        n -= count
+    return out, pos
+
+
+def physical_path(folder, key):
+    # The filename carries the logical cook key, the header the stream key.
+    if folder.is_file():
+        return folder
+    matches = []
+    for path in folder.glob("clusters-*.pages"):
+        with path.open("rb") as f:
+            if f.read(40)[8:40].hex() == key:
+                matches.append(path)
+    check(len(matches) <= 1, "ambiguous physical streams, specify --cache FILE")
+    return matches[0] if matches else None
+
+
+def physical_layout(rows, spans, pinned, pages):
+    """Check addresses and parent ownership in the stored cluster table."""
+    previous, compressed = 1 << 30, 1 << 31
+    groups = defaultdict(list)
+    for i, row in enumerate(rows):
+        error, coarse, count, fine, detail, page, parent, children, source = row[7:]
+        check(all(math.isfinite(v) for v in (*row[:3], *row[4:8]))
+              and all(row[k] <= row[k+4] for k in range(3))
+              and count and count % 3 == 0, "bad stream cluster")
+        if page == PINNED:
+            check(error == detail == children == 0 and not coarse & compressed,
+                  "bad pinned cluster")
+        else:
+            check(page < len(pages) and detail and detail % 3 == 0 and error > 0, "bad stream page")
+            if not children:
+                check(fine + detail//3 <= len(pages[page])//4, "bad detail address")
+        if children:
+            kids = groups[i]
+            check(2 <= children <= 4 and len(kids) == children
+                  and sum(child[9] for child in kids) == detail
+                  and sum(child[15] if child[14] else max(child[9], child[11]) for child in kids) == source
+                  and fine == (kids[0][8] & ~compressed)
+                  and any(not child[8] & previous for child in kids), "bad stream siblings")
+        else:
+            start, end, lo, hi = spans[i]
+            check(start % 3 == end % 3 == 0 and end-start >= max(count, detail) and lo <= hi,
+                  "bad stream span")
+        packet = pinned
+        if parent:
+            check(i < parent-1 < len(rows), "bad stream parent")
+            group = rows[parent-1]
+            side = int(bool(coarse & previous))
+            check(group[3] == row[3] and group[14] and group[7] > error
+                  and all(group[k] <= row[k] <= row[k+4] <= group[k+4] for k in range(3))
+                  and (not side or group[10] & previous) and side <= group[12] < len(pages),
+                  "invalid stream parent")
+            groups[parent-1].append(row)
+            packet = pages[group[12] - side]
+        else:
+            check(not coarse & previous, "invalid root address")
+        offset = coarse & (previous - 1)
+        words = count//3 if page == PINNED else count
+        if coarse & compressed:
+            check(offset < len(packet)//4, "bad compressed address")
+            header, = struct.unpack_from("<I", packet, offset*4)
+            words = header & 0xffff
+            check(header >> 16 == count and 2 < words < count, "bad packed extent")
+        check(offset + words <= len(packet)//4, "bad stream address")
+        if coarse & compressed:
+            # Check the packet extent and word checksum, without reconstructing
+            # its vertex remap. The camera replay needs bounds and index counts.
+            checksum = 0x811c9dc5
+            for word, in struct.iter_unpack("<I", memoryview(packet)[4*(offset+2):4*(offset+words)]):
+                checksum = ((checksum ^ word) * 0x01000193) & PINNED
+            check(checksum == struct.unpack_from("<I", packet, 4*(offset+1))[0], "bad packet checksum")
+        if not children:
+            if page != PINNED:
+                packet, offset, words = pages[page], fine, detail//3
+            faces = struct.unpack_from(f"<{words}I", packet, 4*offset)
+            check(min(faces) == start and max(faces)+3 == end
+                  and len(set(faces)) == words and all(v % 3 == 0 for v in faces),
+                  "invalid source face offsets")
+
+
+@lru_cache(maxsize=8)
+def physical_cook(path, key, objects, clusters, pages, directory_bytes, root_bytes, page_bytes, version):
+    # stream_cache.rs checks the directory digest and separately checks the
+    # decompressed contents of every page. Limit reads before handling lengths.
+    with path.open("rb") as f:
+        h = f.read(80)
+        check(len(h) == 80 and h[:8] in (b"EOpage01", b"EOpage02")
+              and h[8:40].hex() == key, "wrong physical stream identity")
+        strip = h[:8] == b"EOpage02"
+        n = u64(h, 40)
+        check(0 < clusters <= 400000 and 0 < pages <= clusters
+              and 0 < page_bytes <= 128*1024*1024 and n+80 == directory_bytes and n <= 256 + clusters*PAGE_BYTES
+              and n <= 128*1024*1024, "bad physical directory size")
+        data = f.read(n)
+        digest = hashlib.sha256((h[:8] if strip else b"") + h[8:40] + data).digest()
+        check(len(data) == n and h[48:] == digest, "bad physical directory digest")
+        fields, original, payload, peak, roots, nodes = struct.unpack_from("<6Q", data)
+        check(fields == 4 and nodes == clusters and pages <= original
+              and peak <= PAGE_BYTES and peak <= payload <= original*PAGE_BYTES
+              and roots % 4 == 0 and roots <= min(clusters*PAGE_BYTES, 128*1024*1024), "physical cook counts differ")
+        pos = 48 + clusters*CLUSTER.size
+        rows = list(CLUSTER.iter_unpack(data[48:pos]))
+        check(len({r[3] for r in rows}) == objects, "physical object mismatch")
+        start = pos
+        if strip:
+            pinned, pos = strip_words(data, pos, roots//4)
+        else:
+            size = u64(data, pos)*4
+            check(size <= roots, "bad physical roots")
+            pos += 8 + size
+            pinned = data[start+8:pos]
+        check(pos-start == root_bytes and u64(data, pos) == clusters, "bad physical spans")
+        spans = list(struct.iter_unpack("<4I", data[pos+8:pos+8+clusters*16]))
+        pos += 8 + clusters*16
+        check(u64(data, pos) == pages and pos + 8 + pages*40 == n, "physical page count mismatch")
+        detail = []
+        expanded = 0
+        for size, words, sha in struct.iter_unpack("<II32s", data[pos+8:]):
+            expanded += words*4
+            check(0 < words <= PAGE_BYTES//4 and 10 < size <= 4*words+10
+                  and expanded <= 128*1024*1024, "bad physical frame")
+            block = f.read(size)
+            page, end = strip_words(block, 0, words)
+            check(end == size and len(page) == words*4 and hashlib.sha256(page).digest() == sha,
+                  "physical page digest mismatch")
+            detail.append(page)
+        check(f.tell() == directory_bytes + page_bytes and not f.read(1), "wrong physical file extent")
+    physical_layout(rows, spans, pinned, detail)
+    return Physical(rows, len(pinned), [len(page) for page in detail])
+
+
 def load_roster(folder, c):
     """Reconstruct the GPU bank addresses, including holes from retired tiles."""
     r = c["roster"]
@@ -132,6 +310,26 @@ def load_roster(folder, c):
     check(c["kit_tiles"] == len({a["tile"] for a in kits}), "tile roster mismatch")
     check(c["clusters"] == stat + sum(a["clusters"] for a in active), "cluster roster mismatch")
     check(c["pages"] == pages + sum(a["pages"] for a in active), "page roster mismatch")
+
+    pages_status = c.get("nanite_pages") or {}
+    reads = (pages_status.get("runtime") or {}).get("fine_reads") or {}
+    if reads.get("directory_bytes"):
+        key = r["static_cache"]
+        check(isinstance(key, str) and len(key) == 64 and reads.get("active") is True
+              and pages_status.get("applied") is True and c.get("shared_geometry") is True,
+              "invalid physical stream activation")
+        path = physical_path(folder, key)
+        if path is None:
+            return None
+        # Recheck a replaced or repaired file even within one capture.
+        st = path.stat()
+        stream = physical_cook(path, key, objects, stat, pages, reads["directory_bytes"],
+                               reads["stored_root_bytes"], reads["stored_page_bytes"],
+                               (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+        check(owners.isdisjoint(row[3] for row in stream.rows), "duplicate static and bank object")
+        # Camera banks can append exact source-only tails to a disk prefix.
+        # Their cache IDs alone cannot reconstruct those additional faces.
+        return Physical(stream.rows, stream.pinned + banks*128*128*12, stream.sizes)
 
     def read(root, key, n, m, p):
         if not key:
@@ -196,7 +394,23 @@ def camera(doc, frame, height):
           and abs(math.hypot(*forward)-1) < 1e-4, "invalid camera")
     focal = height * 0.5 / math.tan(math.radians(fov) * 0.5)
 
-    def scale(lo, hi):
+    def scale(lo, hi, nanite=False):
+        if nanite:
+            # Project the far tangent of the enclosing sphere, clipped to
+            # the near plane, as in nanite_pages/lod.wgsl.
+            center = [(a+b)*.5 - e for a,b,e in zip(lo, hi, eye)]
+            radius = math.dist(lo, hi)*.5
+            z = sum(x*f for x,f in zip(center, forward))
+            if z + radius <= near:
+                return math.inf
+            dist2 = sum(x*x for x in center)
+            x = math.sqrt(max(0, dist2-z*z))
+            tangent = math.sqrt(max(0, dist2-radius*radius))
+            top = (tangent*z-radius*x)/(dist2 or 1)
+            if top*tangent < near:
+                cut = math.sqrt(max(0, radius*radius-(near-z)**2))
+                top = near/math.hypot(x+cut, near)
+            return focal / (max(z-radius, near)*top)
         # Same nearest AABB corner and near-plane clamp as cluster_draw.wgsl.
         depth = sum(((lo if f >= 0 else hi)[i] - eye[i])*f for i, f in enumerate(forward))
         return focal / max(depth, near)
@@ -348,6 +562,9 @@ def selections(c, mesh, scale, unsupported):
     bank_size = roster.get("bank_clusters", 128)
     banks = {a["bank"]: a for a in roster.get("active", [])}
     owners = {a["object"] for a in banks.values()}
+    physical = isinstance(mesh, Physical)
+    nanite_lod = (c.get("nanite_pages") or {}).get("nanite_lod")
+    assembly = Counter()
     kit_count = Counter()
     errors = []
     worst = (0, "")
@@ -365,7 +582,9 @@ def selections(c, mesh, scale, unsupported):
         err = s["error_px"]
         check(math.isfinite(err) and err >= 0, "invalid error")
         errors.append(err)
-        expect = "pinned" if err == 0 else "coarse" if err <= 1 else "detail"
+        spherical = nanite_lod and (i < bank_start or roster.get("camera_feedback_bytes"))
+        refine = err >= 1 if spherical else err > 1
+        expect = "pinned" if err == 0 else "detail" if refine else "coarse"
         observed = "detail" if level in ("fine", "fallback", "split") else level
         check(expect == observed, f"cluster {i} violates 1 px selection rule")
         # Even a source-only replay without a disk cook has an exact owner
@@ -383,6 +602,9 @@ def selections(c, mesh, scale, unsupported):
         else:
             check(obj not in owners, f"bank object in static cluster {i}")
         if not mesh:
+            continue
+        if physical and i >= bank_start:
+            check(owner["pages"] or level == "pinned", "detail in source-only bank")
             continue
         check(i < len(mesh[0]) and mesh[0][i] is not None, "sample for unassigned bank")
         row = mesh[0][i]
@@ -404,16 +626,33 @@ def selections(c, mesh, scale, unsupported):
             check(not children or level in ("coarse", "fallback"), "invalid group draw")
             groups += int(children > 0)
             drawn = (row[11] if level == "fine" else row[9]) // 3
-            covered = max(original, row[9], row[11]) // 3
+            covered = (original if children else max(row[9], row[11])) // 3
             triangles += drawn
             source += covered
         if kit and level != "split":
             kit_count["kit_triangles"] += drawn
             kit_count["kit_source_triangles"] += covered
+        if physical:
+            if level == "fine":
+                part = "resident_leaf_detail_triangles"
+            elif parent:
+                part = "resident_child_triangles"
+            else:
+                part = "pinned_triangles"
+            if level != "split":
+                assembly[part] += drawn
+                if level == "fallback":
+                    assembly["miss_fallback_triangles"] += drawn
+                if parent and level != "fine" and row[8] & (1 << 31):
+                    assembly["packed_resident_triangles"] += drawn
         if page == PINNED:
             continue
         check(page < len(mesh[2]), "invalid page id")
-        expected = row[7] * scale(lo, hi)
+        if spherical:
+            factor = scale(lo, hi, True)
+            expected = 3.4028234663852886e38 if math.isinf(factor) else row[7] * factor
+        else:
+            expected = row[7] * scale(lo, hi)
         projected += 1
         if not math.isclose(err, expected, rel_tol=1e-4, abs_tol=0.0001):
             worst = max(worst, (abs(err-expected),
@@ -434,7 +673,43 @@ def selections(c, mesh, scale, unsupported):
         if "max_error_px" in c:
             check(math.isclose(reported_peak(max(errors)), c["max_error_px"], rel_tol=0, abs_tol=1e-9),
                   "peak error mismatch")
-        if mesh:
+        if physical:
+            runtime = c["nanite_pages"]["runtime"]
+            cut = runtime.get("static_assembly")
+            if cut is not None:
+                feedback = runtime["feedback"]
+                check(feedback["state"] == "measured" and feedback["source_serial"] == c["consumed_serial"]
+                      == feedback["consumed_serial"] == feedback["submitted_serial"] == c["submitted_serial"],
+                      "stale static assembly")
+            # Only pinned roots accept runtime displacement cuts. The stored
+            # four-face patch may have emitted fewer faces in this camera.
+            patches = runtime.get("tessellated_patches")
+            if patches is not None:
+                emitted = runtime["tessellated_triangles"]
+                check(type(patches) is int and type(emitted) is int and 0 <= patches <= emitted <= 4*patches
+                      and 4*patches <= assembly["pinned_triangles"], "bad adaptive cut")
+                reduction = 4*patches - emitted
+                assembly["pinned_triangles"] -= reduction
+                triangles -= reduction
+                if patches:
+                    unsupported.add("adaptive patch ownership")
+            if cut is None:
+                unsupported.add("static assembly")
+            else:
+                check(cut["supplier"] == "physical_cache", "wrong physical supplier")
+                before = cut["verified_uploads_before_draw"]
+                check(type(before) is int and 0 <= before <= runtime["fine_reads"]["uploaded_pages"]
+                      and (before or not (assembly["resident_child_triangles"]
+                                         or assembly["resident_leaf_detail_triangles"])),
+                      "missing verified uploads")
+                for key in ("resident_leaf_detail_triangles", "resident_child_triangles", "pinned_triangles",
+                            "miss_fallback_triangles", "packed_resident_triangles"):
+                    check(assembly[key] == cut[key], f"wrong static assembly {key}")
+            check(parents <= splits, "child without refined parent")
+            check(groups <= c.get("groups_drawn", 0) and source <= c["source_triangles"]
+                  and triangles <= c["triangles"] and len(requests) <= c["requested_pages"],
+                  "static replay exceeds totals")
+        if mesh and not (physical and banks):
             check(parents <= splits, "child without refined parent")
             check(groups == c.get("groups_drawn", 0), "group draw count mismatch")
             check(source == c.get("source_triangles", source), "source triangle count mismatch")
@@ -474,6 +749,8 @@ def validate(path, args):
     if not frames:
         unsupported.add("empty capture")
     checked = projected = 0
+    physical_keys = set()
+    static_checked = 0
     last_serial = last_missed = 0
     env = doc.get("switches", {}).get("environment", {})
     root = Path(env.get("EO_NATIVE_CACHE") or os.getenv("EO_NATIVE_CACHE")
@@ -490,7 +767,12 @@ def validate(path, args):
         if not mesh:
             unsupported.add("matching cook")
         try:
-            stats = counters(c, mesh, stats, unsupported)
+            if isinstance(mesh, Physical) and c["roster"]["active"]:
+                unsupported.add("dynamic bank draw replay")
+                check(c["pinned_index_bytes"] == mesh.pinned, "wrong pinned index bytes")
+                stats = counters(c, None, stats, unsupported)
+            else:
+                stats = counters(c, mesh, stats, unsupported)
             if any(k in c for k in ("submitted_serial", "consumed_serial", "missed_copies")):
                 serial = c.get("submitted_serial")
                 missed = c.get("missed_copies")
@@ -514,6 +796,10 @@ def validate(path, args):
                 mixed.append(frame.get("frame", index))
             projected += n
             checked += int(n > 0)
+            if isinstance(mesh, Physical):
+                physical_keys.add((c["roster"]["static_cache"], len(mesh.sizes)))
+                if c["roster"]["sample_stride"] == 1 and c["nanite_pages"]["runtime"].get("static_assembly"):
+                    static_checked += 1
         for key in ("kit_objects", "kit_tiles", "kit_switches", "kit_visible", "kit_fine",
                     "kit_parent_triangles", "kit_source_triangles", "kit_triangles", "evicted_pages",
                     "groups_refined", "groups_drawn", "source_triangles",
@@ -531,6 +817,9 @@ def validate(path, args):
     print(f"{'PASS' if complete else 'PARTIAL'} {path.name} reprojected={projected}"
           f" frames_checked={checked}/{len(frames)} mixed_frames={len(mixed)}"
           f" first_mixed={mixed[0] if mixed else '-'} samples={dict(counts)}")
+    if physical_keys:
+        print(f"  physical streams={len(physical_keys)} verified_pages={sum(n for _,n in physical_keys)}"
+              f" static_assembly_checked={static_checked}/{len(frames)}")
     if summary:
         print("  maxima", summary)
     if unsupported:
@@ -541,7 +830,7 @@ def validate(path, args):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("captures", nargs="+", type=Path)
-    p.add_argument("--cache", type=Path, help="geometry directory or one clusters-*.bin")
+    p.add_argument("--cache", type=Path, help="geometry directory or one .bin or .pages cook")
     p.add_argument("--require-mixed", action="store_true", help="require mixed detail in each file")
     p.add_argument("--render-height", type=int, help="internal render height in pixels")
     p.add_argument("--editor-check", action="store_true", help="compare editor-play proof directories")
