@@ -141,15 +141,15 @@ def check_player_routes(args, report):
 
 
 def capture_plan(task, args, root, report):
-    """Run from the recorded camera plan even if its author edits it during the build."""
+    """Pin a camera or settings layer before building the candidate."""
     index = args.index(task) + 1
     if index >= len(args) or args[index].startswith("--"):
-        raise ValueError(f"{task} needs a camera file")
+        raise ValueError(f"{task} needs an input file")
     source = root / "native" / args[index]
     if not source.is_file():
-        raise ValueError(f"Missing camera file at {source}")
+        raise ValueError(f"Missing {task} file at {source}")
     target = report / "capture" / f"{task[2:]}.json"
-    target.parent.mkdir()
+    target.parent.mkdir(exist_ok=True)
     data = source.read_bytes()
     target.write_bytes(data)
     run = list(args)
@@ -431,7 +431,11 @@ def renderer_error(line):
 def inspect_editor(live, report):
     from . import editor_proof
     try:
-        editor_proof.inspect(live, report)
+        if release.load_json(report / "inputs.json", {}).get("breakaway_check") is True:
+            from . import breakaway_proof
+            breakaway_proof.inspect(live, report)
+        else:
+            editor_proof.inspect(live, report)
     finally:
         # Let the private host stop on failure as well. The Future carries
         # the verdict, including the original exception, back to the caller.
@@ -581,16 +585,22 @@ def path_trace_plan(task, args, frames, fixed_lighting):
 
 
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False,
-            editor_check=False, light_check=False, light_reference=False, pt_frames=None, atlas_check=False, region_crossing=False):
+            editor_check=False, light_check=False, light_reference=False, pt_frames=None, atlas_check=False, region_crossing=False,
+            breakaway_check=False):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     with ExitStack() as lifetime:
         return _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
-                        wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing)
+                        wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing,
+                        breakaway_check)
 
 
 def _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
-             wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing=False):
+             wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing=False,
+             breakaway_check=False):
     task = mode(args)
+    if breakaway_check:
+        from . import breakaway_proof
+        breakaway_proof.plan(args, editor_check, atlas_check)
     if atlas_check and not editor_check:
         raise ValueError("--atlas-check requires --editor-check")
     pt = path_trace_plan(task, args, pt_frames, light_check or light_reference) if pt_frames is not None else None
@@ -610,6 +620,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
     commits = {str(r): revision(r) for r in roots}
     report.mkdir(parents=True)
     inputs = dict(commits=commits, args=args, against=against)
+    if breakaway_check:
+        inputs["breakaway_check"] = True
     if editor_check:
         inputs["editor_check"] = True
         if atlas_check:
@@ -630,6 +642,11 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             inputs["lumen_clip_evidence"] = True
         args, camera, digest = capture_plan(task, args, root, report)
         inputs["camera"] = dict(path=str(camera.relative_to(report)), sha256=digest)
+        if "--settings-layer" in args:
+            if args.count("--settings-layer") != 1:
+                raise ValueError("Capture needs a single settings layer")
+            args, layer, layer_hash = capture_plan("--settings-layer", args, root, report)
+            inputs["layer"] = dict(path=str(layer.relative_to(report)), sha256=layer_hash)
     if light_check or light_reference:
         if task != "--shots" or light_check and light_reference:
             raise ValueError("Select one fixed lighting mode with --shots")
@@ -657,6 +674,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             raise ValueError("Release inputs changed during proof")
         if "camera" in inputs and hashlib.sha256(camera.read_bytes()).hexdigest() != digest:
             raise ValueError("Recorded camera plan changed during proof")
+        if "layer" in inputs and hashlib.sha256(layer.read_bytes()).hexdigest() != layer_hash:
+            raise ValueError("Recorded settings layer changed during proof")
 
     verify()
     worker, owner = release.take_lock(home, wait=wait_for_worker)
@@ -755,6 +774,8 @@ def run(argv):
                         help="wait for the current release to finish, without polling or stopping a game")
     parser.add_argument("--editor-check", action="store_true",
                         help="capture and validate local edits in a private play session")
+    parser.add_argument("--breakaway-check", action="store_true",
+                        help="drive into a registered prop in private play and check its parts")
     parser.add_argument("--region-crossing", action="store_true",
                         help="fly right across the nearest cell boundary and return in private play")
     parser.add_argument("--atlas-check", action="store_true",
@@ -782,6 +803,7 @@ def run(argv):
                        opts.base_root.resolve() if opts.base_root else None,
                        wait_for_worker=opts.wait_for_worker, editor_check=opts.editor_check,
                        light_check=opts.light_check, light_reference=opts.light_reference, pt_frames=opts.pt_frames,
-                       atlas_check=opts.atlas_check, region_crossing=opts.region_crossing)
+                       atlas_check=opts.atlas_check, region_crossing=opts.region_crossing,
+                       breakaway_check=opts.breakaway_check)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))

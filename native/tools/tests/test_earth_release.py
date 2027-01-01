@@ -469,6 +469,31 @@ class Release(unittest.TestCase):
                 self.assertFalse(parser.parent.exists())
                 self.assertEqual(binary.read_bytes(), b"second build")
 
+    def test_capture_pins_one_scoped_layer_and_detects_tampering(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        layer = self.root / "edit.json"
+        args = ["--clip", "input", "--settings-layer", str(layer)]
+        for changed in [False, True]:
+            layer.write_text("{}")
+            report = self.root / str(changed)
+            copy = report / "capture/settings-layer.json"
+            def edit(root, lifetime):
+                (copy if changed else layer).write_text("other")
+            with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build", side_effect=edit), \
+                    patch.object(subprocess, "call", return_value=0) as game:
+                if changed:
+                    with self.assertRaisesRegex(ValueError, "settings layer changed"):
+                        proof.execute(self.home, wrapper, self.repo, report, args)
+                    game.assert_not_called()
+                else:
+                    self.assertEqual(proof.execute(self.home, wrapper, self.repo, report, args), 0)
+                    self.assertEqual(copy.read_text(), "{}")
+                    self.assertIn(str(copy.resolve()), game.call_args.args[0])
+                    self.assertNotIn(str(layer), game.call_args.args[0])
+
     def test_capture_detects_edits_to_its_recorded_copy_before_launch(self):
         self.make_repo()
         self.git("restore", "native/input")
