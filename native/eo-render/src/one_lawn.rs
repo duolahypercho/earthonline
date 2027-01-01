@@ -406,7 +406,8 @@ pub fn cull(src: &str) -> String {
     let s = each.iter().fold(src.to_owned(), |s, (anchor, with)| swap(&s, anchor, with));
     let emit = "    let slot = atomicAdd(&lb_args[1], 1u);\n";
     let s = swap(&s, emit, &format!("{FAR_TUFTS}{emit}"));
-    format!("{s}{}", wgsl())
+    let source = format!("{s}{}", wgsl());
+    if detail::fine() { detail::fine_cull(&source) } else { source }
 }
 
 /// The ground's lawn with the switch: the blades' own albedo and roughness, no painted

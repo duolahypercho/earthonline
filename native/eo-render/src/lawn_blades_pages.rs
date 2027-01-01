@@ -957,8 +957,10 @@ mod tests {
                         };
                         if shape == Shape::Clump {
                             let lawn = crate::one_lawn::blades(&src);
-                            let close = crate::one_lawn::detail::blade_shader(&lawn, true);
-                            validate(&crate::one_lawn::detail::casters(&shape.source(close)));
+                            for fine in [false, true] {
+                                let close = crate::one_lawn::detail::blade_shader(&lawn, true, fine);
+                                validate(&crate::one_lawn::detail::casters(&shape.source(close)));
+                            }
                         }
                         validate(&shape.source(src));
                     })

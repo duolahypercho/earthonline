@@ -57,6 +57,7 @@ fn off_the_shaders_hold_none_of_it_and_on_they_compile() {
                 for c in &culls {
                     let c = cull(c);
                     validate(&c);
+                    validate(&detail::fine_cull(&c));
                     // no tuft of the lowest set height is thrown away, the wall feet keep
                     // their own height, and the far lattice has its further tufts
                     assert!(!c.contains("h < 0.014") && !c.contains("sh < 0.014") && !c.contains("sh < 0.018"));
@@ -537,6 +538,16 @@ fn the_feed_leaves_the_screen_s_occlusion_out_where_blades_stand() {
 }
 
 #[test]
+fn lawn_detail_infill_is_bounded_and_local() {
+    let sh = Shader::new(parse(detail::FILL));
+    let fill = |d, a| sh.call("ol_fill", vec![V::F(d), V::F(a)]).unwrap().f();
+    assert_eq!(fill(0.2, 0.), 0.);
+    assert_eq!(fill(0.2, 1.), 3.);
+    assert_eq!(fill(3.5, 1.), 0.);
+    assert!(fill(1.6, 1.) > fill(2.1, 1.) && fill(2.1, 1.) > fill(3., 1.));
+}
+
+#[test]
 fn lawn_detail_preserves_canopy_care_and_validates_the_material_shaders() {
     let sh = Shader::new(parse(&format!("{}\n{}",crate::wgsl!("clump_sward.wgsl"), detail::scoped(&wgsl()))));
     for step in 0..=63 {
@@ -552,12 +563,12 @@ fn lawn_detail_preserves_canopy_care_and_validates_the_material_shaders() {
     look::with_shader_features(play(), || {
         let draw = blades(&crate::lawn_blades::draw_wgsl());
         validate(&detail::blades(&draw));
-        validate(&detail::blade_shader(&draw,true));
+        for fine in [false, true] { validate(&detail::blade_shader(&draw,true,fine)); }
         for mask in [0, crate::pbr_pipeline::BIT_HEX_TILING] {
             crate::pbr_pipeline::with_mask(mask, || {
                 let city = ground(&look::city_shader_source());
                 validate(&look::sf_select(&detail::ground(&city)));
-                validate(&look::sf_select(&detail::ground_shader(&city,true)));
+                for fine in [false, true] { validate(&look::sf_select(&detail::ground_shader(&city,true,fine))); }
             });
         }
     });

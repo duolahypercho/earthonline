@@ -3333,9 +3333,13 @@ impl LawnBladesGpu {
         let lane = if self.clump_sward && crate::one_lawn::on() { crate::one_lawn::live(cam.eye.x as f64, cam.eye.z as f64).cull_lane() } else { 0.0 };
         // Only widen culling for the scoped close-up lawn when the sun pass
         // can use the same bent blade geometry as the color pass.
-        let casts = !(self.clump_sward && crate::one_lawn::on()) ||
-            (crate::one_lawn::detail::relief() &&
-             crate::one_lawn::look_lane_at(cam.eye.x as f64, cam.eye.z as f64) >= 128.);
+        let detail = if crate::one_lawn::detail::relief() && self.clump_sward {
+            (crate::one_lawn::look_lane_at(cam.eye.x as f64, cam.eye.z as f64) / 128.).floor() / 63.
+        } else { 0. };
+        let casts = !(self.clump_sward && crate::one_lawn::on()) || detail > 0.;
+        // The grid consumes only u32(ring0.w). Its fraction carries the same
+        // live strength as the blade and ground shaders, without changing the UBO.
+        let fill = if detail > 0. && crate::one_lawn::detail::fine() { detail * 0.5 } else { 0. };
         self.casts.store(casts, Ordering::Relaxed);
         let casters = self.pages.is_some() && look.sun_shadow_active() && casts;
         let p = LbParams {
@@ -3348,7 +3352,7 @@ impl LawnBladesGpu {
             view_proj: vp.to_cols_array_2d(),
             grid_origin: [self.raster.origin_x, self.raster.origin_z, self.raster.chunk_m, self.raster.step_m],
             grid_dims: [self.raster.grid_w, self.raster.grid_h, MAX_VISIBLE, TOTAL_CANDIDATES],
-            ring0: [r0_cx as f32, r0_cz as f32, RING0_PITCH_M, RING0_SIDE as f32],
+            ring0: [r0_cx as f32, r0_cz as f32, RING0_PITCH_M, RING0_SIDE as f32 + fill],
             ring1: [r1_cx as f32, r1_cz as f32, RING1_PITCH_M, RING1_SIDE as f32],
             radii: [R0_FADE_START_M, R0_MAX_M, R1_FADE_START_M, R1_MAX_M],
             pbr_layers,

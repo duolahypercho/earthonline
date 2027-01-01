@@ -22,6 +22,35 @@ fn relief_requested<S: AsRef<str>>(args: impl DoubleEndedIterator<Item = S>) -> 
     }) == Some(true)
 }
 
+fn fine_requested<S: AsRef<str>>(args: impl DoubleEndedIterator<Item = S>) -> bool {
+    args.rev().find_map(|a| match a.as_ref() {
+        "--lawn-fine" => Some(true),
+        "--no-lawn-fine" => Some(false),
+        _ => None,
+    }) == Some(true)
+}
+
+pub fn fine() -> bool {
+    static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    relief() && *ACTIVE.get_or_init(|| fine_requested(std::env::args()))
+}
+
+pub(super) const FILL: &str = "
+fn ol_fill(d: f32, strength: f32) -> f32 {
+    return 3. * strength * (1. - smoothstep(1.45, 3.45, d));
+}
+";
+
+pub(super) fn fine_cull(src: &str) -> String {
+    let anchor = "    let sub_max_d = lb.radii.y;";
+    let s = swap(
+        src,
+        anchor,
+        &format!("{}{anchor}", crate::wgsl!("infill.wgsl")),
+    );
+    format!("{s}{FILL}")
+}
+
 pub fn relief() -> bool {
     static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     on() && super::on() && *ACTIVE.get_or_init(|| relief_requested(std::env::args()))
@@ -67,10 +96,10 @@ pub(crate) fn casters(src: &str) -> String {
 }
 
 pub(super) fn blades(src: &str) -> String {
-    blade_shader(src, relief())
+    blade_shader(src, relief(), fine())
 }
 
-pub(crate) fn blade_shader(src: &str, close: bool) -> String {
+pub(crate) fn blade_shader(src: &str, close: bool, fine: bool) -> String {
     let mut s = scoped(src);
     if close {
         s = swap(&s, "    lk_no_contact_shadow = true;", "    let proximity = ol_detail(look.veil_tint.w) * (1. - smoothstep(1.6, 3.7, distance(in.world, frame.cam_pos.xyz)));
@@ -79,6 +108,30 @@ pub(crate) fn blade_shader(src: &str, close: bool) -> String {
             &s,
             "    s.ao = gc.y;",
             "    s.ao = gc.y * (1. - .27 * proximity * (1. - smoothstep(0., .32, t_v)));",
+        );
+    }
+    if fine {
+        // Additional shoots are turf only. Use the same posed geometry for
+        // sun, motion and colour, including during the transition to normal LOD.
+        s = swap(
+            &s,
+            "let w_scale = tuft.w_scale;",
+            "let w_scale = abs(tuft.w_scale);",
+        );
+        s = swap(
+            &s,
+            "let is_rosette_tuft = dist",
+            "let is_rosette_tuft = tuft.w_scale >= 0. && dist",
+        );
+        s = swap(
+            &s,
+            "    var wind_stiff = 1.0;",
+            "    if (blade_kind < 1.5 && dist < 3.45) {
+        let amount = ol_detail(look.veil_tint.w) * (1. - smoothstep(1.45, 3.45, dist));
+        half_w *= mix(1., .62, amount);
+        p2_h += .065 * amount * arch_k;
+    }
+    var wind_stiff = 1.0;",
         );
     }
     // Screen derivatives have to precede the clover silhouette's early return.
@@ -100,14 +153,25 @@ pub(crate) fn blade_shader(src: &str, close: bool) -> String {
     s.alpha = 1.0;",
     );
     let s = swap(&s, " * in.leaf_alb * ol_trans(", " * s.albedo * ol_trans(");
-    format!("{s}\n{}", crate::wgsl!("leaf.wgsl"))
+    let leaf = crate::wgsl!("leaf.wgsl");
+    if fine {
+        let mapped = super::span(
+            leaf,
+            "        // Normalized inset",
+            "    }\n    let fold =",
+            crate::wgsl!("leaf_scan.wgsl"),
+        );
+        format!("{s}\n{mapped}")
+    } else {
+        format!("{s}\n{leaf}")
+    }
 }
 
 pub(super) fn ground(src: &str) -> String {
-    ground_shader(src, relief())
+    ground_shader(src, relief(), fine())
 }
 
-pub(super) fn ground_shader(src: &str, close: bool) -> String {
+pub(super) fn ground_shader(src: &str, close: bool, fine: bool) -> String {
     let mut s = scoped(src);
     let field = "    let worn_w = cs_worn_weight(f);\n\n    if (has_pbr4k) {";
     s = swap(
@@ -180,7 +244,33 @@ pub(super) fn ground_shader(src: &str, close: bool) -> String {
             "if (fade<.005){return base;}",
             "if (fade<.005 || textureDimensions(ol_soil_map,0).x>1u){return base;}",
         );
-        soil.push_str(crate::wgsl!("relief.wgsl"));
+        let relief = crate::wgsl!("relief.wgsl");
+        if fine {
+            // Share the existing march and its two slope taps. Roughen only the
+            // scoped bed, including its procedural fallback. Limit bright grit
+            // in diffuse reflectance without modifying exposure or lighting.
+            let mut turf = relief.replace("/ 3.", "/ 2.");
+            turf = swap(&turf, "let texel = 3. / 8192.;", "let texel = 2. / 8192.;");
+            turf = swap(
+                &turf,
+                "let bare = 1. - smoothstep(.18, .96, cover);",
+                "let exposed = 1. - smoothstep(.18, .96, cover);
+    soil.rough = max(soil.rough, .89 + .06 * exposed);
+    let bare = .58 + .42 * exposed;",
+            );
+            turf = swap(&turf, "(.0032 / footprint)", "(.0015 / footprint)");
+            turf = swap(
+                &turf,
+                "soil.color = mix(soil.color, sample_soil.rgb, .84 * bare);",
+                "let lum = dot(sample_soil.rgb, vec3f(.2126, .7152, .0722));
+    let bright = max(lum - .115, 0.);
+    let matte = sample_soil.rgb * (1. - bright * (1. - 1. / (1. + 6. * bright)) / max(lum, .115));
+    soil.color = mix(soil.color, matte, .88 - .22 * exposed);",
+            );
+            soil.push_str(&turf);
+        } else {
+            soil.push_str(relief);
+        }
     }
     format!("{s}\n// sf:TURF&CLUMP_SWARD+\n{soil}\n// sf:end\n")
 }
@@ -197,15 +287,23 @@ impl Soil {
                 .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
         let data = if supported {
             lawn_atlas::SET.root().and_then(|root| {
-                lawn_atlas::load_soil(&root)
-                    .map_err(|e| eprintln!("lawn-relief: {e}"))
-                    .ok()
+                (if fine() {
+                    lawn_atlas::load_turf(&root)
+                } else {
+                    lawn_atlas::load_soil(&root)
+                })
+                .map_err(|e| eprintln!("lawn-relief: {e}"))
+                .ok()
             })
         } else {
             None
         };
         if data.is_some() {
-            eprintln!("lawn-relief: verified 8192x8192 BC7 diffuse and displacement");
+            if fine() {
+                eprintln!("lawn-fine: verified 8192x8192 BC7 turf and displacement");
+            } else {
+                eprintln!("lawn-relief: verified 8192x8192 BC7 diffuse and displacement");
+            }
         } else {
             eprintln!("lawn-relief: no compatible pack, retaining the base ground relief");
         }
@@ -261,20 +359,33 @@ impl Atlas {
             .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
         {
             lawn_atlas::SET.root().and_then(|root| {
-                lawn_atlas::load(&root)
-                    .map_err(|err| {
-                        eprintln!("lawn-detail: {err}, using analytic blades");
-                    })
-                    .ok()
+                (if fine() {
+                    lawn_atlas::load_leaves(&root)
+                } else {
+                    lawn_atlas::load(&root)
+                })
+                .map_err(|err| {
+                    eprintln!("lawn-detail: {err}, using analytic blades");
+                })
+                .ok()
             })
         } else {
             None
         };
-        Self::upload(d, queue, data.as_deref())
+        if fine() && data.is_some() {
+            eprintln!("lawn-fine: verified 1024x1024 BC7 blade and leaflet crops");
+        }
+        Self::upload(d, queue, data.as_deref(), fine())
     }
 
-    fn upload(d: &wgpu::Device, queue: &wgpu::Queue, data: Option<&[u8]>) -> Self {
+    fn upload(d: &wgpu::Device, queue: &wgpu::Queue, data: Option<&[u8]>, fine: bool) -> Self {
         let (format, side, levels, pixels) = match data {
+            Some(bytes) if fine => (
+                wgpu::TextureFormat::Bc7RgbaUnorm,
+                lawn_atlas::LEAF_SIDE,
+                lawn_atlas::LEAF_LEVELS,
+                bytes,
+            ),
             Some(bytes) => (
                 wgpu::TextureFormat::Bc7RgbaUnorm,
                 lawn_atlas::SIDE,
@@ -367,6 +478,13 @@ mod tests {
 
     #[test]
     fn lawn_detail_is_opt_in_and_last_switch_wins() {
+        assert!(!fine_requested(std::iter::empty::<&str>()));
+        assert!(fine_requested(
+            ["--no-lawn-fine", "--lawn-fine"].into_iter()
+        ));
+        assert!(!fine_requested(
+            ["--lawn-fine", "--no-lawn-fine"].into_iter()
+        ));
         assert!(!relief_requested(std::iter::empty::<&str>()));
         assert!(relief_requested(
             ["--no-lawn-relief", "--lawn-relief"].into_iter()
@@ -437,7 +555,7 @@ mod tests {
                 .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
         assert_eq!(soil.bytes, if available { 89_478_480 } else { 4 });
         for atlas in [
-            Atlas::upload(d, &ctx.queue, None),
+            Atlas::upload(d, &ctx.queue, None, false),
             Atlas::new(d, &ctx.queue),
         ] {
             let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
