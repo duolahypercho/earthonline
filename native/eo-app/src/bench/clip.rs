@@ -639,6 +639,22 @@ fn crowd_memory(io: &Io) -> Value {
     })
 }
 
+// A clip can skip draws between PNGs. Keep cumulative state and the exact
+// interval separate from the last page table and its delayed caster feedback.
+fn clip_shadow_interval(previous: &mut Value, first: &mut usize, draw: usize, mut status: Value) -> Value {
+    let totals = &status["totals"];
+    let window = shots::shot_shadow_changes(previous, totals).map(|mut delta| {
+        delta["first_sim_frame"] = (*first).into();
+        delta["last_sim_frame"] = draw.into();
+        delta["scope"] = "Draws since the previous image or clip warm-up. Depth samples count feedback accepted during this interval and can come from earlier draws.".into();
+        delta
+    });
+    *previous = totals.clone();
+    *first = draw + 1;
+    status["interval"] = window.unwrap_or(Value::Null);
+    status
+}
+
 fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> {
     let aspect = io.aspect();
     let every = (60.0 / c.fps).round().max(1.0) as usize;
@@ -897,6 +913,8 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     let path = (0..=frames).map(|i| cam_at(i, io.agents.trains.as_ref()).map(|cam| (cam.eye, cam.forward()))).collect::<Result<Vec<_>>>()?;
     // (`player`: nobody is left out; the player meets whoever is there)
     io.agents.shot_crowd = foot.is_none().then(|| eo_agents::attached::ShotCrowd::new(path));
+    let mut previous_pages = io.renderer.virtual_shadow_stats()["totals"].take();
+    let mut first_draw = 0;
     for i in 0..=frames {
         let due = t0 + Duration::from_secs_f64(i as f64 / 60.0);
         let now = Instant::now();
@@ -1288,6 +1306,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                     "resource_created": tr.marks[eo_render::hitch::Mark::ResourceCreated as usize],
                 });
             }
+            record["virtual_shadow_maps"] = clip_shadow_interval(
+                &mut previous_pages, &mut first_draw, i, io.renderer.virtual_shadow_stats(),
+            );
             if let Some(c) = &io.renderer.cluster_draw {
                 c.capture_feedback(io.ctx);
             }
@@ -1468,6 +1489,38 @@ mod tests {
         }
         assert!(!shots::CrowdSamples::complete(1));
         assert!(shots::CrowdSamples::complete(61));
+    }
+
+    #[test]
+    fn clip_shadow_intervals_follow_saved_draws_and_do_not_bridge_a_reset() {
+        let stats = |plans: u64| json!({
+            "active":true, "totals":{
+                "plans":plans, "requested":2*plans, "mapped":plans, "unmapped":plans,
+                "allocations":0, "invalidated":0, "evicted":0, "static_redraws":0,
+                "static_reuse":plans, "posed_redraws":plans, "receipts":plans/2, "held":1,
+                "depth_samples":{"stride":8,"candidates":plans*3,"mapped":plans*2,"misses":plans,
+                    "overflow":0,"clipmap_address_reads":plans*3,"clipmap_repeated_reads":0}
+            }
+        });
+        let mut previous = stats(9)["totals"].take();
+        let mut first = 0;
+        let mut save = |i, state| clip_shadow_interval(&mut previous, &mut first, i, state);
+        let initial = save(0, stats(10));
+        assert_eq!(initial["interval"]["plans"], 1);
+        assert_eq!(initial["interval"]["first_sim_frame"], 0);
+        let next = save(6, stats(16));
+        assert_eq!(next["interval"]["first_sim_frame"], 1);
+        assert_eq!(next["interval"]["last_sim_frame"], 6);
+        assert_eq!(next["interval"]["static_reuse"], 6);
+        assert_eq!(next["interval"]["receipts"], 3);
+        assert_eq!(next["interval"]["depth_samples"]["misses"], 6);
+        assert_eq!(next["totals"]["plans"], 16);
+        assert!(save(12, stats(4))["interval"].is_null());
+        let disabled = save(18, json!({"active":false, "allocated":false, "fallback_reason":"disabled"}));
+        assert!(disabled["interval"].is_null());
+        assert_eq!(disabled["fallback_reason"], "disabled");
+        assert!(save(24, stats(16))["interval"].is_null());
+        assert_eq!(save(30, stats(22))["interval"]["first_sim_frame"], 25);
     }
 
     #[test]

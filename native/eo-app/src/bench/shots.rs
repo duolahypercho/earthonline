@@ -149,7 +149,7 @@ fn shot_city_receipt(start: &eo_render::counted::Stats, end: &eo_render::counted
 // The same renderer survives successive poses. Difference its monotonically
 // increasing counters, keeping instantaneous residency separate. Feedback
 // can cross the pose boundary, so count receipts at their acceptance time.
-fn shot_shadow_changes(before: &Value, after: &Value) -> Option<Value> {
+pub(super) fn shot_shadow_changes(before: &Value, after: &Value) -> Option<Value> {
     let delta = |from: &Value, to: &Value, keys: &[&str]| -> Option<Value> {
         let mut result = json!({});
         for &k in keys {
