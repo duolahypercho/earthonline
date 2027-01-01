@@ -83,7 +83,7 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
     assert!(d.features().contains(wgpu::Features::TEXTURE_ATOMIC));
     let write = format!(
         "@group(0) @binding(0) var {WRITE_TYPE};
-        @compute @workgroup_size(8) fn fill(@builtin(global_invocation_id) id:vec3u) {{
+        @compute @workgroup_size(8,2) fn fill(@builtin(global_invocation_id) id:vec3u) {{
             let x = id.x / 2u;
             if (x == 0u || id.x == 3u) {{ return; }}
             let b_px = vec2i(i32(x),i32(id.y));
@@ -94,17 +94,20 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
     );
     let read = format!(
         "@group(0) @binding(0) var {READ_TYPE};
-        @group(0) @binding(1) var<storage,read_write> out: array<f32>;
+        @group(0) @binding(1) var<storage,read_write> out: array<vec4f, 8>;
         fn sample_distance(p:vec2i) -> vec2f {{
             var dist = 0.;
             {SAMPLE}
             return vec2f(dist);
         }}
-        @compute @workgroup_size(4) fn read_back(@builtin(global_invocation_id) id:vec3u) {{
+        @compute @workgroup_size(4,2) fn read_back(@builtin(global_invocation_id) id:vec3u) {{
             let i = id.y * 4u + id.x;
-            out[i] = sample_distance(vec2i(id.xy)).x;
-            // For the 4x2 full layered target, writer counts are in tile (0, 2).
-            out[8u + i] = f32(textureLoad(rs_glass_hit, vec2i(id.xy) + vec2i(0, 4), 0).r);
+            let p = vec2i(id.xy);
+            // Read the two raw words beside the resolver result. The lane
+            // identifies a dispatched pixel even when the frame is empty.
+            out[i] = vec4f(sample_distance(p).x,
+                f32(textureLoad(rs_glass_hit, p + vec2i(0, 4), 0).r),
+                bitcast<f32>(textureLoad(rs_glass_hit, p, 0).r), f32(1u + i));
         }}"
     );
     let pipe = |source: String| {
@@ -131,7 +134,7 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
     let buffer = |usage| {
         d.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 64,
+            size: 128,
             usage,
             mapped_at_creation: false,
         })
@@ -182,15 +185,32 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(p);
             pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups(1, 2, 1);
+            pass.dispatch_workgroups(1, 1, 1);
         }
-        enc.copy_buffer_to_buffer(&out, 0, &cpu, 0, 64);
+        enc.copy_buffer_to_buffer(&out, 0, &cpu, 0, cpu.size());
         ctx.queue.submit([enc.finish()]);
         let data = crate::read_mapped(&ctx, &cpu).unwrap();
-        let sample = bytemuck::pod_read_unaligned::<[f32; 16]>(&data);
-        eprintln!("frame {frame} mirror distances and writer counts {sample:?}");
-        values[8 * frame..8 * (frame + 1)].copy_from_slice(&sample[..8]);
-        counts[8 * frame..8 * (frame + 1)].copy_from_slice(&sample[8..]);
+        let sample = bytemuck::pod_read_unaligned::<[[f32; 4]; 8]>(&data);
+        let word = history_words(&ctx, &tex);
+        let raw: [[f32; 2]; 8] = std::array::from_fn(|i| {
+            let [x, y] = [i as u32 % 4, i as u32 / 4];
+            [word(x, y + 4) as f32, f32::from_bits(word(x, y))]
+        });
+        eprintln!("frame {frame} mirror, writers, max, lane {sample:?}, texture {raw:?}");
+        for (i, [distance, n, max, lane]) in sample.into_iter().enumerate() {
+            assert_eq!(lane, (i + 1) as f32);
+            assert_eq!([n, max], raw[i]);
+            let expected_max = if frame != 0 || i % 4 == 0 {
+                0.
+            } else if i % 4 == 1 {
+                3.125 + (i / 4) as f32
+            } else {
+                16.5 + (i / 4) as f32
+            };
+            assert_eq!(max, expected_max);
+            values[8 * frame + i] = distance;
+            counts[8 * frame + i] = n;
+        }
     }
     assert_eq!(&values[..4], &[0., 3.125, -1., -1.]);
     assert_eq!(&values[4..8], &[0., 4.125, -1., -1.]);
@@ -459,47 +479,45 @@ fn lumen_glass_history_layered_refraction_depth_energy_and_rejection_gpu() {
     );
 }
 
-// Read the twelve words written by draw-blend-rt for a single pixel.
-// No compute reconstruction of the capture or alternate shading path.
-fn camera_words(ctx: &crate::GpuContext, renderer: &crate::Renderer, p: [u32; 2]) -> [[u32; 3]; 4] {
-    let hit = renderer.glass_hit.lock().unwrap();
-    let g = hit.as_ref().expect("missing inline glass target");
+// Read the whole R32Uint image in one row-aligned transfer. Individual
+// four-byte copies into adjacent slots lost tags on the Metal test device.
+fn history_words(ctx: &crate::GpuContext, view: &TextureView) -> impl Fn(u32, u32) -> u32 {
+    let t = view.texture();
+    let pitch = (t.width() * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let cpu = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("camera pane words"),
-        size: 48,
+        label: Some("glass history words"),
+        size: u64::from(pitch) * u64::from(t.height()),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut enc = ctx.device.create_command_encoder(&Default::default());
-    for row in 0..4 {
-        for col in 0..3 {
-            enc.copy_texture_to_buffer(
-                wgpu::TexelCopyTextureInfo {
-                    origin: wgpu::Origin3d {
-                        x: p[0] + col * g.size.0,
-                        y: p[1] + row * g.size.1,
-                        z: 0,
-                    },
-                    ..g.view.texture().as_image_copy()
-                },
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &cpu,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: u64::from(row * 3 + col) * 4,
-                        bytes_per_row: None,
-                        rows_per_image: None,
-                    },
-                },
-                wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
-    }
+    enc.copy_texture_to_buffer(
+        t.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &cpu,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(pitch),
+                rows_per_image: None,
+            },
+        },
+        t.size(),
+    );
     ctx.queue.submit([enc.finish()]);
-    bytemuck::pod_read_unaligned(&crate::read_mapped(ctx, &cpu).unwrap())
+    let data = crate::read_mapped(ctx, &cpu).unwrap();
+    move |x, y| {
+        let i = (y * pitch + x * 4) as usize;
+        u32::from_le_bytes(data[i..i + 4].try_into().unwrap())
+    }
+}
+
+fn camera_words(ctx: &crate::GpuContext, renderer: &crate::Renderer, p: [u32; 2]) -> [[u32; 3]; 4] {
+    let hit = renderer.glass_hit.lock().unwrap();
+    let g = hit.as_ref().expect("missing inline glass target");
+    let word = history_words(ctx, &g.view);
+    std::array::from_fn(|row| {
+        std::array::from_fn(|col| word(p[0] + col as u32 * g.size.0, p[1] + row as u32 * g.size.1))
+    })
 }
 
 #[test]
@@ -658,6 +676,15 @@ fn lumen_glass_history_native_overlapping_slabs_gpu() {
                 for (distance, dz) in depth.into_iter().zip([6., 10., 15.]) {
                     let expected = dz / -cam.forward().z;
                     assert!((distance - expected).abs() < 0.01 * expected, "{depth:?}");
+                }
+                for row in &words[1..] {
+                    for col in 1..=2 {
+                        assert_eq!(
+                            row[col] >> 16,
+                            words[0][col] >> 16,
+                            "inconsistent pane depth tag"
+                        );
+                    }
                 }
                 let low = |v| f16_to_f32(v as u16);
                 let transmission = low(words[1][1]) * low(words[1][2]);
