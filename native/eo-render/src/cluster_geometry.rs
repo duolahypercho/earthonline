@@ -238,15 +238,41 @@ fn checked_part<'a>(
     Some(Part { packed_uv0: false, id, object, vertices, indices })
 }
 
+fn stationary(part: &Part<'_>, moving: &[std::ops::Range<u32>]) -> bool {
+    // checked_part has validated every signed address. Gather the bounds in
+    // the existing shader motion check so static meshes need no extra pass.
+    let address = |i: u32| i.checked_add_signed(part.object.base_vertex).unwrap();
+    let (mut lo, mut hi) = (u32::MAX, 0);
+    for &index in part.indices {
+        let at = address(index);
+        if submission::moves_in_shader(part.object.object_kind(), &part.vertices[at as usize]) {
+            return false;
+        }
+        lo = lo.min(at);
+        hi = hi.max(at);
+    }
+    // Several draws can share a base. Check actual references only for
+    // intersecting spans, including sparse parts on either side of a joint.
+    !moving.iter().any(|r| !r.is_empty() && r.start <= hi && lo < r.end
+        && part.indices.iter().any(|&i| r.contains(&address(i))))
+}
+
 fn rigid_parent(part: &Part<'_>) -> bool {
-    !part.indices.iter().any(|&index|
-        submission::moves_in_shader(part.object.object_kind(), &part.vertex(index)))
+    stationary(part, &[])
+}
+
+/// A host edit updates the shared vertices but cannot move immutable leaf
+/// bounds. Omit the entire object from every static replacement if it overlaps.
+pub fn rigid_source_excluding(
+    vertices: &[Vertex], indices: &[u32], object: &GpuObject, moving: &[std::ops::Range<u32>],
+) -> bool {
+    checked_part(vertices, indices, object, 0).is_some_and(|part| stationary(&part, moving))
 }
 
 /// Validate one candidate before it takes a slot in the static group cook.
 /// Material overrides and loader-owned animation still belong to the caller.
 pub fn rigid_source_supported(vertices: &[Vertex], indices: &[u32], object: &GpuObject) -> bool {
-    checked_part(vertices, indices, object, 0).as_ref().is_some_and(rigid_parent)
+    rigid_source_excluding(vertices, indices, object, &[])
 }
 
 // Interleave ten bits per axis. Sorting by centroid gives neighbouring

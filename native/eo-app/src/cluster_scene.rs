@@ -65,12 +65,36 @@ fn candidates(objects: &[scene::GpuObject], eye: [f32; 2]) -> Vec<u32> {
     rank_where(objects, eye, MAX_INDICES, |_, _| true)
 }
 
+fn loader_rigid(
+    landmarks: Option<&eo_render::landmarks::LandmarkStatic>, id: usize, o: &scene::GpuObject,
+) -> bool {
+    o.object_kind() != ObjectKind::Landmark as u32
+        || landmarks.is_some_and(|l| l.rigid_row(id))
+}
+
+// Diagnostics stop before inspecting vertex data.
 fn city_candidate(world: &World, id: usize, o: &scene::GpuObject) -> bool {
-    // Alpha-test overrides and shader-driven animation need the original
-    // draw. Reject both before they can displace a usable rigid parent.
     opaque_candidate(o, &world.authored.materials.gpu)
-        && (o.object_kind() != ObjectKind::Landmark as u32
-            || world.landmarks.as_deref().is_some_and(|l| l.rigid_row(id)))
+        && loader_rigid(world.landmarks.as_deref(), id, o)
+}
+
+// The static and camera-streamed modes share the same immutable bounds.
+// Reject loader-owned and per-vertex motion before charging a parent slot.
+fn static_candidates(
+    s: &scene::Scene,
+    eye: [f32; 2],
+    city_limit: Option<usize>,
+    opaque: Option<&[eo_render::authored::GpuMaterial]>,
+    landmarks: Option<&eo_render::landmarks::LandmarkStatic>,
+    moving: &[std::ops::Range<u32>],
+) -> Vec<u32> {
+    rank_checked(
+        &s.objects, eye, city_limit.unwrap_or(MAX_INDICES),
+        if city_limit.is_some() { MAX_PARENTS * CITY_RESERVE } else { MAX_PARENTS },
+        |id, o| opaque.is_none_or(|rows| opaque_candidate(o, rows))
+            && loader_rigid(landmarks, id, o),
+        |o| cluster_geometry::rigid_source_excluding(&s.vertices, &s.indices, o, moving),
+    )
 }
 
 fn rank_where(
@@ -171,6 +195,7 @@ pub(crate) fn prepare(
     ctx: &eo_render::GpuContext,
     extra_indices: u32,
     city_start: Option<[f32; 2]>,
+    moving: &[std::ops::Range<u32>],
     startup_coverage: Option<&mut Option<coverage::Startup>>,
 ) -> anyhow::Result<Option<Cooked>> {
     // A standalone cluster-HZB request still opts an ordinary camera into
@@ -190,9 +215,9 @@ pub(crate) fn prepare(
     }
     let virtual_geometry = args.geometry == Geometry::Virtual;
     let start = std::time::Instant::now();
-    let city = virtual_geometry && nanite_pages && nanite_lod
-        && crate::last_switch("shared-geometry") != Some(false)
-        && crate::last_switch("nanite-city") == Some(true);
+    let shared_requested = virtual_geometry && crate::last_switch("shared-geometry") != Some(false);
+    let static_pages = shared_requested && nanite_pages;
+    let city = static_pages && nanite_lod && crate::last_switch("nanite-city") == Some(true);
     let eye = startup_eye(
         crate::bench::shots::first_camera(world, args, 1.0)?.map(|c| [c.eye.x, c.eye.z]),
         city_start,
@@ -203,37 +228,30 @@ pub(crate) fn prepare(
     let city_indices = s.indices.len() as u64 + u64::from(extra_indices);
     let city_limit = city.then(|| eo_render::cluster_draw::city_index_capacity(&limits, city_indices))
         .flatten().map(|n| n.min(MAX_INDICES as u64) as usize);
-    let mut ids = match city_limit {
-        Some(n) => rank_checked(
-            &s.objects, eye, n, MAX_PARENTS * CITY_RESERVE,
-            |id, o| city_candidate(world, id, o),
-            |o| cluster_geometry::rigid_source_supported(&s.vertices, &s.indices, o),
-        ),
-        None => candidates(&s.objects, eye),
+    let ids = if static_pages {
+        static_candidates(
+            s, eye, city_limit,
+            nanite_lod.then_some(world.authored.materials.gpu.as_slice()),
+            world.landmarks.as_deref(), moving,
+        )
+    } else {
+        candidates(&s.objects, eye)
     };
     // Keep the unfiltered shortlist as a diagnostic baseline. With a
     // city budget, the real ranking can reach past every member of it.
-    let shortlist = startup_coverage.as_ref().map(|_| match city_limit {
-        Some(_) => candidates(&s.objects, eye),
-        None => ids.clone(),
+    let shortlist = startup_coverage.as_ref().map(|_| {
+        if static_pages { candidates(&s.objects, eye) } else { ids.clone() }
     });
     let dir = crate::cache_dir(args)
         .filter(|_| crate::last_switch("cluster-cache") != Some(false))
         .map(|p| p.join("geometry"));
-    let shared = virtual_geometry
-        && crate::last_switch("shared-geometry") != Some(false)
-        && eo_render::cluster_draw::can_share_indices(
-            &limits,
-            city_indices,
-            ids.iter()
-                .map(|&id| u64::from(s.objects[id as usize].index_count))
-                .sum(),
-        );
+    let shared = shared_requested && eo_render::cluster_draw::can_share_indices(
+        &limits,
+        city_indices,
+        ids.iter().map(|&id| u64::from(s.objects[id as usize].index_count)).sum(),
+    );
     let mut cooked = if nanite_pages && shared {
         let materials = &world.authored.materials;
-        if nanite_lod && !city {
-            ids.retain(|&id| opaque_candidate(&s.objects[id as usize], &materials.gpu));
-        }
         let mapped: Vec<_> = ids
             .iter()
             .copied()
@@ -693,6 +711,50 @@ mod tests {
             &vertices, &indices, &entries, &selected, None, &[],
         ).unwrap();
         assert_eq!(cooked.object_ids, selected);
+    }
+
+    #[test]
+    fn nanite_static_and_city_cooks_leave_rewritten_parts_on_ordinary_draws() {
+        let vertex = |pos| scene::Vertex { pos, normal: 0, color: 0 };
+        let mut s = scene::Scene {
+            vertices: [[128., 128., 128.], [129., 128., 128.], [128., 129., 128.],
+                       [128., 128., 129.], [127., 129., 128.]].map(vertex).to_vec(),
+            indices: Vec::new(),
+            objects: Vec::new(),
+            stats: Default::default(),
+            world_min: [127.; 3],
+            world_max: [129.; 3],
+        };
+        // The two models share a negative base. Vertex 2 is rewritten,
+        // but the second part never references it despite spanning it.
+        for (kind, fourth) in [(ObjectKind::Model, 2u32), (ObjectKind::Model, 4),
+                               (ObjectKind::Landmark, 4)] {
+            s.objects.push(GpuObject::new(
+                kind, [127.; 3], [129.; 3], s.indices.len() as u32, 12, -10,
+            ));
+            s.indices.extend([0, 1, 3, 0, 3, fourth, 0, fourth, 1, 1, fourth, 3].map(|i| i + 10));
+        }
+        let rows = [eo_render::authored::GpuMaterial::vertex_colour()];
+        let landmarks = eo_render::landmarks::LandmarkStatic::default();
+        let choose = |s: &scene::Scene, limit, moving: &[std::ops::Range<u32>]| {
+            static_candidates(s, [128.; 2], limit, Some(&rows), Some(&landmarks), moving)
+        };
+        assert_eq!(choose(&s, None, &[]), [0, 1]);
+        assert_eq!(choose(&s, Some(12), &[]), [0]);
+        let moving = [5..8, 1..1, 2..3];
+        for x in [128., 928.] {
+            s.vertices[2].pos[0] = x;
+            for limit in [None, Some(12)] {
+                let ids = choose(&s, limit, &moving);
+                assert_eq!(ids, [1]);
+                let cooked = cluster_geometry::cook_nanite_cached(
+                    &s.vertices, &s.indices, &s.objects, &ids, None, &[],
+                ).unwrap();
+                assert_eq!(cooked.object_ids, [1]);
+                assert!(!cooked.clusters.is_empty());
+                assert!(cooked.clusters.iter().all(|c| c.object_id == 1));
+            }
+        }
     }
 
     #[test]

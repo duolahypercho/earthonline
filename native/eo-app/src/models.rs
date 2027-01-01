@@ -1200,8 +1200,6 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         });
     }
     eo_render::rt_scene::set_traced_model_ranges(traced_models);
-    // (`--refit-moved-ray-vertices`) what is rewritten in place gets ray structures apart.
-    eo_render::rt_scene::set_moving_vertices(moving_vertex_ranges(world));
     // other players' ground contact: in an online session that draws it (net.rs, `--no-player-contact`).
     let features = eo_render::look::ShaderFeatures { player_contact: args.player_contact, ..features };
     // photo mode's term in a shared pass (the cinematic look's bloom), unless `--no-photo-mode`.
@@ -1479,11 +1477,14 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     let extra_indices = model_i + kit.index_capacity + street.index_capacity + structures.index_capacity;
     let coverage_requested = Renderer::city_coverage_requested();
     let mut startup_coverage = None;
+    // Camera clusters and ray refits must agree about which vertices the host rewrites.
+    let moving = moving_vertex_ranges(world);
     let cluster_set = crate::cluster_scene::prepare(
         world, args, ctx, extra_indices,
-        city_start,
+        city_start, &moving,
         coverage_requested.then_some(&mut startup_coverage),
     )?;
+    eo_render::rt_scene::set_moving_vertices(moving);
     let coverage = coverage_requested.then(|| crate::cluster_scene::coverage::Coverage::new(
         startup_coverage,
         [models.object as usize, models_end, kit_end, street_end, objects.len()],
