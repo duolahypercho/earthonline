@@ -159,6 +159,9 @@ impl Readback {
         }
         drop(mapped);
         self.buffer.unmap();
+        if std::env::var("EO_EDITOR_CHECK").as_deref() == Ok("1") {
+            check_scene(&rgb, w as usize, h as usize)?;
+        }
         let mut out = Vec::new();
         let mut encoder = png::Encoder::new(&mut out, w, h);
         encoder.set_color(png::ColorType::Rgb);
@@ -166,4 +169,26 @@ impl Readback {
         encoder.write_header()?.write_image_data(&rgb)?;
         Ok(out)
     }
+}
+
+// A failed submission can still produce both a valid PNG and an editor reply.
+// Exclude the dock and perimeter so a live overlay cannot hide a blank scene.
+fn check_scene(rgb: &[u8], width: usize, height: usize) -> Result<()> {
+    let mut pixels = rgb.chunks_exact(3 * width)
+        .skip(height / 4).take(height / 2)
+        .flat_map(|row| row.chunks_exact(3).skip(width / 3).take(width / 3));
+    let first = pixels.next().unwrap_or_default();
+    ensure!(pixels.any(|p| p != first), "Editor proof received a uniform viewport");
+    Ok(())
+}
+
+#[test]
+fn editor_requires_scene_pixels_even_with_visible_dock() {
+    let mut image = vec![0; 3 * 12 * 8];
+    for row in image.chunks_exact_mut(36) {
+        row[27..].fill(210);
+    }
+    assert!(check_scene(&image, 12, 8).is_err());
+    image[4 * 36 + 6 * 3] = 48;
+    check_scene(&image, 12, 8).unwrap();
 }
