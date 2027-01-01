@@ -15,7 +15,10 @@ use crate::{
 };
 
 const RECORD: usize = 8;
-const SLOT_WORDS: usize = PAGE_INDICES * 16;
+// Reserve at most one normal grove transfer per slot. Keep both the
+// addressable records and complete 16 KiB brick pages inside that bound.
+const SLOT_WORDS: usize = MAX_COPY / size_of::<u32>();
+const _: () = assert!(SLOT_WORDS.is_multiple_of(PAGE_INDICES) && SLOT_WORDS.is_multiple_of(RECORD));
 // Positive even on a signed base-instance implementation. All prop vertex
 // streams are per-vertex. This range is never an index into the instance table.
 pub(crate) const TAG: u32 = 1 << 30;

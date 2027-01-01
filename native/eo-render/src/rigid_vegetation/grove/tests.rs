@@ -572,3 +572,30 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
         assert_eq!(row[5..], [0., 7., 1.]);
     }
 }
+
+#[test]
+fn grove_voxels_whole_wood_and_blade_packets_fit_one_grove_transfer() {
+    use crate::cluster_geometry::{PAGE_INDICES, brick::pages::Layout};
+    let mut cook = GroveCook::with_ovate_blades(true);
+    let rows = sources();
+    let mut table = Vec::new();
+    let materials = Materials::register(&mut table, true);
+    let library = assembly::Library::new(&rows, materials, 0, table.len()).unwrap();
+    let mut sizes = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let mesh = Packed::new(cook.cook(&row.tree).unwrap(), materials).unwrap();
+        let source = library.cook(i, row, &mesh).unwrap();
+        let clusters = source.assembly.clusters().collect::<Vec<_>>();
+        let pages = Layout::pack(&clusters).unwrap().page_count();
+        let bytes = (pages * PAGE_INDICES + source.samples * 8) * size_of::<u32>();
+        sizes.push((
+            row.tree.species.name,
+            row.tree.seed,
+            source.samples,
+            pages,
+            bytes,
+        ));
+    }
+    eprintln!("grove source, seed, samples, pages, bytes: {sizes:?}");
+    assert!(sizes.iter().all(|t| t.4 <= MAX_COPY), "{sizes:?}");
+}
