@@ -103,6 +103,7 @@ impl super::ClusterDraw {
             "hardware_triangles": source.shading_active.then_some(n.hardware_triangles),
             "tiny_samples": source.shading_active.then_some(n.tiny_samples),
             "hybrid_passes": source.shading_active.then_some(n.hybrid_passes),
+            "kit_paint_decodes": source.shading_active.then_some(n.kit_paint_decodes),
             "visited": source.traversal.then_some(n.visited),
             "candidates": source.traversal.then_some(n.candidates),
             "overflow": source.traversal.then_some(n.overflow),
@@ -190,6 +191,7 @@ impl ClusterStats {
             runtime["hardware_triangles"] = Value::Null;
             runtime["tiny_samples"] = Value::Null;
             runtime["hybrid_passes"] = Value::Null;
+            runtime["kit_paint_decodes"] = Value::Null;
         } else {
             runtime["raster_path"] = json!(if self.nanite.hybrid_passes == 0 {
                 "hardware_only"

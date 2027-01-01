@@ -13,8 +13,8 @@ use eo_farshore::half::f16;
 use std::collections::BTreeMap;
 use wgpu::util::DeviceExt;
 
-// Two material counts, four hybrid raster counts, four traversal counts.
-pub(super) const FEEDBACK: usize = 10;
+// Two material counts, four hybrid raster counts, one paint count, four traversal counts.
+pub(super) const FEEDBACK: usize = 11;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NaniteStats {
@@ -38,6 +38,7 @@ pub struct NaniteStats {
     pub hardware_triangles: u32,
     pub tiny_samples: u32,
     pub hybrid_passes: u32,
+    pub kit_paint_decodes: u32,
     pub fallback: Option<&'static str>,
 }
 
@@ -65,13 +66,14 @@ impl NaniteStats {
             "visibility_input":self.visibility_input, "shading_triangles":self.shading_triangles,
             "tiny_triangles":self.tiny_triangles, "hardware_triangles":self.hardware_triangles,
             "tiny_samples":self.tiny_samples, "hybrid_passes": self.hybrid_passes,
+            "kit_paint_decodes":self.kit_paint_decodes,
         })
     }
 
     pub(super) fn read(&mut self, counts: &[u32]) {
         [self.visibility_input, self.shading_triangles,
             self.tiny_triangles, self.hardware_triangles, self.tiny_samples, self.hybrid_passes,
-            self.visited, self.candidates, self.decoded, self.overflow] =
+            self.kit_paint_decodes, self.visited, self.candidates, self.decoded, self.overflow] =
             counts.try_into().expect("fixed traversal counters");
     }
 }

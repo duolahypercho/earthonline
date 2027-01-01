@@ -21,6 +21,25 @@ struct Info {
 @group(0) @binding(9) var<storage, read_write> feedback: array<atomic<u32>>;
 @group(0) @binding(10) var<storage, read_write> counters: array<atomic<u32>>;
 @group(0) @binding(11) var<storage, read_write> ownership: array<u32>;
+@group(0) @binding(12) var<storage, read> vertices: array<u32>;
+
+// A kit slot normally shares one paint. Decode the first winning face's
+// paint once and preserve its exact source bytes. The opaque shader still
+// receives all interpolated varyings and checks for mismatches before use.
+fn decode_paint(slot: u32, base: u32, src: u32) {
+    let dst = arrayLength(&ownership) - (slot + 1u) * 4u;
+    ownership[dst] = 0u;
+    if (info.scene.y == 0u) { return; }
+    let vertex = indices[src] + slots[base + 3u];
+    if (vertex >= arrayLength(&vertices) / 5u) { return; }
+    let raw = vertices[vertex * 5u + 4u];
+    let paint = pow(unpack4x8unorm(raw).rgb, vec3f(2.2));
+    ownership[dst] = 0x01000000u | (raw & 0x00ffffffu);
+    ownership[dst + 1u] = bitcast<u32>(paint.r);
+    ownership[dst + 2u] = bitcast<u32>(paint.g);
+    ownership[dst + 3u] = bitcast<u32>(paint.b);
+    atomicAdd(&feedback[info.count_word + 6u], 1u);
+}
 
 // The overflow word follows the masks. A compacted list can overflow its
 // prediction before the next readback. Its unseen foreground may not erase
@@ -117,6 +136,7 @@ fn emit_faces(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_ind
             let src = slots[base + 2u] + 3u * tri;
             let rank = prefix[i] + countOneBits(mask & (bit - 1u));
             let dst = start + 3u * rank;
+            if (rank == 0u && (owner.y & 255u) == 7u) { decode_paint(slot, base, src); }
             ownership[face_base + rank] = nanite_visibility_pixel(slot, tri, 0.0).x;
             indices[dst] = indices[src];
             indices[dst + 1u] = indices[src + 1u];

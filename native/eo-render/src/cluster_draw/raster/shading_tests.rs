@@ -319,17 +319,48 @@ fn fs_ids(in: VOut) -> @location(0) vec2u {
 
 mod one_shade;
 
+// Two paint runs. When these faces share a visibility slot the second
+// cannot reuse the first face's paint. Check exact float bits before
+// returning the original object/material IDs, plus a cache-hit marker.
+fn paint_probe() -> String {
+    OWNERSHIP_SHADER
+        .replace("color", "face")
+        .replace(
+            "face: u32,",
+            "face: u32, @location(7) @interpolate(flat) color: vec3f,",
+        )
+        .replace(
+            "out.material = o;",
+            r#"
+    out.color = unpack4x8unorm(select(0x00844072u, 0x00a1d82cu, vidx >= 3u)).rgb;
+    out.material = o;"#,
+        )
+        .replace(
+            "return vec2u(256u * in.object + in.face, in.material);",
+            r#"
+    var vcol = vec3f(0.);
+    vcol = pow(in.color, vec3<f32>(2.2));
+    let result = nanite_kit_paint(in.color);
+    let reference = pow(in.color, vec3f(2.2));
+    if (any(vcol != reference) || any(result.rgb != reference)) { return vec2u(0u); }
+    return vec2u(256u * in.object + in.face, in.material | (u32(result.a) << 31u));"#,
+        )
+}
+
 fn ownership_pipeline(
     d: &wgpu::Device,
     empty: &wgpu::BindGroupLayout,
     shading: &Shading,
     evaluate: bool,
+    paint: bool,
 ) -> wgpu::RenderPipeline {
     let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Nanite coplanar material probe"),
         source: wgpu::ShaderSource::Wgsl(
             ownership::source(if evaluate {
                 one_shade::fragment()
+            } else if paint {
+                paint_probe()
             } else {
                 OWNERSHIP_SHADER.to_owned()
             })
@@ -380,15 +411,20 @@ fn ownership_pipeline(
 
 #[test]
 fn nanite_shading_coplanar_ownership_matches_visibility_on_gpu() {
-    compare_ownership(false)
+    compare_ownership(false, false)
 }
 
 #[test]
 fn nanite_compute_shades_each_winning_opaque_sample_once_gpu() {
-    compare_ownership(true)
+    compare_ownership(true, false)
 }
 
-fn compare_ownership(evaluate: bool) {
+#[test]
+fn nanite_shading_compute_kit_paint_matches_fragment_and_rejects_stale_colors_gpu() {
+    compare_ownership(false, true)
+}
+
+fn compare_ownership(evaluate: bool, paint: bool) {
     let opts = crate::GpuOptions::default();
     let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
         Ok(ctx) => ctx,
@@ -448,7 +484,16 @@ fn compare_ownership(evaluate: bool) {
             usage,
         })
     };
-    let vb = buffer(bytemuck::cast_slice(&vertices), Usage::VERTEX);
+    let mut vertices = vertices;
+    if paint {
+        for (i, vertex) in vertices.iter_mut().enumerate() {
+            vertex.color = if i < 3 { 0x00844072 } else { 0x00a1d82c };
+        }
+    }
+    let vb = buffer(
+        bytemuck::cast_slice(&vertices),
+        Usage::VERTEX | Usage::STORAGE,
+    );
     let storage = |words: &[u32], extra: Usage| {
         buffer(
             bytemuck::cast_slice(words),
@@ -509,9 +554,15 @@ fn compare_ownership(evaluate: bool) {
         let mut totals = [0; COUNTER_WORDS];
         totals[0] = count;
         totals[2] = 4;
-        totals[4] = 4;
+        totals[if paint { 7 } else { 4 }] = 4;
         let counters = storage(&totals, Usage::empty());
-        let objects = [GpuObject::new(ObjectKind::Model, [0.; 3], [1.; 3], 0, 0, 0); 4];
+        let kind = if paint {
+            ObjectKind::Kit
+        } else {
+            ObjectKind::Model
+        };
+        let objects = [GpuObject::new(kind, [0.; 3], [1.; 3], 0, 0, 0); 4];
+        let feedback = storage(&[0; WORD + 7], Usage::COPY_SRC);
         let shading = Shading::new(
             d,
             &raster,
@@ -519,13 +570,13 @@ fn compare_ownership(evaluate: bool) {
             &storage(&routes, Usage::empty()),
             &camera,
             &indices,
-            &storage(&[0; WORD + 6], Usage::empty()),
+            &feedback,
             &counters,
             12,
             WORD as u32,
         )
         .unwrap();
-        let pipe = ownership_pipeline(d, &layout, &shading, evaluate);
+        let pipe = ownership_pipeline(d, &layout, &shading, evaluate, paint);
 
         for mode in ["active", "bypass", "active", "overflow"] {
             if evaluate && mode != "active" {
@@ -546,6 +597,7 @@ fn compare_ownership(evaluate: bool) {
                 (W, H),
             );
             let view = raster.view().unwrap();
+            enc.clear_buffer(&feedback, 0, None);
             if mode == "bypass" {
                 shading.bypass();
             } else {
@@ -553,7 +605,7 @@ fn compare_ownership(evaluate: bool) {
                 if mode == "overflow" {
                     bounds[0] = 0;
                 }
-                shading.encode(d, &mut enc, &view, bounds);
+                shading.encode_materials(d, &mut enc, &view, bounds, paint.then_some(&vb));
             }
             let ids = view.ids.create_view(&Default::default());
             let depth = view.depth.create_view(&Default::default());
@@ -601,6 +653,9 @@ fn compare_ownership(evaluate: bool) {
             if evaluate {
                 one_shade::evaluate(d, &mut enc, &view, &raster, &indices, &staging, 2 * plane);
             }
+            if paint {
+                enc.copy_buffer_to_buffer(&feedback, (WORD as u64 + 6) * 4, &staging, 2 * plane, 4);
+            }
             enc.copy_buffer_to_buffer(&view.pixels, 0, &staging, 0, u64::from(W * H * 8));
             enc.copy_texture_to_buffer(
                 view.ids.as_image_copy(),
@@ -621,6 +676,14 @@ fn compare_ownership(evaluate: bool) {
             ctx.queue.submit([enc.finish()]);
             let bytes = crate::read_mapped(&ctx, &staging).unwrap();
             let actual: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
+            if paint {
+                let decoded = actual[(2 * plane / 4) as usize];
+                assert_eq!(
+                    decoded,
+                    if mode == "active" { count } else { 0 },
+                    "{mode} split={split}"
+                );
+            }
             for y in 0..H {
                 for x in 0..W {
                     let raw = (2 * (y * W + x)) as usize;
@@ -630,7 +693,7 @@ fn compare_ownership(evaluate: bool) {
                     let slot = u32::from(split && x >= 5);
                     let tri = if !split && x >= 5 { 3 } else { 1 };
                     let pixel = visibility::pack(slot, tri, 0.5).unwrap();
-                    let ids: [u32; 2] = if y == H - 1 {
+                    let mut ids: [u32; 2] = if y == H - 1 {
                         if x < 8 { [3, 1009] } else { [771, 39989] }
                     } else if x < (if mode == "active" { 5 } else { 12 }) {
                         [257, 65539]
@@ -639,6 +702,9 @@ fn compare_ownership(evaluate: bool) {
                     } else {
                         [258, 65539]
                     };
+                    if paint && mode == "active" && y != H - 1 && (split || x < 5) {
+                        ids[1] |= 1 << 31;
+                    }
                     assert_eq!(
                         &actual[raw..raw + 2],
                         &pixel,

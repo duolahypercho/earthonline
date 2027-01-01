@@ -108,6 +108,12 @@ pub(crate) fn source(mut src: String) -> String {
             &format!("@fragment\nfn {entry}(in: VOut, @builtin(primitive_index) triangle: u32)"),
         );
     }
+    // Keep the ordinary expression in unguarded shaders. The optional kit
+    // paint branch can be absent from specialized material variants.
+    let src = src.replace(
+        "vcol = pow(in.color, vec3<f32>(2.2));",
+        "vcol = nanite_kit_paint(in.color).rgb;",
+    );
     format!(
         "enable primitive_index;\n{src}\n{}",
         crate::wgsl!("ownership.wgsl")

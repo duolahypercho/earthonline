@@ -4,10 +4,28 @@
 @group(2) @binding(0) var<storage, read> nanite_pixels: array<vec2u>;
 @group(2) @binding(1) var<storage, read> nanite_owners: array<u32>;
 
+// Only the guarded city fragment entry points set this. Ordinary draws
+// including previews keep the original material evaluation.
+var<private> nanite_paint_slot: u32;
+
+// Alpha marks an exact compute hit, separately from the RGB result.
+fn nanite_kit_paint(color: vec3f) -> vec4f {
+    if (nanite_paint_slot != 0u) {
+        let base = arrayLength(&nanite_owners) - nanite_paint_slot * 4u;
+        let key = nanite_owners[base];
+        if (key != 0u && all(unpack4x8unorm(key).rgb == color)) {
+            return vec4f(bitcast<vec3f>(vec3u(nanite_owners[base+1u],
+                nanite_owners[base+2u], nanite_owners[base+3u])), 1.);
+        }
+    }
+    return vec4f(pow(color, vec3f(2.2)), 0.);
+}
+
 fn nanite_owns_fragment(object: u32, triangle: u32, point: vec2f) -> bool {
     if (object >= nanite_owners[0]) { return true; }
     let first = nanite_owners[2u + object];
     if (first == 0u) { return true; }
     let hit = nanite_pixels[u32(point.y) * nanite_owners[1] + u32(point.x)];
+    nanite_paint_slot = hit.x >> 8u;
     return hit.x != 0u && hit.x == nanite_owners[first + triangle];
 }

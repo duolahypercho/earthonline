@@ -10,6 +10,7 @@ use std::{
 struct Bindings {
     limits: [u32; 16],
     pixels: Buffer,
+    vertices: Option<Buffer>,
     compute: [wgpu::BindGroup; 4],
     camera: wgpu::BindGroup,
 }
@@ -67,7 +68,9 @@ impl Shading {
             *size = first;
         }
         words = words.checked_add((n - raster.slots.len() as u32).checked_mul(128)?)?;
-        let ownership = Ownership::new(d, count, words)?;
+        // One exact paint value per contributing slot, addressed from the
+        // end. Published per-object offsets and face keys stay unchanged.
+        let ownership = Ownership::new(d, count, words.checked_add(n.checked_mul(4)?)?)?;
         let mut seen = HashSet::new();
         let mut groups = raster
             .slots
@@ -147,12 +150,19 @@ impl Shading {
         }
     }
 
-    fn bindings(&self, d: &wgpu::Device, view: &VisibilityView, bounds: [u32; 16]) -> Bindings {
+    fn bindings(
+        &self,
+        d: &wgpu::Device,
+        view: &VisibilityView,
+        bounds: [u32; 16],
+        vertices: Option<&Buffer>,
+    ) -> Bindings {
         let [offset, delta, word] = self.info;
         let mut words = [0u32; 24];
         words[..4].copy_from_slice(&[offset, delta, word, view.width]);
         words[4..20].copy_from_slice(&bounds);
         words[20] = self.ownership.object_count;
+        words[21] = u32::from(vertices.is_some());
         let info = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Nanite material input ranges"),
             contents: bytemuck::cast_slice(&words),
@@ -168,6 +178,7 @@ impl Shading {
                         2 => &self.masks,
                         3 => &self.material_words,
                         11 => &self.ownership.data,
+                        12 => vertices.unwrap_or(&self.material_words),
                         i => &self.refs[(i - 4) as usize],
                     };
                     wgpu::BindGroupEntry {
@@ -185,9 +196,10 @@ impl Shading {
         let check = group(&self.check, &[0, 2, 10]);
         let mark = group(&self.mark, &[0, 1, 2, 3, 4]);
         let start = group(&self.start, &[0, 2, 5, 6, 7, 9, 10, 11]);
-        let emit = group(&self.emit, &[0, 2, 4, 5, 6, 7, 8, 9, 10, 11]);
+        let emit = group(&self.emit, &[0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         Bindings {
             pixels: view.pixels.clone(),
+            vertices: vertices.cloned(),
             limits: bounds,
             compute: [check, mark, start, emit],
             camera: self.ownership.bind(d, &view.pixels),
@@ -207,6 +219,7 @@ impl Shading {
             .clone()
     }
 
+    #[cfg(test)]
     pub(in crate::cluster_draw) fn encode(
         &self,
         d: &wgpu::Device,
@@ -214,20 +227,37 @@ impl Shading {
         view: &VisibilityView,
         bounds: [u32; 16],
     ) {
+        self.encode_materials(d, enc, view, bounds, None);
+    }
+
+    pub(in crate::cluster_draw) fn encode_materials(
+        &self,
+        d: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        view: &VisibilityView,
+        bounds: [u32; 16],
+        vertices: Option<&Buffer>,
+    ) {
+        let vertices = vertices.filter(|v| {
+            v.usage().contains(Usage::STORAGE)
+                && v.size() <= d.limits().max_storage_buffer_binding_size
+        });
         let active = view.slots.len() as u32;
         let mut cached = self.bindings.lock().unwrap();
-        if cached
-            .as_ref()
-            .is_none_or(|b| b.limits != bounds || b.pixels != view.pixels)
-        {
-            *cached = Some(self.bindings(d, view, bounds));
+        if cached.as_ref().is_none_or(|b| {
+            b.limits != bounds || b.pixels != view.pixels || b.vertices.as_ref() != vertices
+        }) {
+            *cached = Some(self.bindings(d, view, bounds, vertices));
         }
         let [check, mark, start, emit] = &cached.as_ref().unwrap().compute;
         self.ownership.clear(enc);
         enc.clear_buffer(&self.masks, 0, None);
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Nanite visible triangle material submission"),
-            timestamp_writes: crate::pass_stamps::stamp("Nanite visible triangle material submission").compute(),
+            timestamp_writes: crate::pass_stamps::stamp(
+                "Nanite visible triangle material submission",
+            )
+            .compute(),
         });
         for (pipe, bg, x, y) in [
             (&self.check, check, 1, 1),
