@@ -5746,6 +5746,11 @@ impl AgentsGpu {
         c.encode_active(&self.pipes.device, enc, &self.draw_bg, &self.data_bg, look, hdr, depth, self.count(), active_size);
     }
 
+    /// The shared palette containing this frame's door and lid transforms.
+    pub(crate) fn opening_bones(&self) -> &wgpu::Buffer {
+        &self.bones
+    }
+
     /// the agent instances, the model table and how many agents are live (the lights' gather reads them).
     pub fn sky_buffers(&self) -> (&wgpu::Buffer, &wgpu::Buffer, u32) {
         let n = if self.active.load(Ordering::Relaxed) { self.count.load(Ordering::Relaxed) } else { 0 };
