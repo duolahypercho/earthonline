@@ -36,9 +36,10 @@ fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
     for compact in [false, true] {
         // Preserve the legacy receive-only cases. With virtual terrain
         // enabled, check both sides of the camera's grid selection.
-        for (pressure, terrain_distance) in [
-            (0, None), (cap - 2, None), (cap - 1, None),
-            (cap - 2, Some(0.0)), (cap - 1, Some(crate::TERRAIN_LOD_DISTANCE_M + 10.0)),
+        for (pressure, terrain_distance, classify) in [
+            (0, None, false), (cap - 2, None, false), (cap - 1, None, false),
+            (cap - 2, Some(0.0), false), (cap - 1, Some(crate::TERRAIN_LOD_DISTANCE_M + 10.0), false),
+            (cap - 2, None, true), (cap - 1, None, true),
         ] {
             // Holes between the live commands and the last slot receive
             // shadows but never cast. The final building must survive.
@@ -68,6 +69,19 @@ fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
             place(4, 8., 0., false); // in C0, outside every requested page
             for k in 0..pressure { place(k + 5, 0., 1., false); }
             place(count - 1, 4., -150., false);
+            // The same world intervals must survive C0's LOD policy. The
+            // second group selects the reduced kit. A far caster crosses
+            // both the high-pressure page and its unaffected neighbour.
+            let mut levels = [[0u32; 8]; 2];
+            if classify {
+                objects[0].lod_role = crate::scene::LOD_KIT_NEAR;
+                objects[0].lod_group = 0;
+                objects[1].lod_role = crate::scene::LOD_FAR;
+                objects[1].lod_group = 0;
+                objects[5].lod_role = crate::scene::LOD_KIT_MID;
+                objects[5].lod_group = 1;
+                levels[1][7] = 1;
+            }
             if let Some(eye) = terrain_distance {
                 // A tile without levels, a split tile and a translucent
                 // non-caster. All overlap only slot seven.
@@ -113,7 +127,7 @@ fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
             let c0 = init(U::UNIFORM, bytemuck::cast_slice(&params));
             let pages = init(U::UNIFORM, bytemuck::cast_slice(&views));
             let objs = init(U::STORAGE, bytemuck::cast_slice(&objects));
-            let groups = buffer(32, U::STORAGE);
+            let groups = init(U::STORAGE, bytemuck::cast_slice(&levels));
             let commands = buffer(3 * count as u64 * crate::DRAW_ARGS_BYTES, U::STORAGE);
             let counts = buffer(64, U::STORAGE | U::COPY_SRC);
             let bins = buffer(BIN_BYTES, U::STORAGE | U::COPY_SRC);
@@ -159,6 +173,9 @@ fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
             assert_eq!(bins[SLOTS] & 0xff, overflow);
             assert_eq!(bins[SLOTS + 1], if terrain_distance.is_some() { 1 << 7 } else { 0 });
             assert_eq!(overflow, u32::from(pressure == cap - 1));
+            let classes = if classify { [1, 9, 1, 0x81] } else { [0, 0, 0, 0x89] };
+            assert_eq!(bins[SLOTS + 2].to_le_bytes(), classes);
+            assert_eq!(bins[SLOTS + 3], 0); // no posed lists here
             eprintln!("C0 compact={compact}, groups={workgroups}, page counts {:?}, overflow={overflow}", &bins[..SLOTS]);
         }
     }

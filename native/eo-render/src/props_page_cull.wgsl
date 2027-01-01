@@ -46,8 +46,9 @@ struct PcView {
 @group(0) @binding(5) var<uniform> pc_views: array<PcView, 11>;
 @group(0) @binding(6) var<storage, read_write> pc_out_cmds: array<u32>;
 @group(0) @binding(7) var<storage, read_write> pc_out_visible: array<u32>;
-// per page the instances kept and left out (the status row)
-@group(0) @binding(8) var<storage, read_write> pc_counts: array<atomic<u32>, 16>;
+// Per page the instances kept and left out, then four slot masks for
+// the virtual sun receipt (opaque, cutout, evaluated, C0 cutout input).
+@group(0) @binding(8) var<storage, read_write> pc_counts: array<atomic<u32>, 17>;
 
 // The least and the largest of x * k over x in [a, b].
 fn pc_span(a: f32, b: f32, k: f32) -> vec2<f32> {
@@ -111,6 +112,9 @@ fn pc_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     if ((pc.pages & (1u << page)) == 0u) {
         return;
     }
+    if (part == 0u && slot == 0u) {
+        atomicOr(&pc_counts[16], 1u << (16u + page));
+    }
     // cascade 0's lists are 2 (opaque) and 3 (cut)
     let cmd_at = ((2u + part) * m + slot) * 5u;
     let instances = pc_cmds[cmd_at + 1u];
@@ -153,6 +157,13 @@ fn pc_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     atomicAdd(&pc_counts[page * 2u], out);
     atomicAdd(&pc_counts[page * 2u + 1u], words - out);
+    if (pc_cmds[cmd_at] != 0u && words != 0u) {
+        let kept = select(0u, 1u << (page + 8u * part), out != 0u);
+        let cut_input = select(0u, 1u << (page + 24u), part == 1u);
+        if ((kept | cut_input) != 0u) {
+            atomicOr(&pc_counts[16], kept | cut_input);
+        }
+    }
     let to = ((page * 2u + part) * m + slot) * 5u;
     pc_out_cmds[to] = pc_cmds[cmd_at];
     pc_out_cmds[to + 1u] = out * repeats;

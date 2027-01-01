@@ -63,6 +63,56 @@ fn the_kernel_validates() {
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
 }
 
+/// Two live page slots. Compare the masks with the actual output commands
+/// as a cutout moves between pages, leaves both, and disappears from C0.
+#[test]
+#[ignore = "requires a native GPU"]
+fn vsm_caster_classes_follow_indexed_cutout_commands_gpu() {
+    use wgpu::{BufferUsages as U, util::DeviceExt};
+    let options = crate::GpuOptions::default();
+    let ctx = crate::GpuContext::new(crate::GpuContext::create_instance(&options), None, options)
+        .expect("requires a GPU adapter for prop page culling");
+    let d = &ctx.device;
+    let model = ModelBound { lo: [-0.1; 3], hi: [0.1; 3], wmax: 0., flags: CULLABLE };
+    let cull = PageCull::new(d, (&[model], 1), 1, 4);
+    let init = |usage, contents: &[u8]| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None, usage, contents,
+    });
+    let visible = init(U::STORAGE, bytemuck::cast_slice(&[0u32, 0, 0, 0, 0, 1, 0, 0]));
+    let mut matrices = [[0f32; 64]; 11];
+    for (slot, x) in [(0usize, 0f32), (3, 4.)] {
+        let vp = glam::Mat4::from_translation(glam::Vec3::new(-x, 0., 0.));
+        matrices[3 + slot][..16].copy_from_slice(&vp.to_cols_array());
+    }
+    let views = init(U::UNIFORM, bytemuck::cast_slice(&matrices));
+    let read = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size: 4 + cull.cmds.size(), usage: U::COPY_DST | U::MAP_READ, mapped_at_creation: false,
+    });
+    for (x, instances, pages, cutout) in [
+        (4f32, 1u32, 9u32, 8u32), (0., 1, 9, 1), (8., 1, 9, 0),
+        (4., 0, 9, 0), (4., 1, 0, 0), (4., 1, 1, 0),
+    ] {
+        let mut rows = [[0u32; 12]; 2];
+        for row in &mut rows { row[4..7].fill(1f32.to_bits()); }
+        rows[1][0] = x.to_bits();
+        let props = init(U::STORAGE, bytemuck::cast_slice(&rows));
+        let lists = [[0u32; 5], [0; 5], [3, 1, 0, 0, 4], [3, instances, 0, 0, 5]];
+        let input = init(U::STORAGE, bytemuck::cast_slice(&lists));
+        let mut enc = d.create_command_encoder(&Default::default());
+        cull.encode(d, &ctx.queue, &mut enc, &props, &visible, &input, &views, pages);
+        cull.copy_caster_classes(&mut enc, &read, 0);
+        enc.copy_buffer_to_buffer(&cull.cmds, 0, &read, 4, cull.cmds.size());
+        ctx.queue.submit([enc.finish()]);
+        let words: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+        let masks = words[0].to_le_bytes().map(u32::from);
+        assert_eq!(masks, [pages & 1, cutout, pages, pages * instances], "cutout x={x} pages={pages}");
+        for (i, cmd) in words[1..].chunks_exact(5).enumerate() {
+            let live = cmd[0] != 0 && cmd[1] != 0;
+            assert_eq!(live, masks[i % 2] & (1 << (i / 2)) != 0, "command {i} at x={x}");
+        }
+    }
+}
+
 /// A surveyed species as the library cooks it: its id, its box and sway as the
 /// cull reads them, and every vertex (position, uv, wind word, leaf).
 struct Surveyed {

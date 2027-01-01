@@ -345,7 +345,7 @@ impl PageCull {
         let cmds = buffer("prop page commands", PAGES * 2 * u64::from(meshes) * crate::DRAW_ARGS_BYTES, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
         let visible = buffer("prop page visible", PAGES * u64::from(cap) * 4, U::STORAGE);
         let wind = Params { meshes, cap, models: bounds.len() as u32, repeats, ..Default::default() };
-        let counts = buffer("prop page cull counts", COUNT_BYTES, U::STORAGE | U::COPY_SRC | U::COPY_DST);
+        let counts = buffer("prop page cull counts", COUNT_BYTES + 4, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let status = Status { feedback: crate::bounds::Feedback::new(device, COUNT_BYTES), frame: 0, last: (0, [0; 16]) };
         Self { pipeline, params, models, cmds, visible, wind: std::sync::Mutex::new(wind), counts, status: std::sync::Mutex::new(status), views: Default::default(), grove: Default::default() }
     }
@@ -377,6 +377,12 @@ impl PageCull {
         *frame += 1;
         feedback.stamp(queue, *frame);
         feedback.record(enc, *frame, &[(&self.counts, COUNT_BYTES, 0)], *frame);
+    }
+
+    /// Keep these masks with the sun submission. The standalone prop
+    /// status has an independent feedback ring and may lag by a different frame.
+    pub(crate) fn copy_caster_classes(&self, enc: &mut wgpu::CommandEncoder, bins: &wgpu::Buffer, offset: u64) {
+        enc.copy_buffer_to_buffer(&self.counts, COUNT_BYTES, bins, offset, 4);
     }
 
     /// The page matrices of this frame (virtual_shadow's rows), before its draws.

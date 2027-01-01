@@ -3,6 +3,7 @@
 //! depth votes asynchronously; an old vote can waste work, never supply depth.
 #[allow(dead_code)] // not drawn yet
 mod clipmap;
+mod caster_receipts;
 mod residency;
 
 use crate::{Renderer, bounds, lighting, look};
@@ -90,6 +91,9 @@ struct Ticket {
     origin: residency::Origin,
     eye: [f32; 3],
     axes: [[f32; 3]; 2],
+    // The page a bit referred to at submission, before any slot reuse.
+    cells: [Option<u16>; SLOTS],
+    clip: bool,
     // Only a completed submission can confirm a cached depth write.
     written: [u64; SLOTS],
 }
@@ -125,6 +129,7 @@ struct Receipt {
     clip_reads: [u32; 2],
     commands: [u32; SLOTS],
     terrain: u32,
+    source_classes: [u32; 2],
 }
 
 impl Receipt {
@@ -337,6 +342,7 @@ impl State {
             clip_reads: words[CLIP_COUNTS..REQUEST_WORDS].try_into().unwrap(),
             commands: words[REQUEST_WORDS..REQUEST_WORDS + SLOTS].try_into().unwrap(),
             terrain: words[REQUEST_WORDS + SLOTS + 1] & 0xff,
+            source_classes: [words[REQUEST_WORDS + SLOTS + 2], words[REQUEST_WORDS + SLOTS + 3]],
         });
     }
 
@@ -606,6 +612,7 @@ impl Renderer {
         stats["caster_feedback"] = pages.hints().filter(|_| reported).map(|r| serde_json::json!({
             "owner":maps.owner, "serial":r.ticket.frame, "redraw_commands":r.commands,
             "terrain_candidates":r.terrain, "terrain_accepted":r.terrain & !pages.overflow,
+            "source_classes":r.caster_classes(pages.overflow),
             "cascade_fallback":pages.overflow,
         })).unwrap_or(serde_json::Value::Null);
         stats["overflow_receipt"] = pages.overflow_receipt(maps.owner).filter(|_| reported)
@@ -710,6 +717,8 @@ impl Renderer {
             origin: frame.origin(),
             eye: frame.eye,
             axes: frame.axes,
+            cells: [None; SLOTS],
+            clip: frame.clip,
             written: [0; SLOTS],
         };
         let mut views = [[0f32; 64]; SLOTS];
@@ -719,6 +728,7 @@ impl Renderer {
         });
         for page in &mut plan.pages {
             let i = page.slot;
+            ticket.cells[i] = Some(page.cell as u16);
             let view = page.view(&frame, maps.tile);
             let mut stale = page.redraw;
             if let Some((b, planes)) = &mut held {
@@ -865,6 +875,9 @@ impl Renderer {
         // (`--posed-page-cull`) each page's own prop lists, from cascade 0's
         let pages = plan.pages.iter().fold(0u32, |m, p| m | 1 << p.slot);
         let own_lists = self.props.get().is_some_and(|p| p.encode_page_cull(self.gpu_device(), &self.queue, enc, self.look.shadow_view_buffer(), &views, pages));
+        if own_lists && let Some(cull) = self.props.get().and_then(|p| p.page_cull()) {
+            cull.copy_caster_classes(enc, &maps.bins, BIN_BYTES - 4);
+        }
         let own_grass = self.groundcover.encode_page_cull(self.gpu_device(), &self.queue, enc, &self.look, pages);
         let own_people = self.agents.get().is_some_and(|a| a.encode_page_cull(&self.queue, enc, pages));
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1094,6 +1107,8 @@ mod tests {
             origin: view.origin(),
             eye: view.eye,
             axes: view.axes,
+            cells: [None; SLOTS],
+            clip: view.clip,
             written: [0; SLOTS],
         }
     }
@@ -1845,6 +1860,8 @@ mod tests {
                 origin: [[0; 2]; residency::LEVELS],
                 eye: view().eye,
                 axes: view().axes,
+                cells: [None; SLOTS],
+                clip: false,
                 written: [0; SLOTS],
             },
             votes: [0; ALL_CELLS],
@@ -1852,6 +1869,7 @@ mod tests {
             clip_reads: [0; 2],
             commands: [0; SLOTS],
             terrain: 0,
+            source_classes: [0; 2],
         };
         let stats = receipt.depth_samples();
         assert_eq!(stats["candidates"], 15);
