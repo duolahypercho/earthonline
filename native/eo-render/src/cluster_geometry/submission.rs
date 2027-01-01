@@ -35,6 +35,7 @@ pub struct Primitive {
     pub rigid: bool,
 }
 
+pub mod animated;
 pub(crate) mod displacement;
 mod placed;
 pub(crate) mod skinned;
@@ -100,7 +101,7 @@ pub fn opaque_material(
         .all(|d| d.emissive[3] != 14. || d.rough_flatten == -2.))
 }
 
-/// Static UV0 cutouts the city can sample before writing visibility. Other
+/// Direct UV0 cutouts the city can sample before writing visibility. Other
 /// alpha modes, layered glTF maps and material overrides retain ordinary draws.
 pub fn camera_cutout(o: &GpuObject, rows: &[crate::authored::GpuMaterial]) -> bool {
     (o.kind == ObjectKind::Model as u32

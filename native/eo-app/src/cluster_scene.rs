@@ -7,6 +7,7 @@ use eo_render::{
 };
 use serde_json::{Value, json};
 
+mod animated;
 pub(crate) mod coverage;
 
 /// One camera geometry path per renderer. Explicit index-only selection
@@ -99,8 +100,7 @@ fn city_candidate(world: &World, id: usize, o: &scene::GpuObject) -> bool {
         && loader_rigid(world.landmarks.as_deref(), id, o)
 }
 
-// The static and camera-streamed modes share the same immutable bounds.
-// Reject loader-owned and per-vertex motion before charging a parent slot.
+#[cfg(test)]
 pub(crate) fn static_candidates(
     s: &scene::Scene,
     eye: [f32; 2],
@@ -108,6 +108,20 @@ pub(crate) fn static_candidates(
     opaque: Option<&[eo_render::authored::GpuMaterial]>,
     landmarks: Option<&eo_render::landmarks::LandmarkStatic>,
     moving: &[std::ops::Range<u32>],
+) -> Vec<u32> {
+    camera_candidates(s, eye, city_limit, opaque, landmarks, moving, &mut Default::default())
+}
+
+// Reject unknown motion before charging a parent slot. Only exact cutouts
+// owned by a registered hinge have a conservative replacement for rest bounds.
+fn camera_candidates(
+    s: &scene::Scene,
+    eye: [f32; 2],
+    city_limit: Option<usize>,
+    opaque: Option<&[eo_render::authored::GpuMaterial]>,
+    landmarks: Option<&eo_render::landmarks::LandmarkStatic>,
+    moving: &[std::ops::Range<u32>],
+    hinged: &mut cluster_geometry::submission::animated::Cutouts<'_>,
 ) -> Vec<u32> {
     rank_checked(
         &s.objects, eye, city_limit.unwrap_or(MAX_INDICES),
@@ -122,12 +136,17 @@ pub(crate) fn static_candidates(
             };
             eligible && loader_rigid(landmarks, id, o)
         },
-        |o| if o.index_count == 6 {
-            opaque.is_some_and(|rows| cluster_geometry::rigid_cutout_quad(&s.vertices, &s.indices, o, rows, moving))
-        } else {
-            cluster_geometry::rigid_source_excluding(&s.vertices, &s.indices, o, moving)
-                && (opaque.is_none_or(|rows| !camera_cutout(o, rows))
-                    || cluster_geometry::submission::exact_cutout_source(o, &s.vertices, &s.indices))
+        |id, o| {
+            let rigid = if o.index_count == 6 {
+                opaque.is_some_and(|rows| cluster_geometry::rigid_cutout_quad(&s.vertices, &s.indices, o, rows, moving))
+            } else {
+                cluster_geometry::rigid_source_excluding(&s.vertices, &s.indices, o, moving)
+                    && (opaque.is_none_or(|rows| !camera_cutout(o, rows))
+                        || cluster_geometry::submission::exact_cutout_source(o, &s.vertices, &s.indices))
+            };
+            rigid || (city_limit.is_some() && opaque.is_some_and(|rows| {
+                camera_cutout(o, rows) && hinged.admit(id, s, rows, moving)
+            }))
         },
     )
 }
@@ -138,7 +157,7 @@ fn rank_where(
 ) -> Vec<u32> {
     rank_checked(objects, eye, index_limit, MAX_PARENTS, |id, o| {
         o.lod_role != scene::LOD_PARK_AAA && o.index_count >= 12 && accept(id, o)
-    }, |_| true)
+    }, |_, _| true)
 }
 
 // Limit both heap size and vertex work when all near models have moving
@@ -147,7 +166,7 @@ const CITY_RESERVE: usize = 4;
 fn rank_checked(
     objects: &[scene::GpuObject], eye: [f32; 2], index_limit: usize, shortlist: usize,
     mut accept: impl FnMut(usize, &scene::GpuObject) -> bool,
-    mut supported: impl FnMut(&scene::GpuObject) -> bool,
+    mut supported: impl FnMut(u32, &scene::GpuObject) -> bool,
 ) -> Vec<u32> {
     let center = cell_center(eye);
     let mut ranked = std::collections::BinaryHeap::new();
@@ -207,7 +226,7 @@ fn rank_checked(
         .filter_map(|(_, _, size, id)| {
             let next = left.checked_sub(size.0 as usize)?;
             scan = scan.checked_sub(size.0 as usize)?;
-            if !supported(&objects[id as usize]) {
+            if !supported(id, &objects[id as usize]) {
                 return None;
             }
             left = next;
@@ -276,7 +295,8 @@ pub(crate) fn prepare(
     let city_indices = s.indices.len() as u64 + u64::from(extra_indices);
     let city_limit = city.then(|| eo_render::cluster_draw::city_index_capacity(&limits, city_indices))
         .flatten().map(|n| n.min(MAX_INDICES as u64) as usize);
-    let ids = if static_pages {
+    let mut hinged = cluster_geometry::submission::animated::Cutouts::default();
+    let mut ids = if static_pages {
         // Only the initial static cook needs the extra authored spans.
         // Streamed kit doors keep their own registration and motion route.
         let mut edits = std::borrow::Cow::Borrowed(moving);
@@ -286,11 +306,14 @@ pub(crate) fn prepare(
         }
         if let Some(interior) = &world.stucco_house_dynamic {
             interior.extend_motion_ranges(edits.to_mut());
+            if city_limit.is_some() {
+                hinged = animated::hinges(interior);
+            }
         }
-        static_candidates(
+        camera_candidates(
             s, eye, city_limit,
             nanite_lod.then_some(world.authored.materials.gpu.as_slice()),
-            world.landmarks.as_deref(), &edits,
+            world.landmarks.as_deref(), &edits, &mut hinged,
         )
     } else {
         candidates(&s.objects, eye)
@@ -308,6 +331,9 @@ pub(crate) fn prepare(
         city_indices,
         ids.iter().map(|&id| u64::from(s.objects[id as usize].index_count)).sum(),
     );
+    if !shared {
+        ids.retain(|id| !hinged.owns(*id));
+    }
     let mut cooked = if nanite_pages && shared {
         let materials = &world.authored.materials;
         let mapped: Vec<_> = ids
@@ -319,10 +345,21 @@ pub(crate) fn prepare(
                     || (city && camera_cutout(&s.objects[id as usize], &materials.gpu))
             })
             .collect();
-        cluster_geometry::cook_camera_scene(
-            &s.vertices, &s.indices, &s.objects, &ids, dir.as_deref(), &mapped, nanite_lod,
+        let cook = |ids: &[u32]| cluster_geometry::cook_camera_scene(
+            &s.vertices, &s.indices, &s.objects, ids, dir.as_deref(), &mapped, nanite_lod,
             materials, city,
-        )?
+        );
+        let mut mesh = cook(&ids)?;
+        if !hinged.install(&mut mesh) {
+            // A changed layout must not advertise an approximate or stale pose.
+            ids.retain(|id| !hinged.owns(*id));
+            mesh = cook(&ids)?;
+        }
+        if !hinged.hinges.is_empty() && crate::last_switch("cluster-view") == Some(true) {
+            let owners = mesh.object_ids.iter().filter(|&&id| hinged.owns(id)).count();
+            eprintln!("startup: Nanite hinged cutouts {owners} exact camera candidates");
+        }
+        mesh
     } else {
         let cook = if shared {
             cluster_geometry::cook_shared_cached
@@ -818,7 +855,7 @@ mod tests {
         entries.push(GpuObject { min: [144.; 3], max: [145.; 3], base_vertex: 1, ..row });
         let selected = rank_checked(
             &entries, [128.; 2], 12, MAX_PARENTS * CITY_RESERVE,
-            |_, _| true, |o| cluster_geometry::rigid_source_supported(&vertices, &indices, o),
+            |_, _| true, |_, o| cluster_geometry::rigid_source_supported(&vertices, &indices, o),
         );
         assert_eq!(selected, [id]);
         let cooked = cluster_geometry::cook_nanite_cached(

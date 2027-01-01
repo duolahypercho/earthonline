@@ -366,7 +366,7 @@ pub(crate) fn transform_garage_panel(g: &DynamicGarageDoor, panel_idx: usize, op
         .collect()
 }
 
-fn rotate_span_y(span: &DynamicVertSpan, pivot: Vec3, angle_rad: f32) -> Vec<Vertex> {
+pub(crate) fn rotate_span_y(span: &DynamicVertSpan, pivot: Vec3, angle_rad: f32) -> Vec<Vertex> {
     if angle_rad.abs() < 1e-5 {
         return span.rest.clone();
     }
