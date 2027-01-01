@@ -372,6 +372,13 @@ pub(crate) fn prepare(
             cooked_parents: cooked.object_ids.clone(),
         });
     }
+    // The full per-object record is useful once, before upload. Keep only
+    // the aggregate with the frame statistics. Never fault fine pages in.
+    if nanite_pages && shared && crate::last_switch("cluster-view") == Some(true)
+        && let Some(audit) = cooked.audit_boundaries(&s.vertices, &s.indices, &s.objects)
+    {
+        eprintln!("startup: cluster cut boundaries {audit}");
+    }
     let active = cooked.page_report.nanite_lod && shared;
     cooked.displacement = world.authored.materials.displacement_stats(
         &s.objects, if active { &cooked.object_ids } else { &[] },

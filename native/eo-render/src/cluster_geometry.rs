@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+mod boundary;
 pub mod brick;
 mod disk_pages;
 pub(crate) mod fine_reads;
@@ -79,6 +80,7 @@ pub struct KitConfig {
 /// timings describe this launch only and are never serialized with pages.
 #[derive(Default, Debug, Clone, Copy)]
 pub(crate) struct GraphCook {
+    boundaries: Option<boundary::Summary>,
     build: Option<std::time::Duration>,
     partition: Option<std::time::Duration>,
     parents: u32,
@@ -114,6 +116,7 @@ impl GraphCook {
         let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.;
         serde_json::json!({
             "state": state, "parents": self.parents, "roots": self.roots,
+            "boundary_audit": self.boundaries.map(boundary::Summary::json),
             "source_triangles": self.original_triangles, "root_triangles": self.root_triangles,
             "max_root_error_bound_m": self.max_error_m,
             "build_ms": self.build.map(ms), "partition_ms": self.partition.map(ms),
