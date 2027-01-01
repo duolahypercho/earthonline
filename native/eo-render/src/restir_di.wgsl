@@ -331,7 +331,13 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
     if (d2 >= rng * rng) {
         return vec3<f32>(0.0);
     }
+// sf:SOURCE_LIGHTING+
+    // The clustered source attenuates at no less than 20 cm. A second,
+    // larger floor loses half of the admitted light near a point emitter.
+    let d2c = max(d2, 0.04);
+// sf:SOURCE_LIGHTING-
     let d2c = max(d2, 0.08);
+// sf:end
     let dist = sqrt(max(d2, 1e-8));
     let l = dv / dist;
     let is_neon = li.kind == RT_NEON_LIGHT_KIND;
@@ -399,8 +405,9 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
     let min_shape = 0.001;
 // sf:end
 // sf:SOURCE_LIGHTING+
-    // A large distant bay can have a small projected angle but high radiance.
-    if (shape <= select(min_shape, 0., is_shop)) {
+    // The clustered route hands over positive lobes through the cone edge,
+    // including bright spots whose angular factor alone is small.
+    if (shape <= 0.) {
 // sf:SOURCE_LIGHTING-
     if (shape <= min_shape) {
 // sf:end

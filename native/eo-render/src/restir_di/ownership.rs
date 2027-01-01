@@ -314,13 +314,31 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     let rgb = rdi_eval_irradiance(vec3f(0.), n, li);
     let y = rdi_eval_p_hat(vec3f(0.), n, .5, li);
     results[2u*slot] = vec4f(rgb, y);
-    results[2u*slot+1u] = vec4f(0.);
+    // Kind 3 points use the same d² floor and soft cone as the clustered
+    // source. Control the normal separately from the lamp's cone angle.
+    rated = false;
+    let z = array(.1, .2, .25, .5, 1., 2., 3., 20.)[i];
+    let cosine = array(1., 1., 1., .01, .5, 0., -1., 1.)[i];
+    let axis = vec3f(-cosine, sqrt(1. - cosine * cosine), 0.);
+    let spot = RtLocalLight(vec3f(z,0.,0.), 2., vec3f(1.,.5,.25), 20., axis, 0., 1., 3u, 0., 0.);
+    let front = vec3f(1.,0.,0.);
+    results[2u*slot+1u] = vec4f(rdi_eval_irradiance(vec3f(0.), front, spot),
+        rdi_eval_p_hat(vec3f(0.), front, .5, spot));
 }}
 "#);
     let rows = crate::metal_energy_tests::read_grid(probe, 8, 2).expect("GPU readback required");
     assert_eq!(rows.len(), 16);
     for (slot, row) in rows.iter().enumerate() {
         let i = slot % 8;
+        let z: f64 = [0.1, 0.2, 0.25, 0.5, 1., 2., 3., 20.][i];
+        let c: f64 = [1., 1., 1., 0.01, 0.5, 0., 0., 1.][i];
+        let cone = c * c * (3. - 2. * c);
+        let spot = 2. * cone * (1. - (z / 20.).powi(4)).powi(2) / (z * z).max(0.04);
+        for (value, ratio) in row[4..].iter().zip([1., 0.5, 0.25, 0.5]) {
+            let expected = spot * ratio;
+            assert!((f64::from(*value) - expected).abs() <= expected * 0.0001,
+                "native point {slot} got {value} expected {expected}");
+        }
         let d: f64 = [0.1, 2., 2.5, 1., 20., 1., 2., 200.][i];
         let facing = match i {
             3..=5 => 0.,
