@@ -1,0 +1,52 @@
+{
+  "author": "Quixel Megascans",
+  "bytes": 1398096,
+  "cook": "cargo run --release -p eo-assets --example lawn_soil -- --quixel",
+  "file": "lawn-leaves-1024.bc7",
+  "inputs": [
+    {
+      "file": "Grass_Clumps_rbdoo_Raw_4K_Normal.exr",
+      "sha256": "6f71d8b97d8d1594d2b1c3d0e3606d3aca4268ce128b06fe3e940f8f2f20a863",
+      "url": "https://www.fab.com/listings/d22b2fc3-9389-4d39-894c-5369a7e49ddf"
+    },
+    {
+      "file": "Grass_Clumps_rbdoo_Raw_4K_Opacity.exr",
+      "sha256": "b92d5a343a94747dc74476aa76ae0c5f291b2d19c222e1b82a5dba52e965fcc5",
+      "url": "https://www.fab.com/listings/d22b2fc3-9389-4d39-894c-5369a7e49ddf"
+    },
+    {
+      "file": "Grass_Clumps_rbdoo_Raw_4K_BaseColor.exr",
+      "sha256": "29b593bbafd4822efe3c45bbc48580618feee2b465b5b6040219b23d20ab7df0",
+      "url": "https://www.fab.com/listings/d22b2fc3-9389-4d39-894c-5369a7e49ddf"
+    },
+    {
+      "file": "Grass_Clumps_rbdoo_Raw_4K_Roughness.exr",
+      "sha256": "6c4f28dad3e6327e6d105b14e7e1050a2e4ec231a40a7994be7c12f3e675299d",
+      "url": "https://www.fab.com/listings/d22b2fc3-9389-4d39-894c-5369a7e49ddf"
+    },
+    {
+      "file": "Clover_Varieties_rbpof_Raw_4K_Normal.exr",
+      "sha256": "5f906a6c5830c105c1a7f52e964a01ee64c6d18cf4e9bfbb5772d5c0c5690978",
+      "url": "https://www.fab.com/listings/8747f1bc-1309-45f1-bf82-8d82338e9e61"
+    },
+    {
+      "file": "Clover_Varieties_rbpof_Raw_4K_Opacity.exr",
+      "sha256": "61d729b86b1516aa2aa24be2897c085165e9366daa28ab5c66cad224f647b817",
+      "url": "https://www.fab.com/listings/8747f1bc-1309-45f1-bf82-8d82338e9e61"
+    },
+    {
+      "file": "Clover_Varieties_rbpof_Raw_4K_BaseColor.exr",
+      "sha256": "22120c518c42b99275e4594ad20c9dbc9c582c5c864e623ff1ed2240f806e74a",
+      "url": "https://www.fab.com/listings/8747f1bc-1309-45f1-bf82-8d82338e9e61"
+    },
+    {
+      "file": "Clover_Varieties_rbpof_Raw_4K_Roughness.exr",
+      "sha256": "00adb8c7a50d8238e739ff42f75b4b31719b7af4f7bafab4f07d5b319803d273",
+      "url": "https://www.fab.com/listings/8747f1bc-1309-45f1-bf82-8d82338e9e61"
+    }
+  ],
+  "layout": "4096-square EXRs. Eight blade strips and eight leaflets. Linear BC7 relative green, roughness, tangent XY. 1024 through 4.",
+  "license": "Fab Standard License",
+  "license_url": "https://www.fab.com/eula",
+  "sha256": "130476c88cae1ca3a88231d3bbc908a230f6102a9f198a7e2fcef5b6f8710eea"
+}

@@ -33,53 +33,10 @@ fn main() -> Result<()> {
             pixel[3] = h[0];
         }
     }
-    // Filter RGB in linear light. Height is linear in the alpha channel.
-    let linear: [f32; 256] = std::array::from_fn(|i| {
-        let v = i as f32 / 255.;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    let mut out = Vec::with_capacity(SIDE * SIDE * 4 / 3);
-    let mut size = SIDE;
-    while size >= 4 {
-        out.extend(bc::bc7_rgba(&rgba, size as u32, size as u32));
-        if size == 4 {
-            break;
-        }
-        // The next mip always fits behind the read cursor.
-        for y in 0..size / 2 {
-            for x in 0..size / 2 {
-                let a = 8 * (y * size + x);
-                for c in 0..4 {
-                    let sum = [a, a + 4, a + 4 * size, a + 4 * size + 4]
-                        .map(|i| {
-                            let v = rgba[i + c];
-                            if c == 3 {
-                                v as f32 / 255.
-                            } else {
-                                linear[v as usize]
-                            }
-                        })
-                        .into_iter()
-                        .sum::<f32>()
-                        * 0.25;
-                    let v = if c == 3 {
-                        sum
-                    } else if sum <= 0.0031308 {
-                        sum * 12.92
-                    } else {
-                        1.055 * sum.powf(1. / 2.4) - 0.055
-                    };
-                    rgba[4 * (y * (size / 2) + x) + c] = (v * 255.).round() as u8;
-                }
-            }
-        }
-        size /= 2;
-        rgba.truncate(size * size * 4);
+    if std::env::args().any(|a| a == "--quixel") {
+        return quixel::cook(&dir, rgba, inputs);
     }
+    let out = mip_chain(rgba, SIDE, true);
     let file = "park-dirt-8192.bc7";
     let record = json!({
         "source":"https://polyhaven.com/a/park_dirt","author":"Christopher Melani / Poly Haven",
@@ -101,4 +58,58 @@ fn main() -> Result<()> {
     }
     println!("{file} {}", record["sha256"]);
     Ok(())
+}
+
+#[path = "lawn_soil/quixel.rs"]
+mod quixel;
+
+fn mip_chain(mut rgba: Vec<u8>, side: usize, srgb: bool) -> Vec<u8> {
+    // Filter RGB in linear light. Height is linear in the alpha channel.
+    let linear: [f32; 256] = std::array::from_fn(|i| {
+        let v = i as f32 / 255.;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    let mut out = Vec::with_capacity(side * side * 4 / 3);
+    let mut size = side;
+    while size >= 4 {
+        out.extend(bc::bc7_rgba(&rgba, size as u32, size as u32));
+        if size == 4 {
+            break;
+        }
+        // The next mip always fits behind the read cursor.
+        for y in 0..size / 2 {
+            for x in 0..size / 2 {
+                let a = 8 * (y * size + x);
+                for c in 0..4 {
+                    let sum = [a, a + 4, a + 4 * size, a + 4 * size + 4]
+                        .map(|i| {
+                            let v = rgba[i + c];
+                            if !srgb || c == 3 {
+                                v as f32 / 255.
+                            } else {
+                                linear[v as usize]
+                            }
+                        })
+                        .into_iter()
+                        .sum::<f32>()
+                        * 0.25;
+                    let v = if !srgb || c == 3 {
+                        sum
+                    } else if sum <= 0.0031308 {
+                        sum * 12.92
+                    } else {
+                        1.055 * sum.powf(1. / 2.4) - 0.055
+                    };
+                    rgba[4 * (y * (size / 2) + x) + c] = (v * 255.).round() as u8;
+                }
+            }
+        }
+        size /= 2;
+        rgba.truncate(size * size * 4);
+    }
+    out
 }

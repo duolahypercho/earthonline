@@ -1,0 +1,49 @@
+{
+  "author": "Quixel Megascans",
+  "bytes": 89478480,
+  "cook": "cargo run --release -p eo-assets --example lawn_soil -- --quixel",
+  "file": "lawn-turf-8192.bc7",
+  "inputs": [
+    {
+      "author": "Christopher Melani / Poly Haven",
+      "inputs": [
+        {
+          "file": "park_dirt_diff_8k.jpg",
+          "sha256": "8561fd52ddcb454a18f7ca692d0796fb1fe70a55567400a6179872beec84f57e",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/8k/park_dirt/park_dirt_diff_8k.jpg"
+        },
+        {
+          "file": "park_dirt_disp_8k.jpg",
+          "sha256": "875af4133278196b5d59be4f2d59322505fcfee182319b6c2a0fab63057c6f0b",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/8k/park_dirt/park_dirt_disp_8k.jpg"
+        }
+      ],
+      "license": "CC0-1.0",
+      "source": "https://polyhaven.com/a/park_dirt"
+    },
+    {
+      "file": "Grass_Lawn_sfklehwa_8K_BaseColor.jpg",
+      "sha256": "999cde009ad9969368ce1ee6cbb066aee4213aa20c35f627873e765d59b59ebd",
+      "url": "https://www.fab.com/listings/7c3a681a-2833-4d6e-a749-af3264f024cd"
+    },
+    {
+      "file": "Grass_Lawn_sfklehwa_8K_Displacement.jpg",
+      "sha256": "98700f785e568fc385d27c9c0eb74e7f85648c9c2158dc0fced4d07109b3bab8",
+      "url": "https://www.fab.com/listings/7c3a681a-2833-4d6e-a749-af3264f024cd"
+    },
+    {
+      "file": "Clover_vlzlbjon_8K_BaseColor.jpg",
+      "sha256": "6052d9aea9dd9e6b49d38e9e603af5151ed849e29e069f6486e4bb98f1c3a98a",
+      "url": "https://www.fab.com/listings/85f9bb9b-e583-4e5c-9cfa-347b74ea73ca"
+    },
+    {
+      "file": "Clover_vlzlbjon_8K_Displacement.jpg",
+      "sha256": "6a06bc131934982cd6103a1ccfff414dfcd83b1fc5f4620b77edac27e3625ba0",
+      "url": "https://www.fab.com/listings/85f9bb9b-e583-4e5c-9cfa-347b74ea73ca"
+    }
+  ],
+  "layout": "2 m lawn, clover and exposed park dirt. BC7 sRGB base color with linear displacement. 8192 through 4.",
+  "license": "Fab Standard License",
+  "license_url": "https://www.fab.com/eula",
+  "sha256": "33bea128a48a02b9b3d686acd5e5bbcc91fd6cb2fb70ba80a948a8a764ef76f3"
+}

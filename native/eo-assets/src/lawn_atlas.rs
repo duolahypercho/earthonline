@@ -7,6 +7,10 @@ pub const SET: eo_data::external::Set = eo_data::external::Set {
     env: "EO_LAWN_DETAIL_ROOT",
     dir: "lawn-detail",
 };
+pub const TURF_FILE: &str = "lawn-turf-8192.bc7";
+pub const LEAF_FILE: &str = "lawn-leaves-1024.bc7";
+pub const LEAF_SIDE: u32 = 1024;
+pub const LEAF_LEVELS: u32 = 9;
 pub const FILE: &str = "detail-2048.bc7";
 pub const SOIL_FILE: &str = "park-dirt-8192.bc7";
 pub const SOIL_SIDE: u32 = 8192;
@@ -45,6 +49,26 @@ pub fn load_soil(root: &Path) -> Result<Vec<u8>> {
     )
 }
 
+pub fn load_turf(root: &Path) -> Result<Vec<u8>> {
+    read_chain(
+        root,
+        TURF_FILE,
+        SOIL_SIDE,
+        SOIL_LEVELS,
+        include_str!("../../assets/lawn-turf-8192.provenance.json"),
+    )
+}
+
+pub fn load_leaves(root: &Path) -> Result<Vec<u8>> {
+    read_chain(
+        root,
+        LEAF_FILE,
+        LEAF_SIDE,
+        LEAF_LEVELS,
+        include_str!("../../assets/lawn-leaves-1024.provenance.json"),
+    )
+}
+
 fn read_chain(root: &Path, file: &str, side: u32, levels: u32, manifest: &str) -> Result<Vec<u8>> {
     let record: serde_json::Value = serde_json::from_str(manifest)?;
     // One 16-byte block per 4x4 texels, ending at one complete block.
@@ -67,6 +91,23 @@ fn read_chain(root: &Path, file: &str, side: u32, levels: u32, manifest: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lawn_atlas_checks_local_scans_and_missing_content() {
+        for (file, load, size) in [
+            (
+                TURF_FILE,
+                load_turf as fn(&Path) -> Result<Vec<u8>>,
+                89_478_480,
+            ),
+            (LEAF_FILE, load_leaves, 1_398_096),
+        ] {
+            assert!(load(Path::new("tests/no-lawn-here")).is_err());
+            if let Some(root) = SET.root().filter(|dir| dir.join(file).exists()) {
+                assert_eq!(load(&root).unwrap().len(), size);
+            }
+        }
+    }
 
     #[test]
     fn lawn_atlas_soil_verifies_complete_mips_or_falls_back() {
