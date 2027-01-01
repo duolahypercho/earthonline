@@ -10,6 +10,7 @@ use std::{
 struct Bindings {
     limits: [u32; 16],
     pixels: Buffer,
+    diagnostics: bool,
     vertices: Option<Buffer>,
     compute: [wgpu::BindGroup; 4],
     camera: wgpu::BindGroup,
@@ -70,7 +71,12 @@ impl Shading {
         words = words.checked_add((n - raster.slots.len() as u32).checked_mul(128)?)?;
         // One exact paint value per contributing slot, addressed from the
         // end. Published per-object offsets and face keys stay unchanged.
-        let ownership = Ownership::new(d, count, words.checked_add(n.checked_mul(4)?)?)?;
+        // The final word optionally points into this frame's paint counters.
+        let ownership = Ownership::new(
+            d,
+            count,
+            words.checked_add(n.checked_mul(4)?)?.checked_add(1)?,
+        )?;
         let mut seen = HashSet::new();
         let mut groups = raster
             .slots
@@ -156,6 +162,7 @@ impl Shading {
         view: &VisibilityView,
         bounds: [u32; 16],
         vertices: Option<&Buffer>,
+        diagnostics: bool,
     ) -> Bindings {
         let [offset, delta, word] = self.info;
         let mut words = [0u32; 24];
@@ -163,6 +170,9 @@ impl Shading {
         words[4..20].copy_from_slice(&bounds);
         words[20] = self.ownership.object_count;
         words[21] = u32::from(vertices.is_some());
+        if diagnostics {
+            words[22] = word + 7;
+        }
         let info = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Nanite material input ranges"),
             contents: bytemuck::cast_slice(&words),
@@ -194,15 +204,18 @@ impl Shading {
             })
         };
         let check = group(&self.check, &[0, 2, 10]);
-        let mark = group(&self.mark, &[0, 1, 2, 3, 4]);
+        let mark = group(&self.mark, &[0, 1, 2, 3, 4, 5, 6, 9]);
         let start = group(&self.start, &[0, 2, 5, 6, 7, 9, 10, 11]);
         let emit = group(&self.emit, &[0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         Bindings {
             pixels: view.pixels.clone(),
+            diagnostics,
             vertices: vertices.cloned(),
             limits: bounds,
             compute: [check, mark, start, emit],
-            camera: self.ownership.bind(d, &view.pixels),
+            camera: self
+                .ownership
+                .bind(d, &view.pixels, diagnostics.then_some(&self.refs[5])),
         }
     }
 
@@ -227,9 +240,10 @@ impl Shading {
         view: &VisibilityView,
         bounds: [u32; 16],
     ) {
-        self.encode_materials(d, enc, view, bounds, None);
+        self.encode_materials(d, enc, view, bounds, None, false);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::cluster_draw) fn encode_materials(
         &self,
         d: &wgpu::Device,
@@ -237,6 +251,7 @@ impl Shading {
         view: &VisibilityView,
         bounds: [u32; 16],
         vertices: Option<&Buffer>,
+        diagnostics: bool,
     ) {
         let vertices = vertices.filter(|v| {
             v.usage().contains(Usage::STORAGE)
@@ -245,9 +260,12 @@ impl Shading {
         let active = view.slots.len() as u32;
         let mut cached = self.bindings.lock().unwrap();
         if cached.as_ref().is_none_or(|b| {
-            b.limits != bounds || b.pixels != view.pixels || b.vertices.as_ref() != vertices
+            b.limits != bounds
+                || b.pixels != view.pixels
+                || b.vertices.as_ref() != vertices
+                || b.diagnostics != diagnostics
         }) {
-            *cached = Some(self.bindings(d, view, bounds, vertices));
+            *cached = Some(self.bindings(d, view, bounds, vertices, diagnostics));
         }
         let [check, mark, start, emit] = &cached.as_ref().unwrap().compute;
         self.ownership.clear(enc);

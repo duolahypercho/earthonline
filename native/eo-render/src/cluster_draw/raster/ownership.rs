@@ -8,6 +8,7 @@ pub(in crate::cluster_draw) struct Ownership {
     pub(in crate::cluster_draw) object_count: u32,
     pub(in crate::cluster_draw) layout: BindGroupLayout,
     pub(in crate::cluster_draw) empty: BindGroup,
+    disabled: Buffer,
 }
 
 impl Ownership {
@@ -18,7 +19,7 @@ impl Ownership {
             > limits
                 .max_storage_buffer_binding_size
                 .min(limits.max_buffer_size)
-            || limits.max_storage_buffers_per_shader_stage < 9
+            || limits.max_storage_buffers_per_shader_stage < 10
         {
             return None;
         }
@@ -30,11 +31,13 @@ impl Ownership {
         });
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Nanite camera visibility"),
-            entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
+            entries: &[0, 1, 2].map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    ty: wgpu::BufferBindingType::Storage {
+                        read_only: binding != 2,
+                    },
                     has_dynamic_offset: false,
                     min_binding_size: None,
                 },
@@ -49,17 +52,32 @@ impl Ownership {
             usage: Usage::STORAGE,
             mapped_at_creation: false,
         });
-        let empty = bindings(d, &layout, &zero, &zero);
+        // The one-word binding disables fragment accounting. Bind a
+        // distinct resource so the writable slot cannot alias a reader.
+        let disabled = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Nanite paint counters disabled"),
+            size: 4,
+            usage: Usage::STORAGE,
+            mapped_at_creation: false,
+        });
+        let empty = bindings(d, &layout, &zero, &zero, &disabled);
         Some(Self {
             data,
             object_count,
             layout,
             empty,
+            disabled,
         })
     }
 
-    pub(super) fn bind(&self, d: &Device, pixels: &Buffer) -> BindGroup {
-        bindings(d, &self.layout, pixels, &self.data)
+    pub(super) fn bind(&self, d: &Device, pixels: &Buffer, feedback: Option<&Buffer>) -> BindGroup {
+        bindings(
+            d,
+            &self.layout,
+            pixels,
+            &self.data,
+            feedback.unwrap_or(&self.disabled),
+        )
     }
 
     pub(super) fn clear(&self, enc: &mut wgpu::CommandEncoder) {
@@ -69,7 +87,13 @@ impl Ownership {
     }
 }
 
-fn bindings(d: &Device, layout: &BindGroupLayout, pixels: &Buffer, owners: &Buffer) -> BindGroup {
+fn bindings(
+    d: &Device,
+    layout: &BindGroupLayout,
+    pixels: &Buffer,
+    owners: &Buffer,
+    feedback: &Buffer,
+) -> BindGroup {
     d.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Nanite camera ownership"),
         layout,
@@ -81,6 +105,10 @@ fn bindings(d: &Device, layout: &BindGroupLayout, pixels: &Buffer, owners: &Buff
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: owners.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: feedback.as_entire_binding(),
             },
         ],
     })
@@ -110,9 +138,15 @@ pub(crate) fn source(mut src: String) -> String {
     }
     // Keep the ordinary expression in unguarded shaders. The optional kit
     // paint branch can be absent from specialized material variants.
+    // Sign paint comes from its field. Never evaluate the encoded UV
+    // bytes as a kit paint before overwriting them in the sign branch.
+    let src = src.replace(
+        "if (kit_object) {\n        vcol = pow(in.color, vec3<f32>(2.2));",
+        "if (kit_object && !sgn_on) {\n        vcol = pow(in.color, vec3<f32>(2.2));",
+    );
     let src = src.replace(
         "vcol = pow(in.color, vec3<f32>(2.2));",
-        "vcol = nanite_kit_paint(in.color).rgb;",
+        "let resolved_kit_paint = nanite_kit_paint(in.color); vcol = resolved_kit_paint.rgb;",
     );
     format!(
         "enable primitive_index;\n{src}\n{}",

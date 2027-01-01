@@ -317,6 +317,7 @@ fn fs_ids(in: VOut) -> @location(0) vec2u {
 }
 "#;
 
+mod camera_paint;
 mod one_shade;
 
 // Two paint runs. When these faces share a visibility slot the second
@@ -340,7 +341,14 @@ fn paint_probe() -> String {
             r#"
     var vcol = vec3f(0.);
     vcol = pow(in.color, vec3<f32>(2.2));
-    let result = nanite_kit_paint(in.color);
+    // Reuse the return value from the actual city substitution. Count
+    // routed visits even on the row later covered by an ordinary draw.
+    let result = resolved_kit_paint;
+    if (nanite_paint_slot != 0u) {
+        let pixel = u32(in.clip.y) * nanite_owners[1] + u32(in.clip.x);
+        let start = nanite_owners[arrayLength(&nanite_owners) - 1u];
+        atomicAdd(&nanite_feedback[start + 5u + pixel], 1u);
+    }
     let reference = pow(in.color, vec3f(2.2));
     if (any(vcol != reference) || any(result.rgb != reference)) { return vec2u(0u); }
     return vec2u(256u * in.object + in.face, in.material | (u32(result.a) << 31u));"#,
@@ -562,7 +570,7 @@ fn compare_ownership(evaluate: bool, paint: bool) {
             ObjectKind::Model
         };
         let objects = [GpuObject::new(kind, [0.; 3], [1.; 3], 0, 0, 0); 4];
-        let feedback = storage(&[0; WORD + 7], Usage::COPY_SRC);
+        let feedback = storage(&[0; WORD + 12 + (W * H) as usize], Usage::COPY_SRC);
         let shading = Shading::new(
             d,
             &raster,
@@ -605,7 +613,7 @@ fn compare_ownership(evaluate: bool, paint: bool) {
                 if mode == "overflow" {
                     bounds[0] = 0;
                 }
-                shading.encode_materials(d, &mut enc, &view, bounds, paint.then_some(&vb));
+                shading.encode_materials(d, &mut enc, &view, bounds, paint.then_some(&vb), paint);
             }
             let ids = view.ids.create_view(&Default::default());
             let depth = view.depth.create_view(&Default::default());
@@ -654,7 +662,13 @@ fn compare_ownership(evaluate: bool, paint: bool) {
                 one_shade::evaluate(d, &mut enc, &view, &raster, &indices, &staging, 2 * plane);
             }
             if paint {
-                enc.copy_buffer_to_buffer(&feedback, (WORD as u64 + 6) * 4, &staging, 2 * plane, 4);
+                enc.copy_buffer_to_buffer(
+                    &feedback,
+                    (WORD as u64 + 6) * 4,
+                    &staging,
+                    2 * plane,
+                    4 * u64::from(6 + W * H),
+                );
             }
             enc.copy_buffer_to_buffer(&view.pixels, 0, &staging, 0, u64::from(W * H * 8));
             enc.copy_texture_to_buffer(
@@ -677,7 +691,22 @@ fn compare_ownership(evaluate: bool, paint: bool) {
             let bytes = crate::read_mapped(&ctx, &staging).unwrap();
             let actual: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
             if paint {
-                let decoded = actual[(2 * plane / 4) as usize];
+                let base = (2 * plane / 4) as usize;
+                let decoded = actual[base];
+                let expected = if mode == "active" {
+                    let cached = if split { W } else { 5 } * H;
+                    [1, W * H, cached, W * H - cached, W]
+                } else {
+                    [0; 5]
+                };
+                assert_eq!(actual[base + 1..base + 6], expected, "{mode} split={split}");
+                for i in 0..(W * H) as usize {
+                    assert_eq!(
+                        actual[base + 6 + i],
+                        u32::from(mode == "active"),
+                        "paint visits at pixel {i} in {mode} split={split}"
+                    );
+                }
                 assert_eq!(
                     decoded,
                     if mode == "active" { count } else { 0 },

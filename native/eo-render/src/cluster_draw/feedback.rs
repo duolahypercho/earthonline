@@ -104,6 +104,7 @@ impl super::ClusterDraw {
             "tiny_samples": source.shading_active.then_some(n.tiny_samples),
             "hybrid_passes": source.shading_active.then_some(n.hybrid_passes),
             "kit_paint_decodes": source.shading_active.then_some(n.kit_paint_decodes),
+            "kit_paint_samples": source.shading_active.then(|| n.kit_paint_samples()).flatten(),
             "tessellated_patches": self.adaptive_charts.then_some(n.tessellated_patches),
             "tessellated_triangles": self.adaptive_charts.then_some(n.tessellated_triangles),
             "visited": source.traversal.then_some(n.visited),
@@ -202,6 +203,7 @@ impl ClusterStats {
             runtime["tiny_samples"] = Value::Null;
             runtime["hybrid_passes"] = Value::Null;
             runtime["kit_paint_decodes"] = Value::Null;
+            runtime["kit_paint_samples"] = Value::Null;
         } else {
             runtime["raster_path"] = json!(if self.nanite.hybrid_passes == 0 {
                 "hardware_only"
@@ -295,7 +297,10 @@ mod tests {
         s.submit_feedback(source, false);
         assert!(s.nanite_runtime()["tessellated_triangles"].is_null());
         assert!(s.accept_feedback(1, 0, source));
-        s.nanite.read(&[0, 0, 0, 0, 0, 0, 0, 32, 80, 0, 0, 0, 0, 0, 0]);
+        let mut counts = [0; super::super::traversal::FEEDBACK];
+        let patches = counts.len() - 8;
+        counts[patches..patches + 2].copy_from_slice(&[32, 80]);
+        s.nanite.read(&counts);
         let sample = s.nanite_runtime();
         assert_eq!(sample["feedback"]["state"], "measured");
         assert_eq!(sample["tessellated_patches"], 32);
@@ -304,6 +309,34 @@ mod tests {
         s.submit_feedback(frame(10), true);
         assert!(s.nanite_runtime()["tessellated_patches"].is_null());
         assert!(s.nanite_runtime()["tessellated_triangles"].is_null());
+    }
+
+    #[test]
+    fn nanite_feedback_kit_paint_requires_measured_camera() {
+        let mut s = stats();
+        let mut counts = [0; super::super::traversal::FEEDBACK];
+        counts[6..12].copy_from_slice(&[2, 1, 80, 63, 17, 31]);
+        s.submit_feedback(frame(1), false);
+        assert!(s.accept_feedback(1, 0, frame(1)));
+        s.nanite.read(&counts);
+        let sample = s.nanite_runtime();
+        assert_eq!(sample["kit_paint_decodes"], 2);
+        let paint = &sample["kit_paint_samples"];
+        assert_eq!(paint["visible"], 80);
+        assert_eq!(paint["compute_reads"], 63);
+        assert_eq!(paint["fragment_decodes"], 17);
+        assert_eq!(paint["ordinary_decodes"], 31);
+        s.submit_feedback(frame(2), true);
+        assert!(s.nanite_runtime()["kit_paint_samples"].is_null());
+        let bypass = Source { shading_active: false, ..frame(3) };
+        s.submit_feedback(bypass, false);
+        assert!(s.accept_feedback(3, 1, bypass));
+        assert!(s.nanite_runtime()["kit_paint_samples"].is_null());
+        counts[7] = 0;
+        s.submit_feedback(frame(4), false);
+        assert!(s.accept_feedback(4, 2, frame(4)));
+        s.nanite.read(&counts);
+        assert!(s.nanite_runtime()["kit_paint_samples"].is_null());
     }
 
     #[test]

@@ -27,12 +27,22 @@ struct Info {
 // paint once and preserve its exact source bytes. The opaque shader still
 // receives all interpolated varyings and checks for mismatches before use.
 fn decode_paint(slot: u32, base: u32, src: u32) {
-    let dst = arrayLength(&ownership) - (slot + 1u) * 4u;
+    let dst = arrayLength(&ownership) - 1u - (slot + 1u) * 4u;
     ownership[dst] = 0u;
     if (info.scene.y == 0u) { return; }
-    let vertex = indices[src] + slots[base + 3u];
-    if (vertex >= arrayLength(&vertices) / 5u) { return; }
-    let raw = vertices[vertex * 5u + 4u];
+    // An interpolated paint has no constant material value. Do not
+    // evaluate one corner in compute and then redo it in the fragment.
+    let offset = slots[base + 3u];
+    var raw = 0u;
+    for (var i = 0u; i < 3u; i++) {
+        let index = indices[src + i];
+        let vertex = index + offset;
+        if (select(vertex < index, vertex > index, bitcast<i32>(offset) < 0) ||
+            vertex >= arrayLength(&vertices) / 5u) { return; }
+        let color = vertices[vertex * 5u + 4u];
+        if (i != 0u && color != raw) { return; }
+        raw = color;
+    }
     let paint = pow(unpack4x8unorm(raw).rgb, vec3f(2.2));
     ownership[dst] = 0x01000000u | (raw & 0x00ffffffu);
     ownership[dst + 1u] = bitcast<u32>(paint.r);
@@ -69,6 +79,14 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
     let cmd = info.draw_offset + 5u * hit.x;
     if (slots[cmd + 1u] != 1u || slots[cmd + 4u] != hit.x ||
         draw_material(hit.x, hit.y, slots[cmd] / 3u) == 0xffffffffu) { return; }
+    // A late occlusion pass can see early hits. Count only objects
+    // publishing a camera route in this pass, before material execution.
+    if (info.scene.z != 0u && atomicLoad(&masks[overflow_word()]) == 0u) {
+        let owner = eligible[hit.x];
+        if ((owner.y & 255u) == 7u && routes[owner.x] >= 2u) {
+            atomicAdd(&feedback[info.scene.z + 1u], 1u);
+        }
+    }
     atomicOr(&masks[4u * hit.x + hit.y / 32u], 1u << (hit.y % 32u));
 }
 
@@ -80,6 +98,8 @@ fn start_ranges(@builtin(global_invocation_id) id: vec3u) {
     if (id.x == 0u) {
         ownership[0] = info.scene.x;
         ownership[1] = info.width;
+        ownership[arrayLength(&ownership) - 1u] = info.scene.z;
+        if (info.scene.z != 0u) { atomicStore(&feedback[info.scene.z], 1u); }
     }
     let item = eligible[id.x];
     if ((item.y & 0x100u) == 0u) { return; }

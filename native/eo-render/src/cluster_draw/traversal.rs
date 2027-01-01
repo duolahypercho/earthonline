@@ -13,9 +13,10 @@ use eo_farshore::half::f16;
 use std::collections::BTreeMap;
 use wgpu::util::DeviceExt;
 
-// Two material counts, four hybrid raster counts, one paint count,
-// two tessellation counts, two split-group counts and four traversal counts.
-pub(super) const FEEDBACK: usize = 15;
+// Two material counts, four hybrid raster counts, one slot decode count,
+// five optional kit paint diagnostics, two tessellation counts, two split-group
+// counts and four traversal counts. The final eight use end-relative offsets.
+pub(super) const FEEDBACK: usize = 20;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NaniteStats {
@@ -40,6 +41,11 @@ pub struct NaniteStats {
     pub tiny_samples: u32,
     pub hybrid_passes: u32,
     pub kit_paint_decodes: u32,
+    pub kit_paint_measured: u32,
+    pub kit_visible_samples: u32,
+    pub kit_compute_reads: u32,
+    pub kit_fragment_decodes: u32,
+    pub kit_ordinary_decodes: u32,
     pub tessellated_patches: u32,
     pub tessellated_triangles: u32,
     pub cross_page_groups: u32,
@@ -49,6 +55,16 @@ pub struct NaniteStats {
 }
 
 impl NaniteStats {
+    pub(super) fn kit_paint_samples(&self) -> Option<serde_json::Value> {
+        (self.kit_paint_measured != 0).then(|| serde_json::json!({
+            "visible": self.kit_visible_samples,
+            "compute_reads": self.kit_compute_reads,
+            "fragment_decodes": self.kit_fragment_decodes,
+            "ordinary_decodes": self.kit_ordinary_decodes,
+            "scope": "Routed kit visibility before city depth, paint consumers in the opaque shader and separate unowned paint. Excludes texture and lighting evaluation."
+        }))
+    }
+
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({
             "streaming":self.streaming, "compressed_clusters":self.compressed_clusters,
@@ -78,6 +94,7 @@ impl NaniteStats {
             "tiny_triangles":self.tiny_triangles, "hardware_triangles":self.hardware_triangles,
             "tiny_samples":self.tiny_samples, "hybrid_passes": self.hybrid_passes,
             "kit_paint_decodes":self.kit_paint_decodes,
+            "kit_paint_samples":self.kit_paint_samples(),
             "tessellated_patches":self.tessellated_patches,
             "tessellated_triangles":self.tessellated_triangles,
             "cross_page_groups":self.cross_page_groups,
@@ -89,7 +106,9 @@ impl NaniteStats {
     pub(super) fn read(&mut self, counts: &[u32]) {
         [self.visibility_input, self.shading_triangles,
             self.tiny_triangles, self.hardware_triangles, self.tiny_samples, self.hybrid_passes,
-            self.kit_paint_decodes, self.tessellated_patches, self.tessellated_triangles,
+            self.kit_paint_decodes, self.kit_paint_measured, self.kit_visible_samples,
+            self.kit_compute_reads, self.kit_fragment_decodes, self.kit_ordinary_decodes,
+            self.tessellated_patches, self.tessellated_triangles,
             self.cross_page_selected, self.cross_page_fallback,
             self.visited, self.candidates, self.decoded, self.overflow] =
             counts.try_into().expect("fixed traversal counters");
