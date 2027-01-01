@@ -255,7 +255,7 @@ fn check(ctx: &GpuContext, wide: bool, quad: bool) {
         layout: &lighting,
         entries: &[],
     });
-    let upload = |contents, usage| {
+    let upload = |contents: &[u8], usage| {
         d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents,
