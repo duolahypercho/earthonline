@@ -3299,7 +3299,11 @@ impl Renderer {
     fn invalidate_lumen_on_cut(&self, rt_eligible: bool) {
         // Includes explicit region loss and eligible scenes that went
         // empty during update. Standalone DI is independent of Lumen.
-        if !rt_eligible { self.invalidate_ordered_di(); }
+        if !rt_eligible {
+            self.invalidate_ordered_di();
+            // Plain RT mirrors also own camera history and a per-view glass target.
+            if let Some(r) = &self.rt_reflect { r.invalidate_lumen_history(); }
+        }
         if !self.lumen_history_active() { return; }
         let lamps_changed = rt_eligible && self.lumen_lamps.changed(self.look.sky.options().lights);
         if rt_eligible && !lamps_changed && !self.look.sky.is_reset_frame() { return; }
@@ -3313,7 +3317,7 @@ impl Renderer {
         let cause = if !rt_eligible { "region lost" } else if lamps_changed { "lamp switch" } else { "camera cut" };
         cache_log::note("lumen_cut", cause, 1);
         if let Some(gi) = &self.rt_gi { gi.invalidate_lumen_history(); }
-        if let Some(r) = &self.rt_reflect { r.invalidate_lumen_history(); }
+        if rt_eligible && let Some(r) = &self.rt_reflect { r.invalidate_lumen_history(); }
         // A camera-only shot boundary retains world-space cards.
         let region_lost = !rt_eligible || !self.look.sky.history_available();
         if lamps_changed || region_lost {
@@ -6698,14 +6702,14 @@ impl Renderer {
             let normal = gb(rt_composite::GSlot::N);
             let environment = gb(rt_composite::GSlot::C);
             let gi_inputs = self.rt_gi.as_ref().filter(|_| pt.is_none()).zip(normal.as_ref());
+            let reflections_omitted = self.rt_reflect.is_some() && lab::leaves_out(lab::part::REFLECTIONS);
             let reflection_inputs = self.rt_reflect.as_ref()
-                .filter(|_| !pt_spec_ran && !lab::leaves_out(lab::part::REFLECTIONS))
+                .filter(|_| !pt_spec_ran && !reflections_omitted)
                 .and_then(|r| Some((r, normal.as_ref()?, environment.as_ref()?, gb(rt_composite::GSlot::D)?)));
-            // The denoiser also owns temporal history when the optional
-            // screen hierarchy is absent. A skipped frame breaks both.
-            if reflection_inputs.is_none() && let Some(r) = self.rt_reflect.as_ref()
-                .filter(|r| r.lumen_reflections_active() || r.lumen_screen_trace_active()) {
-                r.invalidate_lumen_history();
+            // A skipped trace breaks the denoiser's history and retires this
+            // view's glass target, including when Lumen is off.
+            if reflection_inputs.is_none() && let Some(r) = &self.rt_reflect {
+                r.skip_frame(if pt_spec_ran { "pt_specular" } else if reflections_omitted { "reflections_omitted" } else { "missing_gbuffer" });
             }
             let lumen_screen = self.lumen_depths.as_ref().and_then(|depths| {
                 // A skipped reader's last camera no longer matches the shared
@@ -6779,7 +6783,7 @@ impl Renderer {
             let mut refl_in = self.rt_reflect.as_ref().zip(refl.as_ref()).map(|(p, (r, z))| p.composite_input(r, z));
             let shad_in = self.rt_shadow.as_ref().zip(shad.as_ref()).map(|(sh, (r, z))| sh.composite_input_for_view(r, z, scene.regional));
             let di_in = self.rt_restir_di.as_ref().zip(di.as_ref()).map(|(rdi, (r, z))| rdi.composite_input(r, z));
-            let glass_view = self.rt_reflect.as_ref().and_then(|r| r.glass_view());
+            let glass_view = self.rt_reflect.as_ref().zip(refl.as_ref()).and_then(|(r, _)| r.glass_view());
             if crate::look::shader_features().glass_reproject {
                 glass_reproject = gb(rt_composite::GSlot::N).zip(glass_view.clone());
             }

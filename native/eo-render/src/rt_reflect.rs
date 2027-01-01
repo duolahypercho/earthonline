@@ -217,17 +217,19 @@ struct HybridSsrBound {
 struct FrameBgKey {
     optics: wgpu::TextureView,
     depth: wgpu::Texture,
-    gb_n: wgpu::Texture,
+    gbuffer: [wgpu::Texture; 3],
     skyline: wgpu::Texture,
     prev_hdr: wgpu::Texture,
     screen: Option<[wgpu::TextureView; 3]>,
     hybrid: Option<(wgpu::Texture, wgpu::Sampler)>,
 }
 
+#[derive(Default)]
 struct State {
     frame: u32,
     made: Option<Cam>,
     glass_ready: bool,
+    skipped: Option<&'static str>,
     previous_camera_available: bool,
     targets: Option<Targets>,
     /// Group 1 cache: up to 2 slots, one per sky-history parity, so the ping-ponging previous
@@ -450,16 +452,28 @@ impl crate::Renderer {
 impl State {
     /// Drop camera-dependent data only. Light-change counters and allocations
     /// survive a cut, but no old hit, glass or temporal sample may be reused.
-    fn invalidate_history(&mut self) {
+    fn invalidate_history(&mut self, reason: &'static str) {
+        self.skipped = Some(reason);
         self.frame = 0;
         self.made = None;
         self.glass_ready = false;
+        self.previous_camera_available = false;
     }
 }
 
 impl RtReflect {
     pub(crate) fn invalidate_lumen_history(&self) {
-        self.state.lock().unwrap().invalidate_history();
+        self.skip_frame("no_current_submission");
+    }
+
+    pub(crate) fn skip_frame(&self, reason: &'static str) {
+        self.state.lock().unwrap().invalidate_history(reason);
+    }
+
+    /// The submitted view's outcome, independent of any later change to lab switches.
+    pub(crate) fn receiver_status(&self) -> (Option<&'static str>, bool) {
+        let state = self.state.lock().unwrap();
+        (state.skipped, state.glass_ready)
     }
 
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene) -> Self {
@@ -609,7 +623,7 @@ impl RtReflect {
             any_hit,
             temporal,
             atrous,
-            state: Mutex::new(State { frame: 0, made: None, glass_ready: false, previous_camera_available: false, targets: None, frame_bgs: Vec::new(), hybrid_ssr: None, active_size: None, stats: RtReflectStats::default() }),
+            state: Mutex::new(State::default()),
         }
     }
 
@@ -797,10 +811,12 @@ impl RtReflect {
         st.stats.frames += 1;
         let dt = depth.texture();
         let alloc_full = (dt.width(), dt.height());
-        let usable = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT && gb_n.texture().width() == alloc_full.0 && gb_n.texture().height() == alloc_full.1;
+        let usable = dt.format() == crate::DEPTH_FORMAT && [depth, gb_n, gb_c, gb_d].iter().all(|v| {
+            let t = v.texture();
+            t.sample_count() == 1 && t.size() == dt.size() && t.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
+        });
         let Some((vp, eye, fwd, _)) = look.current_camera().filter(|_| usable && scene.live()) else {
-            st.made = None;
-            st.glass_ready = false;
+            st.invalidate_history(if !usable { "invalid_attachments" } else if !scene.live() { "no_live_scene" } else { "missing_camera" });
             lighting::empty_span(enc, ts, lighting::Q_RT_REFLECT, "rt-reflect (idle)");
             lighting::empty_span(enc, ts, lighting::Q_RT_GLASS, "rt-glass (idle)");
             return None;
@@ -847,7 +863,7 @@ impl RtReflect {
             optics: look.lighting_bindings().surface_optics,
             screen: screen_bound.map(screen::Frame::key),
             depth: dt.clone(),
-            gb_n: gb_n.texture().clone(),
+            gbuffer: [gb_n, gb_c, gb_d].map(|v| v.texture().clone()),
             skyline: skyline_view.texture().clone(),
             prev_hdr: prev_hdr.texture().clone(),
             hybrid: hybrid_views.as_ref().map(|(z, s)| (z.texture().clone(), s.clone())),
@@ -1017,6 +1033,7 @@ impl RtReflect {
         if let Some((mirror, _)) = mirror { mirror.observe(enc); }
         st.stats.waves = waves.and_then(|(_, held)| held.observe(enc));
         st.stats.hits_lit = waves.filter(|_| cells.is_some()).and_then(|(waves, held)| waves.observe_lit(enc, held));
+        st.skipped = None;
         st.previous_camera_available = prev.is_some();
         st.made = Some(Cam { vp, eye, fwd, prev_half: st.active_size.map(|_| size) });
         st.glass_ready = t.glass_view.is_some();
@@ -1078,6 +1095,31 @@ mod denoise_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reflection_gap_retires_glass_and_camera_without_resetting_totals() {
+        let mut state = super::State {
+            frame: 12,
+            made: Some(super::Cam {
+                vp: glam::Mat4::IDENTITY,
+                eye: glam::Vec3::ZERO,
+                fwd: glam::Vec3::Z,
+                prev_half: Some((80, 64)),
+            }),
+            previous_camera_available: true,
+            glass_ready: true,
+            active_size: Some((160, 128)),
+            ..Default::default()
+        };
+        state.stats.glass_frames = 12;
+        state.invalidate_history("missing_gbuffer");
+        assert_eq!(state.skipped, Some("missing_gbuffer"));
+        assert!(!state.glass_ready && !state.previous_camera_available);
+        assert!(state.made.is_none());
+        assert_eq!(state.frame, 0);
+        assert_eq!(state.stats.glass_frames, 12);
+        assert_eq!(state.active_size, Some((160, 128)));
+    }
+
     /// (`--one-light-cache` bit 4) both trace kernels read the cells and validate.
     #[test]
     fn one_light_cache_reflections_read_the_cells() {
