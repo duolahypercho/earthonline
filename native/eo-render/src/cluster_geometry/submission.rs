@@ -1,4 +1,4 @@
-//! Bridge from producer identities to this frame's rigid, already placed scene
+//! Bridge from producer identities to this frame's already placed scene
 //! geometry. Positions and object bounds must share the same local Y-up metre
 //! frame. Placement, material registration and resource lifetime stay upstream.
 
@@ -22,7 +22,7 @@ pub struct Key {
     pub part: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Primitive {
     pub key: Key,
     pub revision: [u8; 32],
@@ -35,15 +35,26 @@ pub struct Primitive {
     pub rigid: bool,
 }
 
+mod placed;
+pub use placed::{BakedPose, Frame, Registration, State};
+
 #[derive(Debug)]
 pub struct Batch<'a> {
     pub object_ids: Vec<u32>,
     pub uv0_objects: Vec<u32>,
-    by_id: HashMap<u32, &'a Primitive>,
+    by_id: HashMap<u32, Registration<'a>>,
 }
 
 impl<'a> Batch<'a> {
     pub fn lookup(&self, scene_id: u32) -> Option<&'a Primitive> {
+        self.registration(scene_id)
+            .filter(|r| r.state != State::Ordinary)
+            .map(|r| r.primitive)
+    }
+
+    /// Includes fallback owners, so a missing pose or material switch can
+    /// be reconciled with the producer without remapping scene IDs.
+    pub fn registration(&self, scene_id: u32) -> Option<Registration<'a>> {
         self.by_id.get(&scene_id).copied()
     }
 }
@@ -101,6 +112,7 @@ fn route(
     vertices: &[Vertex],
     indices: &[u32],
     materials: &MaterialTable,
+    pose: Option<&BakedPose<'_>>,
 ) -> Result<Route, &'static str> {
     let kind = o.object_kind();
     let kit = kind == ObjectKind::Kit as u32;
@@ -116,7 +128,7 @@ fn route(
             )
     };
     // High kind bits include the blend flag and special vertex encodings.
-    if crate::rigid_vegetation::grove::is_source(o) || !p.rigid || !supported || kind != o.kind || o.copy != 0 || o.index_count < 12 {
+    if crate::rigid_vegetation::grove::is_source(o) || (!p.rigid && pose.is_none()) || !supported || kind != o.kind || o.copy != 0 || o.index_count < 12 {
         return Ok(Route::Ordinary);
     }
     if o.index_count % 3 != 0 {
@@ -159,6 +171,12 @@ fn route(
     }
     for &i in indices {
         let v = vertex(i)?;
+        if let Some(pose) = pose {
+            let absolute = i.checked_add_signed(o.base_vertex).ok_or("bad posed vertex")?;
+            if !pose.matches(absolute, v) {
+                return Ok(Route::Ordinary);
+            }
+        }
         if moves_in_shader(kind, v) || (kit && v.color >> 24 != offset) {
             return Ok(Route::Ordinary);
         }
@@ -186,12 +204,33 @@ pub fn validate<'a>(
     materials: &MaterialTable,
     primitives: &'a [Primitive],
 ) -> Result<Batch<'a>, &'static str> {
+    validate_frame(vertices, indices, objects, materials, primitives, None)
+}
+
+fn validate_frame<'a>(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    materials: &MaterialTable,
+    primitives: &'a [Primitive],
+    frame: Option<Frame<'_>>,
+) -> Result<Batch<'a>, &'static str> {
+    let mut poses = HashMap::new();
+    if let Some(frame) = frame {
+        for pose in frame.poses {
+            if pose.serial == frame.serial && !pose.owner.rigid
+                && poses.insert(pose.owner.scene_id, pose).is_some()
+            {
+                return Err("ambiguous baked pose");
+            }
+        }
+    }
     let mut keys = HashSet::new();
     let mut by_id = HashMap::new();
     for p in primitives {
         if p.key.source.trim().is_empty()
             || !keys.insert(&p.key)
-            || by_id.insert(p.scene_id, p).is_some()
+            || by_id.insert(p.scene_id, Registration { primitive: p, state: State::Ordinary }).is_some()
         {
             return Err("missing source or ambiguous primitive identity");
         }
@@ -202,14 +241,16 @@ pub fn validate<'a>(
         let o = objects
             .get(p.scene_id as usize)
             .ok_or("primitive outside scene")?;
-        match route(p, o, vertices, indices, materials)? {
-            Route::Ordinary => {
-                by_id.remove(&p.scene_id);
-                continue;
-            }
+        let pose = poses.get(&p.scene_id).copied().filter(|pose| pose.owner == p);
+        match route(p, o, vertices, indices, materials, pose)? {
+            Route::Ordinary => continue,
             Route::Uv0 => uv0_objects.push(p.scene_id),
             Route::Static => {}
         }
+        by_id.get_mut(&p.scene_id).unwrap().state = match pose {
+            Some(pose) => State::Posed(pose.serial),
+            None => State::Rigid,
+        };
         object_ids.push(p.scene_id);
     }
     Ok(Batch {
@@ -230,8 +271,28 @@ pub fn validate_and_cook<'a>(
     cache_dir: Option<&Path>,
     nanite_pages: bool,
 ) -> anyhow::Result<(Batch<'a>, Cooked)> {
-    let batch =
-        validate(vertices, indices, objects, materials, primitives).map_err(anyhow::Error::msg)?;
+    cook_frame(vertices, indices, objects, materials, primitives, cache_dir, nanite_pages, None)
+}
+
+/// Explicitly baked poses use the same shared pages as rigid parts for
+/// this frame only. Their changing vertices must not fill the persistent
+/// static cache. A frame with no admitted poses still uses that cache.
+#[allow(clippy::too_many_arguments)]
+pub fn cook_frame<'a>(
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    materials: &MaterialTable,
+    primitives: &'a [Primitive],
+    cache_dir: Option<&Path>,
+    nanite_pages: bool,
+    frame: Option<Frame<'_>>,
+) -> anyhow::Result<(Batch<'a>, Cooked)> {
+    let batch = validate_frame(vertices, indices, objects, materials, primitives, frame)
+        .map_err(anyhow::Error::msg)?;
+    let cache_dir = cache_dir.filter(|_| {
+        !batch.by_id.values().any(|r| matches!(r.state, State::Posed(_)))
+    });
     let cooked = if nanite_pages {
         cook_nanite_cached(
             vertices,
@@ -312,6 +373,76 @@ mod tests {
                 assert_eq!(p.original_material, 19);
                 assert_eq!(p.resolved_material, o[c.object_id as usize].material);
             }
+        }
+    }
+
+    #[test]
+    fn nanite_mixed_import_roundtrips_instances_baked_pose_and_fallback_bindings() {
+        use crate::cluster_geometry::{decode,encode,shared};
+        let (v,indices,[a,b],materials) = mesh();
+        let mut vertices=v.to_vec();
+        vertices.extend(v.map(|mut vertex| {
+            vertex.pos[0]+=5.;
+            vertex
+        }));
+        let mut pose=v;
+        pose[2].pos[1]=0.75;
+        vertices.extend(pose);
+        let objects=[a,b,GpuObject{base_vertex:4,min:[5.,0.,0.],max:[6.,1.,1.],..a},
+            GpuObject{base_vertex:7,..b},a];
+        let mut parts:Vec<_>=(0..5).map(|i| {
+            let mut p=primitive(i,"assembly");
+            p.key.object=100+u64::from(i/2);
+            p.key.part=i%2;
+            p.resolved_material=i%2;
+            p.original_material=50+i%2;
+            p.rigid=i<3;
+            p
+        }).collect();
+        parts[2].revision=parts[0].revision;
+        let owner=parts[3].clone();
+        let poses=[BakedPose{owner:&owner, serial:17, first_vertex:8, vertices:&pose}];
+        let (batch,cooked)=cook_frame(&vertices,&indices,&objects,&materials,&parts,None,true,
+            Some(Frame{serial:17,poses:&poses})).unwrap();
+        assert!(cooked.page_report.applied);
+        assert_eq!(batch.object_ids,[0,1,2,3]);
+        assert_eq!(batch.uv0_objects,[1,3]);
+        assert!(batch.lookup(4).is_none());
+        for (i,p) in parts.iter().enumerate() {
+            let r=batch.registration(i as u32).unwrap();
+            assert_eq!(r.primitive,p);
+            assert_eq!(r.state, match i { 0..=2 => State::Rigid, 3 => State::Posed(17), _ => State::Ordinary });
+        }
+        let copy=decode(&encode(&cooked,&[7;32]),&[7;32]).unwrap();
+        assert_eq!(copy.object_ids,batch.object_ids);
+        let mut corners=vec![Vec::new();4];
+        for c in copy.clusters.iter().filter(|c| c.children==0) {
+            let id=c.object_id as usize;
+            let part=batch.lookup(c.object_id).unwrap();
+            let o=objects[id];
+            assert_eq!(part.resolved_material,o.material);
+            for &offset in shared::faces(&copy,c) {
+                let first=(o.first_index+offset) as usize;
+                for &index in &indices[first..first+3] {
+                    corners[id].push(vertices[index.checked_add_signed(o.base_vertex).unwrap() as usize]);
+                }
+            }
+        }
+        for (id,actual) in corners.iter().enumerate() {
+            let base=[0,0,4,8][id];
+            let expected:Vec<_>=indices[..12].iter().map(|&i|vertices[base+i as usize]).collect();
+            assert_eq!(actual,&expected);
+        }
+        // No implicit use of stale positions, producer revisions or pose banks.
+        let mut revised=owner.clone();
+        revised.revision=[99;32];
+        for (serial,owner,positions) in [(16,&owner,&pose),(17,&revised,&pose),(17,&owner,&v)] {
+            let poses=[BakedPose{owner,serial,first_vertex:8,vertices:positions}];
+            let (batch,cooked)=cook_frame(&vertices,&indices,&objects,&materials,&parts,None,true,
+                Some(Frame{serial:17,poses:&poses})).unwrap();
+            assert_eq!(batch.registration(3).unwrap().state,State::Ordinary);
+            assert!(batch.lookup(3).is_none());
+            assert_eq!(cooked.object_ids,[0,1,2]);
         }
     }
 
