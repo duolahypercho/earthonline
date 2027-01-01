@@ -1817,6 +1817,24 @@ pub(crate) mod tests {
         label: &str,
         check: impl FnOnce(&std::path::Path) -> Result<()>,
     ) -> Result<()> {
+        with_canberra_recipe(label, false, check)
+    }
+
+    /// Rebuild every site on the real resident cut. The resolver checks both the
+    /// cooked model digest and the independent planner/collision revision.
+    pub(crate) fn check_startup_package(options: &Options) -> Result<()> {
+        let mut cook = Cook::new(options, None)?;
+        let cut = cook.build(options.start.context("missing survey position")?, None)?;
+        ensure!(cut.scene.objects.len() == 4 && cook.models.len() == 4);
+        ensure!(cook.models.iter().all(|m| m.collision.is_some()));
+        Ok(())
+    }
+
+    pub(crate) fn with_canberra_recipe(
+        label: &str,
+        surveys: bool,
+        check: impl FnOnce(&std::path::Path) -> Result<()>,
+    ) -> Result<()> {
         let dir = std::env::temp_dir().join(format!("eo-canberra-{label}-{}", std::process::id()));
         let path = if let Some(path) = std::env::var_os("EO_PLANET_CANBERRA") {
             PathBuf::from(path)
@@ -1832,11 +1850,9 @@ pub(crate) mod tests {
             let input = dir.join("canberra.json");
             std::fs::write(&input, src)?;
             std::fs::write(input.with_extension("NOTICE.txt"), notice)?;
-            package::cook(
-                &input,
-                -35.278,
-                149.1186,
-                eo_assets::region::OsmProfile::Canberra,
+            package::cook_recipe(
+                &input, -35.278, 149.1186, eo_assets::region::OsmProfile::Canberra,
+                surveys, surveys, surveys, surveys,
             )?
         };
         let result = check(&path);

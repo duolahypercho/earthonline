@@ -38,6 +38,52 @@ fn launch() -> Result<Option<(Args, PlayOpts)>> {
     Ok(Some((args, opts)))
 }
 
+/// Exercise the normal play parser, including switches read through std::env::args,
+/// in a fresh process. Never start a window, GPU or the full city here.
+#[test]
+fn planet_package_play_startup() -> Result<()> {
+    let raw: Vec<_> = std::env::args().skip_while(|a| a != "--").skip(1).collect();
+    if raw.iter().any(|a| a == "--play") {
+        eo_builtin::install();
+        crate::groundscale_flags()?;
+        crate::roofs_flags();
+        let mut raw = startup_args(raw, local_drive_enabled);
+        enable_local_finishes(&mut raw);
+        let mut raw = crate::measured::world_args(raw);
+        apply_population_default(&mut raw);
+        let (_, opts, _) = prepare_play(&raw)?;
+        ensure!(opts.planet.enabled(crate::fly::enabled()));
+        ensure!(opts.planet.lumen && opts.planet.clusters && opts.planet.footways);
+        eo_data::roof_colours::install(&eo_data::DataPaths::discover()?.repo_root);
+        return crate::planet::tests::check_startup_package(&opts.planet);
+    }
+
+    crate::planet::tests::with_canberra_recipe("startup", true, |path| {
+        let raw = [
+            "--play", "--planet", "--planet-at", "-35.2785718,149.1181677,806",
+            "--switch-report", "--devlogs", "--play-look", "--quality", "medium",
+            "--msaa", "1", "--no-metalfx", "--no-smooth-time", "--planet-clusters",
+            "--planet-package", path.to_str().context("package path")?,
+            "--planet-surface-detail", "--planet-footways", "--planet-lumen", "--rt-gi",
+            "--lumen-screen-probes", "--lumen-surface-cache", "--surface-lighting",
+            "--no-photoreal", "--no-sharc", "--no-restir-di", "--no-path-trace",
+        ]
+        .map(String::from);
+        let line = crate::measured::launch_line(&raw, || false).context("missing play defaults")?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "play::planet_draw::planet_package_play_startup",
+                "--test-threads=1", "--nocapture", "--"])
+            .args(line)
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        ensure!(
+            output.status.success() && stdout.contains("1 passed; 0 failed"),
+            "regional startup: {stdout}\n{}", String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    })
+}
+
 #[test]
 fn combined_play_options() -> Result<()> {
     if let Some((args, opts)) = launch()? {
