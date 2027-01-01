@@ -70,7 +70,13 @@ fn pa_held(world: vec3f, n: vec3f, vd: f32) -> u32 {
     let base = vec2i(floor((pixel - vec2f(lp_jitter(frame - 1u))) / 16.));
     let last = vec2i(lp_grid(rt.size.zw)) - 1;
     var best = PA_NONE;
-    var near = max(.04 * vd, .2);
+    // In a low-resolution view even a stationary plane moves farther
+    // between jittered rays than the metric radius. Include half a tile
+    // on each axis at this depth. Keep the normal and plane vetoes below.
+    let rows = transpose(rt.prev_vp);
+    let scale = vec2f(length(rows[0].xyz), length(rows[1].xyz));
+    let half_tile = 16. * clip.w / max(vec2f(rt.size.zw) * scale, vec2f(1e-4));
+    var near2 = max(dot(half_tile, half_tile), max(.0016 * vd * vd, .04));
     for (var k = 0; k < 4; k++) {
         let t = clamp(base + vec2i(k & 1, k >> 1u), vec2i(0), last);
         let at = pa_probe(vec2u(t)) * PA_GUIDE;
@@ -83,8 +89,9 @@ fn pa_held(world: vec3f, n: vec3f, vd: f32) -> u32 {
         if (!(dot(prior_n, n) > 0.)) { continue; }
         let d = vec3f(pa_before[at], pa_before[at + 1u], pa_before[at + 2u]) - world;
         let separation = max(abs(dot(d, n)), abs(dot(d, prior_n)));
-        if (separation < max(.02 * vd, .1) && length(d) < near) {
-            near = length(d);
+        let d2 = dot(d, d);
+        if (separation < max(.02 * vd, .1) && d2 < near2) {
+            near2 = d2;
             best = at;
         }
     }
