@@ -71,7 +71,7 @@ def still(s):
     support = dict(shot_frame=72, card_generation=4, page_activity=cache["lifecycle"]["visibility"],
                    awaiting_sync=False, trace_submissions=dict(ray_gi=31), gi=dict(size=[5, 5], valid=17, no_result=8),
                    reflections=None, thin_sheet_front=None)
-    return dict(shot_frame=72, regional=False, status="recorded", draw_submissions=s["submissions"],
+    return dict(shot_frame=72, regional=s["regional"], status="recorded", draw_submissions=s["submissions"],
                 surface_cache=cache, gi_card_matches=s["gi_card_matches"], gi_trace=31, receivers=support)
 
 
@@ -165,6 +165,34 @@ class LumenReceipts(unittest.TestCase):
         shot["surface_cache"] = sample["cards"]
         with self.assertRaises(ValueError):
             light(shot)
+
+    def test_far_field_requires_both_lanes_and_actual_rgb_changes(self):
+        s = observation()
+        passes = s["submissions"]["passes"]
+        passes["rt_reflection_trace"] = dict(passes["surface_cache"])
+        s["radiance"]["misses"] = 5
+        lanes = dict(schema="eo-far-field/1",
+                     diffuse_probes=dict(queries=3, misses=1, triangle_hits=2, used=1, changed=1),
+                     reflections=dict(queries=4, misses=2, triangle_hits=2, used=1, changed=1))
+        s["counters"]["far_field"] = lanes
+        self.assertEqual(light(still(s))["tasks"]["P-L03"]["state"], "measured")
+        self.assertEqual(verify.editor(editor(s))["tasks"]["P-L03"]["state"], "measured")
+        for path, wrong in (("radiance.misses", 2), ("regional", True),
+                            ("submissions.passes.rt_reflection_trace", passes["probe_visibility"]),
+                            ("counters.far_field.reflections.changed", 2),
+                            ("counters.far_field.diffuse_probes.misses", 2)):
+            altered = deepcopy(s)
+            mutate(altered, path, wrong)
+            altered["submissions"]["regional"] = altered["regional"]
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                light(still(altered))
+        lanes["reflections"]["changed"] = 0
+        self.assertEqual(light(still(s))["tasks"]["P-L03"]["state"], "partial")
+        lanes["diffuse_probes"]["changed"] = 0
+        self.assertEqual(light(still(s))["tasks"]["P-L03"]["state"], "fallback")
+        for lane in ("reflections", "diffuse_probes"):
+            lanes[lane] = dict.fromkeys(lanes[lane], 0)
+        self.assertEqual(light(still(s))["tasks"]["P-L03"]["state"], "unmeasured")
 
     def test_lite_has_only_one_owner(self):
         s = observation()

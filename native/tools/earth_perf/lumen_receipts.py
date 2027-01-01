@@ -133,6 +133,30 @@ def refinement(r):
                     r, attempted > accepted), updates
 
 
+def far_field(c, directional, passes, regional):
+    if c is None:
+        return evidence(False, MISSING["P-L03"], None)
+    check(c["schema"] == "eo-far-field/1", "Unknown far-field schema")
+    changed = []
+    queries = 0
+    for lane in ("diffuse_probes", "reflections"):
+        rays, misses, hits, used, delta = counts(c[lane], "queries misses triangle_hits used changed")
+        check(rays == misses + hits and hits >= used >= delta and not (rays and regional),
+              f"Inconsistent far-field {lane}")
+        if rays:
+            if lane == "diffuse_probes":
+                check(directional is not None and rays <= counts(directional, "misses")[0],
+                      "Far queries exceed native probe misses")
+            else:
+                check(passes["rt_reflection_trace"] == "submitted", "Stale far reflection")
+        queries += rays
+        changed.append(delta)
+    result = evidence(all(changed), "Requires changed incoming RGB in both lanes before subsequent shading", c, queries)
+    if any(changed) and not all(changed):
+        result["state"] = "partial"
+    return result
+
+
 def cards(out, sample, cache, draw, c, radio, directional, gather):
     tasks = out["tasks"]
     passes = out["submissions"]
@@ -195,6 +219,7 @@ def cards(out, sample, cache, draw, c, radio, directional, gather):
     tasks["P-L11"] = evidence(lite, "Lite field receivers", dict(receivers=lite, fallback=lf), lf)
     tasks["P-L12"] = evidence(restir, "Supported ReSTIR stencils", dict(receivers=restir, fallback=rf), rf)
     tasks["P-L13"], updates = refinement(directional)
+    tasks["P-L03"] = far_field(c.get("far_field"), directional, passes, sample["regional"])
     tasks["P-L15"] = contact(c.get("gi_contact"), gather)
     gi, = counts(sample, "gi_card_matches")
     check(gi + updates == hits, "GI card matches include updater hits")
