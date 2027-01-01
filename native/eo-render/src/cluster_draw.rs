@@ -999,6 +999,8 @@ impl ClusterDraw {
         let Some(words) = words else {
             return;
         };
+        let (words, winners) = self.split_comparison(&words);
+        stream.stats.feedback.winners = winners;
         let (words, bits) = words.split_at(words.len() - (self.camera_bytes() / 4) as usize);
         if !bits.is_empty() {
             stream.kit.feedback(serial, bits);
@@ -1385,6 +1387,11 @@ impl ClusterDraw {
         } else {
             ((HEADER_WORDS + self.page_count + self.counter_words) * 4) as u64
         };
+        let proof_bytes = if origin.shading_active && self.diagnostics.load(Ordering::Relaxed) {
+            self.shading.as_ref().map_or(0, |s| {
+                s.append_comparison(enc, &mut r.buf, r.bytes + self.camera_bytes())
+            })
+        } else { 0 };
         enc.copy_buffer_to_buffer(&self.feedback, 0, &r.buf, 0, r.bytes);
         if origin.shading_active && self.diagnostics.load(Ordering::Relaxed)
             && let Some(s) = &self.shading
@@ -1396,6 +1403,7 @@ impl ClusterDraw {
             enc.copy_buffer_to_buffer(&self.routes, self.object_count * 8, &r.buf, r.bytes, bytes);
             r.bytes += bytes;
         }
+        r.bytes += proof_bytes;
         let state = Arc::clone(&r.state);
         enc.map_buffer_on_submit(&r.buf, wgpu::MapMode::Read, ..r.bytes, move |res| {
             state.store(if res.is_ok() { READY } else { FREE }, Ordering::Release);

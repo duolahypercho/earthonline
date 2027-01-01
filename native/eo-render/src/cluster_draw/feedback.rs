@@ -90,6 +90,29 @@ pub(super) struct Feedback {
     // A presentation clock change retires evidence only, never GPU demand.
     after: u64,
     sample: Option<Sample>,
+    pub(super) winners: Option<[u32; super::raster::shading::comparison::WORDS]>,
+}
+
+// Never infer equality from missing readback, an overflowed list, or an
+// empty viewport. Show an exact pixel witness even when all RGB is equal.
+fn comparison(words: Option<[u32; super::raster::shading::comparison::WORDS]>) -> Option<Value> {
+    let w = words?;
+    let size = w[0].checked_mul(w[1])?;
+    if size == 0 { return None; }
+    let depth = |at:usize| json!({"equal":w[at],"nearer":w[at+1],"behind":w[at+2]});
+    let witness = (w[12] != 0 && w[24] < size).then(|| json!({
+        "xy":[w[24]%w[0],w[24]/w[0]], "key":[w[25],w[26]],
+        "depth_bits":[w[27],w[28]], "material":[w[29],w[30]], "city_depth_bits":w[31]
+    }));
+    Some(json!({
+        "extent":[w[0],w[1]], "issued_overflow":w[2]!=0, "hybrid_covered":w[3],
+        "reference_covered":w[4], "missing":w[5], "unexpected":w[6], "invalid":w[7],
+        "face_mismatches":w[8], "depth_bit_mismatches":w[9], "object_mismatches":w[10],
+        "material_mismatches":w[11], "different_pixels":w[12], "witness":witness,
+        "tiny":depth(13), "retained_hardware":depth(16), "kit_completed":depth(19),
+        "kit_stamp_mismatch":w[22], "kit_incomplete_at_equal_depth":w[23],
+        "scope":"Last visibility list against original hardware commands. Depth bins compare post-city depth to bit-identical winners. Equal depth admits ties. Kit completions require a matching shader stamp. No final RGB claim."
+    }))
 }
 
 impl Feedback {
@@ -105,7 +128,7 @@ impl super::ClusterDraw {
         use super::{HEADER_WORDS, READY, traversal::FEEDBACK};
         use std::sync::atomic::Ordering;
 
-        let (serial, consumed, retired, slot, source, counts) = {
+        let (serial, consumed, retired, slot, source, counts, winners) = {
             let stream = self.stream.lock().unwrap();
             if stream.parked || self.counter_words != FEEDBACK {
                 return None;
@@ -122,7 +145,8 @@ impl super::ClusterDraw {
             let bytes = view.get(start..start + FEEDBACK * 4)?;
             let mut counts = [0u32; FEEDBACK];
             bytemuck::cast_slice_mut(&mut counts).copy_from_slice(bytes);
-            (serial, stream.stats.consumed_serial, stream.stats.retired_through, slot, r.origin, counts)
+            let (_, winners) = self.split_comparison(bytemuck::cast_slice(&view));
+            (serial, stream.stats.consumed_serial, stream.stats.retired_through, slot, r.origin, counts, winners)
         };
 
         let mut n = super::NaniteStats::default();
@@ -136,6 +160,7 @@ impl super::ClusterDraw {
             "consumed_serial": consumed,
             "retired_through": retired,
             "source_shading_active": source.shading_active,
+            "winner_comparison": source.shading_active.then(|| comparison(winners)).flatten(),
             "visibility_input": source.shading_active.then_some(n.visibility_input),
             "shading_triangles": source.shading_active.then_some(n.shading_triangles),
             "tiny_triangles": source.shading_active.then_some(n.tiny_triangles),
@@ -234,6 +259,9 @@ impl ClusterStats {
         // Otherwise retain the older identity but suppress its values for a gap.
         let skipped = f.skipped && sample.is_none_or(|s| s.serial != self.submitted_serial);
         let measured = sample.filter(|_| !skipped).map(|s| s.origin).unwrap_or_default();
+        runtime["winner_comparison"] = if measured.shading_active {
+            comparison(f.winners).unwrap_or(Value::Null)
+        } else { Value::Null };
         let adaptive = self.displacement.adaptive_charts != 0 && sample.is_some() && !skipped;
         if !adaptive || !measured.shading_active {
             runtime["tessellated_visible_samples"] = Value::Null;
@@ -315,6 +343,24 @@ mod tests {
             packed: true,
             pages: None,
         }
+    }
+
+    #[test]
+    fn nanite_winner_comparison_never_reuses_a_retired_or_skipped_receipt() {
+        let mut s=stats();
+        let mut w=[0;super::super::raster::shading::comparison::WORDS];
+        assert!(comparison(Some(w)).is_none());
+        w[..5].copy_from_slice(&[16,8,0,8,9]);
+        w[12]=1;
+        w[24]=19;
+        s.submit_feedback(frame(20),false);
+        assert!(s.accept_feedback(1,0,frame(20)));
+        s.feedback.winners=Some(w);
+        assert_eq!(s.nanite_runtime()["winner_comparison"]["witness"]["xy"],json!([3,1]));
+        s.submit_feedback(frame(21),true);
+        assert!(s.nanite_runtime()["winner_comparison"].is_null());
+        s.retire_feedback();
+        assert!(s.nanite_runtime()["winner_comparison"].is_null());
     }
 
     #[test]

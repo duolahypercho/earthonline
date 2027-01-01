@@ -7,6 +7,8 @@ use std::{
     sync::Mutex,
 };
 
+pub(in crate::cluster_draw) mod comparison;
+
 struct Bindings {
     limits: [u32; 16],
     pixels: Buffer,
@@ -23,6 +25,7 @@ pub(in crate::cluster_draw) struct Shading {
     pub(in crate::cluster_draw) ownership: Ownership,
     bindings: Mutex<Option<Bindings>>,
     audit: Mutex<Option<Buffer>>,
+    comparison: std::sync::OnceLock<Mutex<comparison::Capture>>,
     check: wgpu::ComputePipeline,
     mark: wgpu::ComputePipeline,
     start: wgpu::ComputePipeline,
@@ -153,6 +156,7 @@ impl Shading {
             ownership,
             bindings: Mutex::new(None),
             audit: Mutex::new(None),
+            comparison: Default::default(),
             check: make("check_issued"),
             mark: make("mark_faces"),
             start: make("start_ranges"),
@@ -220,6 +224,9 @@ impl Shading {
         enc: &mut wgpu::CommandEncoder,
         diagnostics: bool,
     ) {
+        if let Some(capture) = self.comparison.get() {
+            capture.lock().unwrap().ready = false;
+        }
         let mut audit = self.audit.lock().unwrap();
         if !diagnostics {
             *audit = None;
