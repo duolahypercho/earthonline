@@ -3,8 +3,8 @@
 //! 380 m along the ray; past it every building was a soft lump of the 9 m height field, in one of two
 //! made-up colours. The far boxes of all buildings are in the vertex buffer already, with their
 //! storeys, bays and glass (far_box.rs), so the traced scene keeps them out to `FAR_M`, on a bit of
-//! the instance mask that no other ray looks for: shadows, bounced light and near reflections stay as
-//! they were. A mirror ray that left the detailed scene then asks the far city (reflected_city.wgsl).
+//! the instance mask that no other ray looks for: shadows, near bounces and near reflections stay as
+//! they were. A mirror ray and a native world probe can then ask for distant walls on a miss.
 //!
 //! With `--real-windows` a reflected window, and the far box on the screen, take the measured glass
 //! (glass_types.rs) in place of their fixed reflectances.
@@ -72,6 +72,23 @@ pub(crate) fn shader(body: String) -> String {
     if at_start() { compiled(body, crate::rooms::real_windows()) } else { body }
 }
 
+fn far_query() -> &'static str {
+    crate::wgsl!("lumen/far_field.wgsl").split_once("// fc:probe").unwrap().0
+}
+
+/// Apply the distant environment before the existing enclosure and water response.
+pub(crate) fn probe_source(mut source: String) -> String {
+    let end = "        var sky_rad = rt_sky_radiance(d);\n// sf:end\n";
+    let pos = source.find(end).expect("native probe sky") + end.len();
+    source.insert_str(pos, "        sky_rad = fc_environment(o, d, sky_rad);\n");
+    source.push_str(crate::wgsl!("lumen/far_field.wgsl"));
+    source
+}
+
+#[cfg(test)]
+#[path = "lumen/far_field_tests.rs"]
+mod far_field_tests;
+
 fn compiled(mut body: String, measured: bool) -> String {
     let mut swap = |at: &str, to: &str| {
         assert_eq!(body.matches(at).count(), 1, "the reflection's text: {at}");
@@ -90,7 +107,7 @@ fn compiled(mut body: String, measured: bool) -> String {
         swap("    let f0 = mix(0.04, 0.14, smoothstep(9.0, 24.0, y_g));\n    let r1 = glass_schlick(f0, nv, 5.0);\n    let fr = glass_igu(r1);\n",
             "    var fr = fc_window_r(y_g, nv);\n    if (!fc_on()) { fr = glass_igu(glass_schlick(mix(0.04, 0.14, smoothstep(9.0, 24.0, y_g)), nv, 5.0)); } // (switched off live)\n");
     }
-    for part in [crate::wgsl!("reflected_city.wgsl"), helpers(crate::wgsl!("far_box.wgsl"))] {
+    for part in [far_query(), crate::wgsl!("reflected_city.wgsl"), helpers(crate::wgsl!("far_box.wgsl"))] {
         body.push('\n');
         body.push_str(part);
     }

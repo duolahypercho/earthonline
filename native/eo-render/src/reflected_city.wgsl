@@ -231,17 +231,8 @@ fn fc_opposite(p: vec3f, r: vec3f, env_i: f32) -> vec3f {
 // The nearest far building on a ray that left the detailed scene: its light and its distance, or -1.
 fn fc_city(world: vec3f, o: vec3f, l: vec3f, rough: f32, env_i: f32) -> vec4f {
     let none = vec4f(0.0, 0.0, 0.0, -1.0);
-    let run = length(l.xz);
-    if (!fc_on() || rough > FC_ROUGH || run < 0.05) { return none; }
-    // the far boxes start where the detailed scene ends, round the eye
-    let out = length(world.xz - rr.cam.xz);
-    let first = max(rr.far_city.y - out, 1.0) / run;
-    if (look.lx[15].z > 0.0 && o.y + l.y * first > look.lx[15].w + 2.0) { return none; }
-    let mask = RT_MASK_FAR_CITY;
-    var rq: ray_query;
-    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, mask, first, rr.far_city.z + out, o, l));
-    while (rayQueryProceed(&rq)) {}
-    let h = rayQueryGetCommittedIntersection(&rq);
+    if (!fc_on() || rough > FC_ROUGH) { return none; }
+    let h = fc_far_query(o, l, rr.cam.xyz, rr.far_city.yz, look.lx[15].zw);
     if (h.kind != RAY_QUERY_INTERSECTION_TRIANGLE) { return none; }
     let at = h.instance_custom_data + h.geometry_index;
     let g = rt_geos[at];

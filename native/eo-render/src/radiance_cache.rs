@@ -148,6 +148,7 @@ mod motion_tests {
     fn runtime() -> RcRuntimeState {
         RcRuntimeState {
             native: Some(Box::default()),
+            far_bounds: [0.; 2],
             motion: MotionRefresh::for_launch(&[MOTION_REFRESH_SWITCHES[0].into()]),
             scheduler: ProbeScheduler::new(),
             adaptive: AdaptiveConvergence::new(),
@@ -389,7 +390,15 @@ pub fn sample_wgsl_at(group: u32) -> String {
 /// Full compute shader source for `radiance_cache.wgsl`, composed through
 /// `rt_scene::module_source(...)` (ray-query extension, `Look`, `RtScene`, `sf_select`).
 pub fn shader_source() -> String {
-    let body = format!("{}\n{}", sample_wgsl_at(1), native::updater(crate::wgsl!("radiance_cache.wgsl")));
+    shader_source_for(crate::reflected_city::at_start())
+}
+
+pub(crate) fn shader_source_for(far: bool) -> String {
+    let mut update = native::updater(crate::wgsl!("radiance_cache.wgsl"));
+    if native::active() && far {
+        update = crate::reflected_city::probe_source(update);
+    }
+    let body = format!("{}\n{}", sample_wgsl_at(1), update);
     crate::rt_scene::module_source(&body)
 }
 
@@ -1375,6 +1384,7 @@ fn create_atlas(device: &wgpu::Device, label: &str, width: u32, height: u32, lay
 struct RcRuntimeState {
     motion: MotionRefresh,
     native: Option<Box<placement::Clipmaps>>,
+    far_bounds: [f32; 2],
     scheduler: ProbeScheduler,
     adaptive: AdaptiveConvergence,
     scratch_resets: Vec<u32>,
@@ -1827,6 +1837,7 @@ impl RadianceCache {
             pipe_commit_vis,
             state: Mutex::new(RcRuntimeState {
                 native: native.then(|| Box::new(placement::Clipmaps::default())),
+                far_bounds: [0.; 2],
                 motion: MotionRefresh::for_launch(crate::rt_gi::process_args()),
                 scheduler: ProbeScheduler::new(),
                 adaptive: AdaptiveConvergence::new(),
@@ -1987,8 +1998,20 @@ impl RadianceCache {
             return;
         }
 
+        // Far walls replace the environment only. A near-depth comparison
+        // cannot validate them after a static edit or a live switch change.
+        if st.native.is_some() {
+            let [_, near, far, _] = crate::reflected_city::uniform(
+                rt_scene.regional, rt_scene.config.scene_radius_m,
+            );
+            if st.far_bounds != [near, far] {
+                st.far_bounds = [near, far];
+                st.invalidate("distant environment changed");
+            }
+        }
+        let far_bounds = st.far_bounds;
         if let Some(grid) = &mut st.native {
-            grid.source.local = local;
+            grid.source.local = local && far_bounds[1] == 0.;
         }
         // (kept until a change takes them: a box is noted before the frame whose TLAS has it)
         st.changed.append(&mut changed);
@@ -2008,7 +2031,7 @@ impl RadianceCache {
         let rays_per_probe = if st.native.is_some() {
             MAX_RAYS_PER_PROBE
         } else { self.config.rays_per_probe.clamp(8, MAX_RAYS_PER_PROBE) };
-        let RcRuntimeState { scheduler, adaptive, scratch_resets, scratch_updates, stats, converge_frames, native, motion, changed: _ } = &mut *st;
+        let RcRuntimeState { scheduler, adaptive, scratch_resets, scratch_updates, stats, converge_frames, native, motion, changed: _, far_bounds: _ } = &mut *st;
         let adaptive_step = match lighting {
             Some(snap) => adaptive.step(snap, self.config.hysteresis, self.config.adaptive_convergence),
             None => adaptive.step_camera_only(camera_pos, self.config.hysteresis, self.config.adaptive_convergence),
@@ -2058,6 +2081,10 @@ impl RadianceCache {
             scroll_offset[c] = [o[0], o[1], o[2], 0];
         }
 
+        // Only .xyz is needed for the ring. The two spare flag words
+        // carry the same radii as the reflection pass, zero for regions.
+        scroll_offset[0][3] = far_bounds[0].to_bits() as i32;
+        scroll_offset[1][3] = far_bounds[1].to_bits() as i32;
         let uniform = RcUniform {
             origin_spacing,
             dims_pad,
