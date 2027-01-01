@@ -101,7 +101,10 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
             return vec2f(dist);
         }}
         @compute @workgroup_size(4) fn read_back(@builtin(global_invocation_id) id:vec3u) {{
-            out[id.y * 4u + id.x] = sample_distance(vec2i(id.xy)).x;
+            let i = id.y * 4u + id.x;
+            out[i] = sample_distance(vec2i(id.xy)).x;
+            // For the 4x2 full layered target, writer counts are in tile (0, 2).
+            out[8u + i] = f32(textureLoad(rs_glass_hit, vec2i(id.xy) + vec2i(0, 4), 0).r);
         }}"
     );
     let pipe = |source: String| {
@@ -135,7 +138,6 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
     };
     use wgpu::BufferUsages as B;
     let out = buffer(B::STORAGE | B::COPY_SRC);
-    let cpu = buffer(B::MAP_READ | B::COPY_DST);
     let groups = |pipeline: &wgpu::ComputePipeline, reader: bool| {
         d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -154,8 +156,13 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
     };
     let writer = groups(&store, false);
     let reader = groups(&load, true);
-    let mut enc = d.create_command_encoder(&Default::default());
+    let mut values = [0f32; 16];
+    let mut counts = [0f32; 16];
     for frame in 0..2 {
+        // Match the game's submission boundary. Read this frame before
+        // clearing the same atomic image for the next view.
+        let cpu = buffer(B::MAP_READ | B::COPY_DST);
+        let mut enc = d.create_command_encoder(&Default::default());
         drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &tex,
@@ -177,14 +184,19 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
             pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(1, 2, 1);
         }
-        enc.copy_buffer_to_buffer(&out, 0, &cpu, (frame as u64) * 32, 32);
+        enc.copy_buffer_to_buffer(&out, 0, &cpu, 0, 64);
+        ctx.queue.submit([enc.finish()]);
+        let data = crate::read_mapped(&ctx, &cpu).unwrap();
+        let sample = bytemuck::pod_read_unaligned::<[f32; 16]>(&data);
+        eprintln!("frame {frame} mirror distances and writer counts {sample:?}");
+        values[8 * frame..8 * (frame + 1)].copy_from_slice(&sample[..8]);
+        counts[8 * frame..8 * (frame + 1)].copy_from_slice(&sample[8..]);
     }
-    ctx.queue.submit([enc.finish()]);
-    let data = crate::read_mapped(&ctx, &cpu).unwrap();
-    let values = bytemuck::pod_read_unaligned::<[f32; 16]>(&data);
     assert_eq!(&values[..4], &[0., 3.125, -1., -1.]);
     assert_eq!(&values[4..8], &[0., 4.125, -1., -1.]);
     assert_eq!(&values[8..], &[0.; 8]);
+    assert_eq!(&counts[..8], &[0., 1., 2., 2., 0., 1., 2., 2.]);
+    assert_eq!(&counts[8..], &[0.; 8]);
     eprintln!("pane history no pane, exact single, both orders, cleared frame {values:?}");
 }
 
