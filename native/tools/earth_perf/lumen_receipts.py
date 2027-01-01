@@ -362,10 +362,187 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def clip_observation(row):
+    """Validate the same one-draw counters as stills without a second visibility capture."""
+    s = row["lumen_evidence"]
+    tick = row["sim_frame"]
+    check(count(tick) and s["shot_frame"] == tick, "Wrong clip draw")
+    state, draw = s["status"], s["draw_submissions"]
+    out = dict(state=state, tasks=empty(state, True), frame=tick,
+               submissions=submissions(draw, tick, s["regional"]))
+    if state != "recorded":
+        check(state in ("no_surface_cache_or_gi", "gi_not_traced", "no_card_capture")
+              and not any(k in s for k in ("surface_cache", "gi_card_matches")), "Invalid clip fallback")
+        return out
+    cache = s["surface_cache"]
+    cards(out, s, cache, draw, cache["counters"], cache["radiosity"]["counts"],
+          cache["radiance_cache"], cache["final_gather"])
+    lumen = row["lumen"]
+    gather = lumen["final_gather"]
+    owner = gather["owner"]
+    for k, name, task in (("lite", "lumen-lite", "P-L11"), ("restir", "lumen-restir-gather", "P-L12")):
+        check(gather[k]["active"] is (owner == name) and
+              (owner == name or not sum(out["tasks"][task]["counters"].values())), "Gather ownership mismatch")
+    check(count(s["gi_trace"]) and s["gi_trace"] > 0, "Missing clip trace")
+    out.update(gi_trace=s["gi_trace"], owner=owner, probes=lumen["probe_sampling"],
+               history=lumen["history"], denoiser=row["lumen_denoiser"])
+    return out
+
+
+def clip_taps(samples):
+    """Use native linear values from the same half-rate texel on both sides."""
+    layers = samples["layers"]
+    taps = []
+    for i in range(len(samples["uv"])):
+        def tap(key):
+            layer = layers[key]
+            p = layer["patches"][i]
+            check(len(layer["patches"]) == len(samples["uv"]) and len(p["rgba"]) == 4
+                  and all(map(number, p["rgba"])) and len(p["pixel"]) == 2
+                  and all(count(x) and x < size for x, size in zip(p["pixel"], layer["size"])),
+                  "Invalid clip lighting tap")
+            return p["pixel"], p["rgba"]
+        p, normal = tap("normal")
+        q, env = tap("environment")
+        hp, d = tap("gi_depth")
+        at, gi = tap("gi_irradiance")
+        check(p == q and hp == at == [x//2 for x in p], "Misaligned GI tap")
+        # A half-rate trace starts at the upper left full-resolution pixel.
+        # Do not assign a neighbouring material to a reflection.
+        spec = None
+        if all(k in layers for k in ("ray_depth", "ray_radiance")):
+            rp, z = tap("ray_depth")
+            rr, rgb = tap("ray_radiance")
+            check(rp == rr == hp, "Misaligned reflection tap")
+            if z[0] > 0 and p == [2*x for x in hp]:
+                spec = (z[0], sum(a*b for a, b in zip(rgb, (.2126, .7152, .0722))))
+        value = sum(a*b for a, b in zip(gi, (.2126, .7152, .0722))) if d[0] > 0 else None
+        taps.append(dict(pixel=p, normal=normal, roughness=abs(env[3]), depth=d[0], gi=value, reflection=spec))
+    return taps
+
+
+def temporal_comparison(series, reference):
+    """Differences in stored linear radiance. A control is not ground truth."""
+    from statistics import pvariance
+    check(len(series) == len(reference) > 1, "Clip length mismatch")
+    differences = []
+    steady = []
+    groups = {}
+    rejected = 0
+    reflected = {"mirror": [], "glossy": [], "rough": []}
+    transitions = []
+    previous = {}
+    for n, (a, b) in enumerate(zip(series, reference)):
+        check(a["view"] == b["view"] and a["uv"] == b["uv"] and len(a["taps"]) == len(b["taps"]),
+              "Unmatched clip samples")
+        for i, (x, y) in enumerate(zip(a["taps"], b["taps"])):
+            key = tuple(a["view"]["camera"]) + (a["view"]["time_of_day"], i)
+            check(x["pixel"] == y["pixel"], "Unmatched receiver address")
+            if (x["normal"] != y["normal"] or x["roughness"] != y["roughness"]
+                    or x["depth"] != y["depth"] or x["gi"] is None or y["gi"] is None):
+                rejected += 1
+                previous.pop(i, None)
+                continue
+            differences.append(x["gi"] - y["gi"])
+            group = groups.setdefault(key, [])
+            if group and (group[-1][0] != n - 1 or x["normal"] != group[-1][1]["normal"]
+                          or x["roughness"] != group[-1][1]["roughness"]
+                          or abs(x["depth"]-group[-1][1]["depth"]) > .001*x["depth"]):
+                if len(group) >= 3:
+                    steady.append(group)
+                groups[key] = group = []
+            group.append((n, x, y))
+            r, s = x["reflection"], y["reflection"]
+            if r is not None and s is not None and r[0] == s[0]:
+                bucket = "mirror" if x["roughness"] < .06 else "glossy" if x["roughness"] < .4 else "rough"
+                delta = r[1]-s[1]
+                reflected[bucket].append(delta)
+                old = previous.get(i)
+                if old and (abs(old[0]-r[0]) > .05*r[0] or old[1] != bucket):
+                    transitions.append(dict(frame=n, tap=i, before=old[1], after=bucket, difference=delta))
+                previous[i] = (r[0], bucket)
+            else:
+                previous.pop(i, None)
+    steady.extend(v for v in groups.values() if len(v) >= 3)
+
+    def describe(v):
+        return dict(count=len(v), mean_signed=sum(v)/len(v) if v else None,
+                    mean_absolute=sum(map(abs, v))/len(v) if v else None)
+
+    return dict(scope="Matched half-rate linear samples. Relative to the control. Depth or roughness changes "
+                      "mark candidate transitions only. Repeated poses can still include moving lights.",
+                gi=describe(differences), rejected=rejected,
+                stationary=[dict(start=g[0][0], end=g[-1][0], pixel=g[0][1]["pixel"],
+                                 variance=pvariance(p[1]["gi"] for p in g),
+                                 reference_variance=pvariance(p[2]["gi"] for p in g)) for g in steady],
+                reflection={k: describe(v) for k, v in reflected.items()}, transitions=transitions)
+
+
+def clip_series(folder, spec, commit, vsm, flags):
+    from .light_receipts import clip_frame, clip_sequence, flag
+    doc = read(folder / (spec["name"] + ".json"))
+    step = clip_sequence(spec, doc, commit, vsm)
+    for name, requested in flags.items():
+        check(flag(doc["command_line"], name) is requested, "Clip switch differs from the recorded request")
+    series = []
+    previous = None
+    for n, row in enumerate(doc["frames"]):
+        tick = n * step
+        view = clip_frame(folder, spec, doc, row, n, tick)
+        view.pop("sha256")
+        view.update(size=[doc["width"], doc["height"]], time=doc["world_time_s"], day=doc["day_of_year"])
+        sample = row["light_samples"]
+        serial = sample["frame"]
+        check(count(serial) and (previous is None or serial == previous + step), "Missing or repeated light frame")
+        previous = serial
+        out = clip_observation(row)
+        taps = clip_taps(sample) if out["state"] == "recorded" else []
+        out.update(name=spec["name"] + "/" + str(n), view=view, uv=sample["uv"], taps=taps, scene_frame=serial)
+        series.append(out)
+    return series
+
+
+def clip_report(folder, against):
+    from .light_receipts import clip_plan, flag
+
+    def plan(root):
+        specs, vsm, (commit, args, settings) = clip_plan(root)
+        check(read(root / "inputs.json").get("lumen_clip_evidence") is True
+              and all(flag(args, k) is True for k in ("light-samples", "scene-light-capture", "devlogs")),
+              "Missing clip lighting instrumentation")
+        options = ("lumen-lite", "lumen-restir-gather", "lumen-adaptive-probes", "probe-aim-rays",
+                   "probe-spatial-filter", "lumen-reflections", "lumen-radiosity", "lumen-hit-cache",
+                   "reflected-city", "lumen-surface-cache", "gi-contact")
+        flags = {k: flag(args, k) for k in options if flag(args, k) is not None}
+        toggles = {"--" + prefix + k for k in options for prefix in ("", "no-")}
+        common = [a for a in args if a not in toggles]
+        return specs, commit, vsm, flags, (common, settings)
+
+    specs, commit, vsm, flags, common = plan(folder)
+    comparisons = []
+    if against is not None:
+        other, base, ref_vsm, control, ref_common = plan(against)
+        check((other, base, ref_vsm, ref_common) == (specs, commit, vsm, common), "Unmatched clip inputs")
+        changes = [k for k in flags if flags[k] != control.get(k)]
+        check(set(control) == set(flags) and len(changes) == 1, "Change one explicit lighting switch")
+    observations = []
+    for spec in specs:
+        series = clip_series(folder, spec, commit, vsm, flags)
+        observations.extend(series)
+        if against is not None:
+            reference = clip_series(against, spec, commit, vsm, control)
+            result = temporal_comparison(series, reference)
+            comparisons.append(dict(name=spec["name"], switch=changes[0], enabled=flags[changes[0]], **result))
+    return dict(mode="clip", commit=commit, observations=observations, comparison=comparisons)
+
+
 def verify(path, against=None):
     path = Path(path)
     folder = path if path.is_dir() else path.parent
     info = read(folder / "inputs.json")
+    if "--clip" in info.get("args", []):
+        check(folder == path, "Use the full clip report folder")
+        return clip_report(folder, Path(against) if against is not None else None)
     if "path_trace" in info:
         from .lumen_reference import compare
         report = compare(path, against)
@@ -408,7 +585,7 @@ def verify(path, against=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--against", type=Path, help="Matched real-time path control without --pt-reference")
+    parser.add_argument("--against", type=Path, help="Matched clip control or real-time path control without --pt-reference")
     parser.add_argument("--require", choices=TASKS, action="append", default=[],
                         help="Require this functional counter on every selected draw (repeatable)")
     args = parser.parse_args(argv)

@@ -83,6 +83,47 @@ def light(receipt, scene_frame=144):
 
 
 class LumenReceipts(unittest.TestCase):
+    def test_clip_only_accepts_the_current_gather_and_draw(self):
+        row = dict(sim_frame=72, lumen_evidence=still(observation()), lumen_denoiser={},
+                   lumen=dict(final_gather=dict(owner="lumen-restir-gather", restir=dict(active=True),
+                                               lite=dict(active=False)), probe_sampling={}, history=None))
+        self.assertEqual(verify.clip_observation(row)["tasks"]["P-L12"]["state"], "measured")
+        row["sim_frame"] -= 1
+        with self.assertRaisesRegex(ValueError, "Wrong clip draw"):
+            verify.clip_observation(row)
+        row["sim_frame"] = 72
+        row["lumen"]["final_gather"].update(owner="screen probes", restir=dict(active=False))
+        with self.assertRaisesRegex(ValueError, "ownership mismatch"):
+            verify.clip_observation(row)
+
+    def test_clip_comparison_rejects_moving_receivers_and_reports_variance(self):
+        def layer(pixel, value, alpha=1.):
+            return dict(size=[16, 16], patches=[dict(pixel=[pixel]*2, rgba=[value]*3+[alpha])])
+        samples = dict(uv=[[.5, .5]], layers=dict(normal=layer(8, .5), environment=layer(8, .5, -.01),
+                       gi_depth=layer(4, 2), gi_irradiance=layer(4, 2), ray_depth=layer(4, 1),
+                       ray_radiance=layer(4, 1)))
+        row = dict(view=dict(camera=[0., 0., 0.], time_of_day=15.), uv=samples["uv"],
+                   taps=verify.clip_taps(samples))
+        control = [deepcopy(row) for _ in range(5)]
+        observed = deepcopy(control)
+        observed[1]["taps"][0]["gi"] += 3
+        for rows in (observed, control):
+            rows[3]["taps"][0]["roughness"] = .5
+        observed[4]["taps"][0]["depth"] = 10
+        report = verify.temporal_comparison(observed, control)
+        self.assertEqual(report["gi"], dict(count=4, mean_absolute=.75, mean_signed=.75))
+        self.assertEqual(report["rejected"], 1)
+        self.assertAlmostEqual(report["stationary"][0]["variance"], 2.)
+        self.assertEqual(report["stationary"][0]["reference_variance"], 0.)
+        self.assertEqual(report["transitions"][0]["before"], "mirror")
+        self.assertEqual(report["transitions"][0]["after"], "rough")
+        observed[0]["view"]["time_of_day"] += 1
+        with self.assertRaisesRegex(ValueError, "Unmatched clip"):
+            verify.temporal_comparison(observed, control)
+        samples["layers"]["ray_depth"] = layer(8, 1)
+        with self.assertRaisesRegex(ValueError, "Misaligned reflection"):
+            verify.clip_taps(samples)
+
     def test_real_declarations_and_delayed_editor_match_fixed_shot(self):
         registry = json.loads((TOOLS / "registry/migrations.json").read_bytes())
         tasks = {"P-" + item["id"] for item in registry["items"] if item["id"].startswith("L")}
