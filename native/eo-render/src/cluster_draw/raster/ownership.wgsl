@@ -12,9 +12,14 @@ var<private> nanite_paint_slot: u32;
 // Only --cluster-view binds the real feedback buffer. Keep ordinary
 // unowned city paint separate from a miss within a routed kit slot.
 fn nanite_record_paint(offset: u32) {
+// BEGIN PAINT FEEDBACK
     if (arrayLength(&nanite_feedback) <= 1u || nanite_owners[0] == 0u) { return; }
     let start = nanite_owners[arrayLength(&nanite_owners) - 1u];
-    if (start != 0u) { atomicAdd(&nanite_feedback[start + offset], 1u); }
+    if (start != 0u) {
+        atomicStore(&nanite_feedback[start], 1u);
+        atomicAdd(&nanite_feedback[start + offset], 1u);
+    }
+// END PAINT FEEDBACK
 }
 
 // Alpha marks an exact compute hit, separately from the RGB result.

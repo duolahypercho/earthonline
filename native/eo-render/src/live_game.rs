@@ -92,6 +92,69 @@ fn mapped_model_street_routing_preserves_extension_records() {
     assert!(!street_uses_gltf(&[object(ObjectKind::Street)], &[m]));
 }
 
+// Masked UV0 models and park landmarks are retagged before culling,
+// after their original records qualify for Nanite visibility. Keep the
+// same face identity when their final camera class is SPECIAL.
+pub(crate) fn owns_camera_faces(class: u32, park_aaa: bool) -> bool {
+    matches!(class, look::CITY_GENERAL | look::CITY_LANDMARK)
+        || (park_aaa && class == look::CITY_SPECIAL)
+}
+
+#[test]
+fn nanite_cutout_special_reads_winners_in_forward_and_traced_camera() {
+    use crate::{authored::{F_ALPHA_MASK, F_UV0_MAPS}, cluster_draw::raster::ownership};
+    use wgpu::naga::{self, valid::GlobalUse};
+
+    assert!(!owns_camera_faces(look::CITY_SPECIAL, false));
+    for class in [look::CITY_GLASS, look::CITY_STREET] {
+        assert!(!owns_camera_faces(class, true));
+    }
+    for class in [look::CITY_GENERAL, look::CITY_LANDMARK] {
+        assert!(owns_camera_faces(class, false) && owns_camera_faces(class, true));
+    }
+    let mut leaf = crate::GpuMaterial::vertex_colour();
+    leaf.flags = F_ALPHA_MASK | F_UV0_MAPS;
+    leaf.layer = 0;
+    leaf.base[3] = 0.5;
+    for house in [false, true] {
+        // Cutout-only scenes reuse the combined model material. With a
+        // house present the dedicated SPECIAL material takes the same face.
+        let features = look::ShaderFeatures {
+            park_aaa: true, house, structures: false, tunnels: false, seabed: false,
+            station: false, rt_gi: true, rt_reflect: true, rt_shadows: false,
+            ..look::ShaderFeatures::ALL
+        };
+        let class = look::CITY_SPECIAL;
+        assert!(owns_camera_faces(class, features.park_aaa));
+        let src = look::with_shader_features(features, || {
+            let city = look::city_material_source(&[leaf], class, false);
+            let src = rt_composite::ensure_rt_gbuf_wgsl(city, true, true, false);
+            ownership::source(src)
+        });
+        let module = naga::front::wgsl::parse_str(&src)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all(),
+        ).validate(&module).unwrap();
+        for name in ["fs", "fs_rtg"] {
+            let entry = module.entry_points.iter().position(|e| e.name == name).unwrap();
+            let uses = info.get_entry_point(entry);
+            for binding in [0, 1] {
+                let (var, _) = module.global_variables.iter().find(|(_, v)| {
+                    v.binding.is_some_and(|b| b.group == 2 && b.binding == binding)
+                }).unwrap();
+                assert!(uses[var].contains(GlobalUse::READ),
+                    "{name} lost winner input {binding}, house={house}");
+            }
+            for (var, data) in module.global_variables.iter() {
+                if data.binding.is_some_and(|b| b.group == 2) {
+                    assert!(!uses[var].intersects(GlobalUse::WRITE | GlobalUse::ATOMIC));
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Variant { Original, NoWrite, Feedback, BatchedFeedback }
 
@@ -312,13 +375,16 @@ impl CityRecipe {
         let solid = self.solid.as_ref().filter(|_| !probe && (visible || !crate::virtual_texture::enabled()));
         let ct0 = std::time::Instant::now();
         let csrc = self.class_source(materials, class, label, free);
-        // The static route admits only general and landmark surfaces.
-        // Keep street, special and glass shaders on their native layouts.
         let visibility = self.visibility_layout.as_ref()
-            .filter(|_| matches!(class, look::CITY_GENERAL | look::CITY_LANDMARK));
+            .filter(|_| owns_camera_faces(class, self.features.park_aaa));
         let layout = visibility.unwrap_or(&self.layout);
         let csrc = if visibility.is_some() {
-            crate::cluster_draw::raster::ownership::source(csrc)
+            use crate::cluster_draw::raster::ownership;
+            if class == look::CITY_GENERAL && !probe && !visible {
+                ownership::camera_source(csrc)
+            } else {
+                ownership::source(csrc)
+            }
         } else { csrc };
         let csrc = match variant {
             Variant::Original => csrc,

@@ -365,7 +365,7 @@ fn ownership_pipeline(
     let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Nanite coplanar material probe"),
         source: wgpu::ShaderSource::Wgsl(
-            ownership::source(if evaluate {
+            ownership::camera_source(if evaluate {
                 one_shade::fragment()
             } else if paint {
                 paint_probe()

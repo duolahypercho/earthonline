@@ -93,7 +93,7 @@ fn paired_writer_keeps_opaque_sample_graph_and_ownership_without_lighting_or_col
                     src = look::volume_free(src);
                 }
                 src = crate::rt_composite::ensure_rt_gbuf_wgsl(src, true, true, false);
-                let owns = matches!(class, look::CITY_GENERAL | look::CITY_LANDMARK);
+                let owns = crate::live_game::owns_camera_faces(class, look::shader_features().park_aaa);
                 if owns {
                     src = crate::cluster_draw::raster::ownership::source(src);
                 }

@@ -56,7 +56,7 @@ fn face_keys_validate_on_real_material_and_vt_reader_variants() {
                     look::CITY_SPECIAL,
                     look::CITY_GLASS,
                 ] {
-                    let routed = matches!(class, look::CITY_GENERAL | look::CITY_LANDMARK);
+                    let routed = crate::live_game::owns_camera_faces(class, look::shader_features().park_aaa);
                     let src = rt_composite::ensure_rt_gbuf_wgsl(
                         look::city_shader_source_class(class),
                         true,

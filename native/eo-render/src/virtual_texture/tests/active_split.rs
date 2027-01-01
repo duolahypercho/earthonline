@@ -293,7 +293,7 @@ fn production_city_vt_split_shader_matrix() {
                 (look::CITY_SPECIAL, false),
                 (look::CITY_GLASS, false),
             ] {
-                let routed = matches!(class, look::CITY_GENERAL | look::CITY_LANDMARK);
+                let routed = crate::live_game::owns_camera_faces(class, look::shader_features().park_aaa);
                 let src = production_city_source(class, free, routed);
                 // Removing the split switch preserves the combined shader.
                 assert_eq!(src, p::with_mask(original_mask, || production_city_source(class, free, routed)));

@@ -116,7 +116,21 @@ fn bindings(
 
 /// Only opaque camera entry points consume the extra bind group. Blend,
 /// shadow, probe and non-Nanite source variants remain unchanged.
-pub(crate) fn source(mut src: String) -> String {
+pub(crate) fn source(src: String) -> String {
+    owned_source(src, false)
+}
+
+/// Only the original material draw can report paint consumption. A
+/// replay or a split writer may process the same winners a second time.
+/// Read-only VT entry points must have no static storage writes either.
+pub(crate) fn camera_source(src: String) -> String {
+    owned_source(
+        src,
+        !crate::city_probe::enabled() && !crate::virtual_texture::visible::on(),
+    )
+}
+
+fn owned_source(mut src: String, paint_counts: bool) -> String {
     for entry in ["fs", "fs_ids", "fs_rtg"] {
         let pattern = format!("@fragment\nfn {entry}(in: VOut)");
         let Some(start) = src.find(&pattern) else {
@@ -148,8 +162,13 @@ pub(crate) fn source(mut src: String) -> String {
         "vcol = pow(in.color, vec3<f32>(2.2));",
         "let resolved_kit_paint = nanite_kit_paint(in.color); vcol = resolved_kit_paint.rgb;",
     );
-    format!(
-        "enable primitive_index;\n{src}\n{}",
-        crate::wgsl!("ownership.wgsl")
-    )
+    let shader = crate::wgsl!("ownership.wgsl");
+    let (begin, rest) = shader
+        .split_once("// BEGIN PAINT FEEDBACK")
+        .expect("paint accounting");
+    let (account, end) = rest
+        .split_once("// END PAINT FEEDBACK")
+        .expect("paint accounting");
+    let account = if paint_counts { account } else { "" };
+    format!("enable primitive_index;\n{src}\n{begin}{account}{end}")
 }

@@ -99,7 +99,6 @@ fn start_ranges(@builtin(global_invocation_id) id: vec3u) {
         ownership[0] = info.scene.x;
         ownership[1] = info.width;
         ownership[arrayLength(&ownership) - 1u] = info.scene.z;
-        if (info.scene.z != 0u) { atomicStore(&feedback[info.scene.z], 1u); }
     }
     let item = eligible[id.x];
     if ((item.y & 0x100u) == 0u) { return; }

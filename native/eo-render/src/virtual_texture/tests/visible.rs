@@ -45,7 +45,7 @@ fn visible_requests_replace_every_buffer_write_of_the_city() {
             (look::CITY_SPECIAL, false),
             (look::CITY_GLASS, false),
         ] {
-            let routed = matches!(class, look::CITY_GENERAL | look::CITY_LANDMARK);
+            let routed = crate::live_game::owns_camera_faces(class, look::shader_features().park_aaa);
             let src = production_city_source(class, free, routed);
             assert_eq!(src.matches("atomicAdd(&vt_materials").count(), 2, "class {class}");
             let src = source(src);
