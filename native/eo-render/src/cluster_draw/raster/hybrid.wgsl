@@ -1,7 +1,6 @@
 // Projected vertices use a 1/256 pixel grid. The admission step must
 // retain clipped triangles, large footprints and moving geometry on the
 // hardware path. A lane visits one triangle, at most 16 x 16 samples.
-@group(0) @binding(2) var<storage, read> projected: array<vec4f>;
 const WINDOW = false;
 fn edge(a: vec2i, b: vec2i, p: vec2i) -> i32 {
     let e = b - a;
@@ -12,13 +11,9 @@ fn inside(v: i32, d: vec2i) -> bool {
     return v > 0 || (v == 0 && (d.y < 0 || (d.y == 0 && d.x > 0)));
 }
 
-@compute @workgroup_size(64)
-fn tiny(@builtin(global_invocation_id) id: vec3u) {
-    let base = id.x * 3u;
-    if (base + 2u >= arrayLength(&projected)) { return; }
-    let a = projected[base];
-    var b = projected[base + 1u];
-    var c = projected[base + 2u];
+fn emit_tiny(a: vec4f, b0: vec4f, c0: vec4f, primitive: u32) {
+    var b = b0;
+    var c = c0;
     let lo = max(vec2i(0), vec2i(ceil(min(a.xy, min(b.xy, c.xy)) - .5)));
     let hi = min(vec2i(vis_size.xy) - 1, vec2i(floor(max(a.xy, max(b.xy, c.xy)) - .5)));
     if (any(hi < lo) || any(hi - lo >= vec2i(16))) { return; }
@@ -49,8 +44,16 @@ fn tiny(@builtin(global_invocation_id) id: vec3u) {
                 if (local > 0 && local < 7 && row > 0 && row < 7) { continue; }
             }
             let hit = RasterVertex(vec4f(f32(x),f32(y),z,1.), bitcast<u32>(a.w));
-            let primitive = id.x % 128u;
             // WRITE_WINNER
         }
     }
+}
+
+// PREPROJECTED FIXTURE
+@group(0) @binding(2) var<storage, read> projected: array<vec4f>;
+@compute @workgroup_size(64)
+fn tiny(@builtin(global_invocation_id) id: vec3u) {
+    let base = id.x * 3u;
+    if (base + 2u >= arrayLength(&projected)) { return; }
+    emit_tiny(projected[base], projected[base + 1u], projected[base + 2u], id.x % 128u);
 }

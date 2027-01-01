@@ -7,7 +7,6 @@ use crate::{
         Cluster,
         nanite_pages::{materials, visibility},
     },
-    look,
     scene::ObjectKind,
 };
 use std::sync::{Arc, Mutex, OnceLock};
@@ -16,6 +15,7 @@ pub(crate) mod ownership;
 mod streamed;
 use streamed::Streamed;
 pub(super) mod shading;
+mod hybrid_camera;
 #[cfg(test)]
 mod hybrid;
 #[cfg(test)]
@@ -60,12 +60,14 @@ struct Frame {
     ids: wgpu::TextureView,
     raster: wgpu::BindGroup,
     resolve: wgpu::BindGroup,
+    hybrid: OnceLock<Option<hybrid_camera::Hybrid>>,
 }
 
 struct Pipelines {
     layout: wgpu::BindGroupLayout,
     passes: Vec<wgpu::RenderPipeline>,
     resolve: wgpu::RenderPipeline,
+    stabilized: Option<bool>,
 }
 
 pub(crate) struct Raster {
@@ -409,7 +411,10 @@ impl Raster {
                 .set(Pipelines {
                     layout: group,
                     passes,
-                    resolve: export
+                    resolve: export,
+                    stabilized: [true, false].into_iter().find(|on| {
+                        src.contains(&format!("const SF_Z_STABILIZE: bool = {on};"))
+                    }),
                 })
                 .is_ok()
         );
@@ -480,6 +485,7 @@ impl Raster {
             })
         };
         Some(Frame {
+            hybrid: OnceLock::new(),
             depth: depth.create_view(&Default::default()),
             ids: ids.create_view(&Default::default()),
             raster: bind(
@@ -518,14 +524,25 @@ impl Raster {
         d: &wgpu::Device,
         enc: &mut wgpu::CommandEncoder,
         draw: &wgpu::BindGroup,
-        look: &look::LookGpu,
-        vb: &Buffer,
-        ib: &Buffer,
+        renderer: &crate::Renderer,
+        feedback: Option<(&Buffer, u32)>,
         size: (u32, u32),
     ) {
-        self.encode_with(d, enc, draw, |pass| look.bind_main(pass), vb, ib, size);
+        let source = feedback.and_then(|(feedback, counter)| {
+            self.streamed.as_ref()?;
+            Some(hybrid_camera::Inputs {
+                frame: &renderer.frame_buf, look: renderer.look.look_buffer(),
+                objects: &renderer.object_buf, feedback, counter,
+                stabilized: self.gpu.get()?.stabilized?,
+            })
+        });
+        self.encode_visibility(
+            d, enc, draw, |pass| renderer.look.bind_main(pass),
+            &renderer.vertex_buf, &renderer.index_buf, size, source,
+        );
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_with(
         &self,
@@ -536,6 +553,21 @@ impl Raster {
         vb: &Buffer,
         ib: &Buffer,
         size: (u32, u32),
+    ) {
+        self.encode_visibility(d, enc, draw, bind_light, vb, ib, size, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_visibility(
+        &self,
+        d: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        draw: &wgpu::BindGroup,
+        bind_light: impl Fn(&mut wgpu::RenderPass<'_>),
+        vb: &Buffer,
+        ib: &Buffer,
+        size: (u32, u32),
+        source: Option<hybrid_camera::Inputs<'_>>,
     ) {
         let Some(gpu) = self.gpu.get() else { return };
         let mut frame = self.frame.lock().unwrap();
@@ -558,7 +590,16 @@ impl Raster {
             }),
             stencil_ops: None,
         };
-        for pipeline in &gpu.passes {
+        let hybrid = source.and_then(|input| {
+            f.hybrid.get_or_init(|| hybrid_camera::Hybrid::new(d, self, &f.view, vb, ib, input)).as_ref()
+        });
+        for (index, pipeline) in gpu.passes.iter().enumerate() {
+            let (commands, first) = if let Some(h) = hybrid {
+                h.encode(enc, index, f.view.slots.len() as u32);
+                (&h.indirect, 0)
+            } else {
+                (&self.commands, self.first)
+            };
             // The depth attachment defines the viewport. All fragments
             // participate, including equal depth. No color writes here.
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -574,7 +615,7 @@ impl Raster {
             pass.set_vertex_buffer(0, vb.slice(..));
             pass.set_vertex_buffer(1, self.records.slice(..));
             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-            pass.multi_draw_indexed_indirect(&self.commands, self.first, f.view.slots.len() as u32);
+            pass.multi_draw_indexed_indirect(commands, first, f.view.slots.len() as u32);
         }
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Nanite scene ID and depth export"),

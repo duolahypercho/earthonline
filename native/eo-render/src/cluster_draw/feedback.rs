@@ -99,6 +99,10 @@ impl super::ClusterDraw {
             "source_shading_active": source.shading_active,
             "visibility_input": source.shading_active.then_some(n.visibility_input),
             "shading_triangles": source.shading_active.then_some(n.shading_triangles),
+            "tiny_triangles": source.shading_active.then_some(n.tiny_triangles),
+            "hardware_triangles": source.shading_active.then_some(n.hardware_triangles),
+            "tiny_samples": source.shading_active.then_some(n.tiny_samples),
+            "hybrid_passes": source.shading_active.then_some(n.hybrid_passes),
             "visited": source.traversal.then_some(n.visited),
             "candidates": source.traversal.then_some(n.candidates),
             "overflow": source.traversal.then_some(n.overflow),
@@ -182,6 +186,18 @@ impl ClusterStats {
         if !measured.shading_active {
             runtime["visibility_input"] = Value::Null;
             runtime["shading_triangles"] = Value::Null;
+            runtime["tiny_triangles"] = Value::Null;
+            runtime["hardware_triangles"] = Value::Null;
+            runtime["tiny_samples"] = Value::Null;
+            runtime["hybrid_passes"] = Value::Null;
+        } else {
+            runtime["raster_path"] = json!(if self.nanite.hybrid_passes == 0 {
+                "hardware_only"
+            } else if self.nanite.tiny_triangles == 0 {
+                "hardware_no_eligible_slots"
+            } else {
+                "hybrid"
+            });
         }
         if !measured.traversal {
             for field in ["visited", "candidates", "overflow"] {

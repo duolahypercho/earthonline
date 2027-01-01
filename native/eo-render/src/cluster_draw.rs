@@ -1210,7 +1210,10 @@ impl ClusterDraw {
         if issued.is_none() && let Some(shading) = &self.shading { shading.bypass(); }
         if (issued.is_none() || self.shading.is_none()) && (!last || !renderer.debug_ids) { return false; }
         let d = &renderer.look.device;
-        raster.encode(d, enc, draw, &renderer.look, &renderer.vertex_buf, &renderer.index_buf, size);
+        let counters = (issued.is_some() && self.shading.is_some()).then_some((
+            &self.feedback, (HEADER_WORDS + self.page_count + 2) as u32,
+        ));
+        raster.encode(d, enc, draw, renderer, counters, size);
         if let (Some(shading), Some(bounds), Some(view)) = (&self.shading, issued, raster.view()) {
             shading.encode(d, enc, &view, bounds);
             return true;
