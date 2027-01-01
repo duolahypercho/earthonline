@@ -157,15 +157,30 @@ fn live_point_light_uses_daylight_units_without_turning_city_lamps_on() {
     let fixed = eo_sky::lights::LampLight { pos: [-4.0, 4.0, -8.0], ..lamp };
     let sky = &r.look.sky;
     sky.set_lamps_with_registered_prefix(&ctx.queue, &[fixed], 1);
-    let frame = || {
-        let px = render(&ctx, &r, &cam, 1);
+    // Keep the broad ground measurement and also sample a 9x9 patch
+    // centered on the projection of the slab directly below the point.
+    let foot = Vec3::new(lamp.pos[0] as f32, 0.0, lamp.pos[2] as f32);
+    let ndc = cam.view_proj().project_point3(foot);
+    let x = ((0.5 + 0.5 * ndc.x) * W as f32) as u32;
+    let y = ((0.5 - 0.5 * ndc.y) * H as f32) as u32;
+    assert!(x >= 4 && x + 4 < W && y >= 4 && y + 4 < H);
+    let frame = |frames| {
+        let px = render(&ctx, &r, &cam, frames);
+        let mut patch = 0.0_f64;
+        for row in y - 4..=y + 4 {
+            for col in x - 4..=x + 4 {
+                patch += f64::from(px[(row * W + col) as usize][1]);
+            }
+        }
         let (lights, cells) = sky.lights_readback(&ctx).unwrap();
-        (mean(&px, H / 3..H)[1], lights, cells)
+        ((mean(&px, H / 3..H)[1], patch / 81.0), lights, cells)
     };
-    let (base, before, _) = frame();
+    // As in the night check, compare frame four in each state. Never use
+    // the first frame of a new renderer as the unlit reference.
+    let ((base, base_patch), before, _) = frame(4);
     assert!(before.is_empty());
     sky.set_editor_lights(&ctx.queue, 1, &[lamp]);
-    let (lit, lights, cells) = frame();
+    let ((lit, lit_patch), lights, cells) = frame(4);
     let terms = sky.terms().unwrap();
     assert_eq!(terms.lamps_on, 0.0);
     assert_eq!(lights.len(), 1, "only the editor point should be live");
@@ -175,32 +190,38 @@ fn live_point_light_uses_daylight_units_without_turning_city_lamps_on() {
     let expected = (lamp.candela * k) as f32;
     assert!((lights[0].intensity - expected).abs() < 1e-5 * expected);
     assert!(cells.iter().any(|cell| cell.contains(&0)));
+    sky.set_editor_lights(&ctx.queue, 1, &[]);
+    let (_, removed, cells) = frame(1);
+    assert!(removed.is_empty() && cells.iter().all(Vec::is_empty));
+    let ((restored, restored_patch), removed, cells) = frame(3);
+    assert!(removed.is_empty() && cells.iter().all(Vec::is_empty));
+    println!("daytime green ground {base} -> {lit} -> {restored}, foot ({x}, {y}) {base_patch} -> {lit_patch} -> {restored_patch}");
     assert!(lit > base, "daytime point did not light the ground: {base} -> {lit}");
+    assert!(lit_patch > base_patch.max(restored_patch), "no local increase under the point");
+    assert!((restored - base).abs() < 1.0);
+    assert!((restored_patch - base_patch).abs() < 1.0);
+    assert_eq!(sky.lamp_count(), 1);
+
+    sky.set_editor_lights(&ctx.queue, 1, &[lamp]);
     r.look.set_sky_options(SkyOptions { lights: false, ..opts });
-    let (_, disabled, cells) = frame();
+    let (_, disabled, cells) = frame(1);
     assert!(disabled.is_empty() && cells.iter().all(Vec::is_empty));
     r.look.set_sky_options(opts);
-    assert_eq!(frame().1.len(), 1);
-    sky.set_editor_lights(&ctx.queue, 1, &[]);
-    let (restored, removed, cells) = frame();
-    assert!(removed.is_empty() && cells.iter().all(Vec::is_empty));
-    assert!((restored - base).abs() < 1.0);
-    assert_eq!(sky.lamp_count(), 1);
+    assert_eq!(frame(1).1.len(), 1);
     // Replacing the city list must revoke any previous editor range too.
-    sky.set_editor_lights(&ctx.queue, 1, &[lamp]);
     sky.set_lamps(&ctx.queue, &[fixed, lamp]);
-    assert!(frame().1.is_empty());
+    assert!(frame(1).1.is_empty());
 
     // An intentional deletion is not the one-frame dropout normally held
     // after a populated list. Exercise the active nighttime gather as well.
     r.look.set_time_of_day(22.0);
     sky.set_lamps(&ctx.queue, &[]);
     sky.set_editor_lights(&ctx.queue, 0, &[lamp; 17]);
-    let (_, many, cells) = frame();
+    let (_, many, cells) = frame(1);
     assert_eq!(many.len(), 17);
     assert!(cells.iter().any(|cell| !cell.is_empty()));
     sky.set_editor_lights(&ctx.queue, 0, &[]);
-    let (_, removed, cells) = frame();
+    let (_, removed, cells) = frame(1);
     assert!(removed.is_empty() && cells.iter().all(Vec::is_empty), "stale cluster after deletion");
 }
 
