@@ -1,6 +1,7 @@
 //! EO_LUMEN_EVIDENCE=1 enables diagnostic shader hooks and the still-shot
 //! readback. The extra atomics make this unsuitable for timing measurements.
 use super::RtScene;
+mod coverage;
 mod submissions;
 use crate::{GpuContext, Renderer, rt_gi::lumen::scene::COUNTER_BYTES};
 use anyhow::{Result, ensure};
@@ -217,6 +218,7 @@ impl<'a> Candidate<'a> {
         out["gi_card_matches"] = (words[8] - words[34]).into();
         out["gi_trace"] = self.after.unwrap().gi.into();
         out["surface_cache"] = cache.shot_report(&bytes);
+        out["receivers"] = coverage::report(ctx, self.renderer, &out)?;
         Ok(out)
     }
 }
