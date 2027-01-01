@@ -134,4 +134,79 @@ mod tests {
             eprintln!("{format:?} active receiver map {map}");
         }
     }
+
+    /// A saved draw, including the normal GI and reflection dispatches. No
+    /// asset pack, city load, launch flags or environment settings required.
+    #[test]
+    #[ignore = "requires a ray-query adapter and full native lighting pipelines"]
+    fn lumen_evidence_saved_draw_maps_actual_receivers_gpu() {
+        use super::super::{Candidate, TEST_OBSERVE};
+        use crate::city_bins::gpu_tests::{City, SIZE, read as pixels};
+        use crate::look::{LightingOptions, LookOptions, ShaderFeatures};
+        use crate::{Targets, camera::Camera, look, rt_gi, rt_reflect, scene::ObjectKind};
+        use glam::Vec3;
+
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) { TEST_OBSERVE.set(self.0); }
+        }
+        let _reset = Reset(TEST_OBSERVE.replace(true));
+        let ctx = crate::rt_scene::test_context().expect("receiver proof requires hardware ray queries");
+        let mut city = City::default();
+        city.add(ObjectKind::Terrain, 0, &[([2., -1., 2.], [46., 0., 54.], 0xff80_8080)]);
+        city.add(ObjectKind::Building, 0, &[([12., 0., 13.], [23., 8., 17.], 0xffc0_c0c0)]);
+        let (w, h) = SIZE;
+        let cam = Camera::new(Vec3::new(25., 1.6, 32.), 0., -0.17, w as f32 / h as f32);
+        let lighting = LightingOptions { rt_gi: true, rt_reflect: true, ..LightingOptions::OFF };
+        let options = LookOptions { ao: false, lighting, ..LookOptions::default() };
+        let features = ShaderFeatures::of(&options, false, false, false);
+        let replay = || {
+            let d = &ctx.device;
+            let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+            let mut r = Renderer::from_parts(&ctx, &city.vertices, &city.indices, &city.objects, format, 1).unwrap();
+            r.look.set_options(d, options);
+            r.look.set_time_of_day(15.);
+            let out = d.create_texture(&wgpu::TextureDescriptor {
+                label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+            });
+            let view = out.create_view(&Default::default());
+            let targets = Targets::new(d, w, h, format, 1);
+            let draw = || {
+                r.update(&ctx.queue, &cam);
+                let mut enc = d.create_command_encoder(&Default::default());
+                r.encode(&mut enc, &view, None, &targets.depth, None);
+                ctx.queue.submit([enc.finish()]);
+            };
+            for _ in 0..4 { draw(); }
+            let candidate = Candidate::sample(&r, 4, draw);
+            let hdr = || pixels(&ctx, r.look.hdr_target(w, h).texture(), wgpu::TextureAspect::All).0;
+            let before = hdr();
+            let frame = candidate.read(&ctx, 4).unwrap();
+            assert_eq!(frame["status"], "recorded", "{frame}");
+            let map = &frame["receivers"];
+            assert_eq!(map["shot_frame"], 4);
+            assert_eq!(map["trace_submissions"]["ray_reflections"], "submitted");
+            assert!(map["card_generation"].as_u64().unwrap() > 0);
+            assert!(map["unsupported_card_hits"].is_u64());
+            assert!(map["coverage_rejections"]["wrong_geometry"].is_u64());
+            for key in ["gi", "reflections"] {
+                let receiver = &map[key];
+                assert_eq!(receiver["size"], json!([w/2, h/2]));
+                assert_eq!(receiver["rows"].as_array().unwrap().len(), 18);
+                assert_eq!(receiver["valid"].as_u64().unwrap() + receiver["no_result"].as_u64().unwrap(),
+                    u64::from(w / 2) * u64::from(h / 2));
+            }
+            assert!(map["gi"]["valid"].as_u64().unwrap() > 0 && map["gi"]["no_result"].as_u64().unwrap() > 0, "{map}");
+            assert!(before.iter().any(|&b| b != 0) && before == hdr(), "receiver read changed saved HDR");
+            eprintln!("Lumen saved draw {map}");
+            let stale = Candidate::sample(&r, 5, draw);
+            draw();
+            assert!(stale.read(&ctx, 5).is_err(), "a newer frame cannot supply this map");
+        };
+        look::with_shader_features(features, || rt_gi::with_lumen_surface_cache(true, || {
+            rt_gi::with_lumen_radiosity(false, || rt_reflect::with_lumen_reflections(true, replay))
+        }));
+    }
 }
