@@ -7166,13 +7166,25 @@ mod window {
                 eo_render::hitch::timed(eo_render::hitch::Phase::Encode, || {
                     // An explicitly requested command witness needs the selector,
                     // draw and copy in the same encoder, even under --split-finish.
-                    if !region_requested { g.renderer.arm_split_finish(); }
+                    #[cfg(unix)]
+                    let sample_cards = self.live.as_mut().is_some_and(|s| s.observe_cards(&g.renderer));
+                    #[cfg(not(unix))]
+                    let sample_cards = false;
+                    if !region_requested && !sample_cards { g.renderer.arm_split_finish(); }
                     #[cfg(unix)]
                     let sample_live_grass = self.live.as_ref().is_some_and(|live| live.grass_observation_requested());
                     #[cfg(not(unix))]
                     let sample_live_grass = false;
-                    g.renderer.encode_camera(&mut enc, attach, resolve, &g.targets.depth, None, ts,
+                    let mut draw = || g.renderer.encode_camera(&mut enc, attach, resolve, &g.targets.depth, None, ts,
                         &previews, Some(origin), sample_live_grass);
+                    #[cfg(unix)]
+                    if sample_cards && let Some(live) = &mut self.live {
+                        let captured = eo_render::rt_scene::lumen_evidence::Candidate::sample(
+                            &g.renderer, origin.frame as usize, draw);
+                        live.receive_cards(captured.record_live(&g.ctx.device, &mut enc));
+                        return;
+                    }
+                    draw();
                 });
                 detail!("post_encode_ui_audio_capture");
             }

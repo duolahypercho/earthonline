@@ -11,6 +11,7 @@ mod materials;
 mod paint;
 mod panel;
 mod diagnostics;
+mod coverage;
 mod properties;
 mod work;
 mod record;
@@ -202,6 +203,7 @@ pub(super) struct Session {
     actors: BTreeMap<String, Instant>,
     drawer: panel::Drawer,
     diagnostics: diagnostics::Diagnostics,
+    coverage: coverage::Coverage,
     properties: properties::Properties,
     work: work::Work,
     imports: import::Imports,
@@ -419,6 +421,7 @@ impl Session {
             pending: vec![],
             actors: BTreeMap::new(),
             diagnostics: Default::default(),
+            coverage: Default::default(),
             properties: Default::default(),
             work: Default::default(),
             drawer: panel::Drawer {
@@ -1185,6 +1188,9 @@ impl Session {
         }
         let rendering = |grove: Option<&GroveFrames>| {
             let mut status = crate::flags::rendering_status(renderer);
+            if self.coverage.sample.is_object() {
+                status["lumen_observation"] = self.coverage.sample.clone();
+            }
             if offscreen && renderer.planet_scene().is_none() {
                 if status["wind_leaf_shadows"].get("witness").is_some() {
                     status["prop_wind"] = renderer.props.get()

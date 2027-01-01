@@ -112,6 +112,7 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
     ("History", &["Undo", "Redo"]),
     ("Logs", &[]),
     ("Technology", &[]),
+    ("Lumen coverage", &[]),
     ("Properties", &["Scope", "Record", "Property", "Channel", "Value", "Inherit"]),
     ("Tasks", &[]),
     ("Activity", &[]),
@@ -695,6 +696,7 @@ impl Session {
         };
         let mut rows = match PAGES[idx].0 {
             "Technology" => self.diagnostics.features(),
+            "Lumen coverage" => return self.coverage.rows(),
             "Tasks" => self.work.rows(false),
             "Activity" => self.work.rows(true),
             "Errors" => self.diagnostics.errors(),

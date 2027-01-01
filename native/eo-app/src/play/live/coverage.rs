@@ -1,0 +1,204 @@
+//! The panel observes the existing camera. An ordinary host exposes residency
+//! without GPU observation. An instrumented play host can additionally copy a
+//! single bounded counter range, at most once per second while this tab is open.
+use super::*;
+use eo_render::rt_scene::lumen_evidence::{self as evidence, live::Readback};
+use eo_ui::photo::PhotoRow;
+
+#[derive(Default)]
+pub(super) struct Coverage {
+    next: Option<Instant>,
+    pending: Option<(Readback, u64)>,
+    pub(super) sample: Value,
+}
+
+impl Session {
+    pub(in crate::play) fn observe_cards(&mut self, renderer: &eo_render::Renderer) -> bool {
+        if !self
+            .drawer
+            .page(&self.scene)
+            .is_some_and(|i| PAGES[i].0 == "Lumen coverage")
+        {
+            if self.coverage.next.is_some() {
+                self.coverage = Coverage::default();
+            }
+            return false;
+        }
+        let c = &mut self.coverage;
+        if let Some((read, revision)) = c.pending.as_ref() {
+            match read.try_read(renderer) {
+                Ok(None) => return false,
+                Ok(Some(mut data)) => {
+                    data["revision"] = json!(revision);
+                    data["state"] = json!("recorded");
+                    c.sample = data;
+                }
+                Err(error) => c.sample = json!({"state":"unavailable", "reason":error.to_string()}),
+            }
+            c.pending = None;
+        }
+        if c.next.is_some_and(|when| Instant::now() < when) {
+            return false;
+        }
+        c.next = Some(Instant::now() + std::time::Duration::from_secs(1));
+        if !evidence::enabled() {
+            c.sample = json!({"state":"residency",
+                "reason":"GPU counters require --devlogs and EO_LUMEN_EVIDENCE=1 at launch",
+                "cards":renderer.view_rt_scene().map(|s| s.lumen_surface_cache_stats())});
+            return false;
+        }
+        true
+    }
+
+    pub(in crate::play) fn receive_cards(&mut self, read: Result<Readback>) {
+        match read {
+            Ok(r) => self.coverage.pending = Some((r, self.scene.version)),
+            Err(error) => {
+                self.coverage.sample = json!({"state":"unavailable","reason":error.to_string()})
+            }
+        }
+    }
+}
+
+fn pair(label: &str, matched: &Value, total: &Value, note: &str) -> PhotoRow {
+    let Some((m, n)) = matched.as_u64().zip(total.as_u64()).filter(|(m, n)| m <= n) else {
+        return PhotoRow::new(label, "Unavailable".into(), None).note(note);
+    };
+    let ratio = (n > 0).then(|| m as f32 / n as f32);
+    PhotoRow::new(label, format!("{m} / {n}"), ratio).note(note)
+}
+
+impl Coverage {
+    pub(super) fn rows(&self) -> Vec<PhotoRow> {
+        let s = &self.sample;
+        let Some(state) = s["state"].as_str() else {
+            return vec![
+                PhotoRow::new("Lumen", "Waiting".into(), None)
+                    .note("Waiting for the first camera sample"),
+            ];
+        };
+        let title = s["frame"].as_u64().map_or_else(
+            || "Coverage".into(),
+            |f| format!("Frame {f} · r{}", s["revision"]),
+        );
+        let mut rows = vec![
+            PhotoRow::new(&title, state.into(), None).note(
+                s["reason"]
+                    .as_str()
+                    .unwrap_or("Single sampled draw. Counts are lookups, not screen pixels."),
+            ),
+        ];
+        let cards = &s["cards"];
+        if cards["bound"] != true {
+            rows.push(
+                PhotoRow::new("Surface cache", "Unavailable".into(), None)
+                    .note("See Technology for ray tracing and GI prerequisites"),
+            );
+            return rows;
+        }
+        let life = &cards["lifecycle"];
+        let visibility = &life["visibility"];
+        rows.push(pair(
+            "Resident pages",
+            &cards["cards"],
+            &cards["page_budget"]["capacity"],
+            "Occupied page slots in the surface cache",
+        ));
+        rows.push(pair(
+            "Reused pages",
+            &visibility["reused_pages"],
+            &cards["cards"],
+            "Static intersections retained in this draw. Lighting is refreshed.",
+        ));
+        rows.push(
+            PhotoRow::new(
+                "Recaptured",
+                visibility["recaptured_pages"].to_string(),
+                None,
+            )
+            .note(&format!(
+                "{} evicted · {} invalidations · awaiting sync {}",
+                visibility["evicted_pages"], life["invalidations"], life["awaiting_sync"]
+            )),
+        );
+        let c = &s["counters"];
+        if !c.is_object() {
+            return rows;
+        }
+        rows.push(pair(
+            "Matched lookups",
+            &c["matched"],
+            &c["lookups"],
+            "Includes directional cache updates",
+        ));
+        rows.push(
+            PhotoRow::new("Fallback", c["fallback"].to_string(), None).note(&format!(
+                "{} unsupported · {} unregistered · {} out of bounds · {} uncovered",
+                c["unsupported"], c["unregistered"], c["outside_bounds"], c["no_coverage"]
+            )),
+        );
+        rows.push(
+            PhotoRow::new(
+                "Stale light words",
+                c["direct_lighting"]["stale_words"].to_string(),
+                None,
+            )
+            .note("Nonzero counts invalidate the draw and are reported as an error"),
+        );
+        if let Some(classes) = c["coverage_by_class"].as_object() {
+            for (label, class) in classes {
+                rows.push(pair(
+                    label,
+                    &class["matched"],
+                    &class["lookups"],
+                    &format!(
+                        "{} captured texels · {} fallback lookups",
+                        class["captured_texels"], class["fallback"]
+                    ),
+                ));
+            }
+        }
+        if let Some(passes) = s["submissions"]["passes"].as_object() {
+            for (name, pass) in passes {
+                rows.push(
+                    PhotoRow::new(
+                        &name.replace('_', " "),
+                        pass["status"]
+                            .as_str()
+                            .unwrap_or("unknown")
+                            .replace('_', " "),
+                        None,
+                    )
+                    .note("Submission to the sampled camera, independent of visible coverage"),
+                );
+            }
+        }
+        rows
+    }
+}
+
+#[test]
+fn engine_dock_coverage_distinguishes_cached_metadata_and_measured_hits() {
+    let mut c = Coverage::default();
+    assert_eq!(c.rows()[0].value, "Waiting");
+    c.sample = json!({"frame":44,"revision":7,"state":"residency",
+        "cards":{"bound":true,"cards":4,"page_budget":{"capacity":10},"lifecycle":{
+            "visibility":{"reused_pages":1,"recaptured_pages":3,"evicted_pages":0},
+            "invalidations":1,"awaiting_sync":false}}});
+    assert_eq!(c.rows()[1].frac, Some(0.4));
+    assert!(!c.rows().iter().any(|r| r.label == "Matched lookups"));
+    c.sample["state"] = json!("recorded");
+    c.sample["counters"] = json!({"lookups":10,"matched":2,"coverage_by_class":{
+        "skinned":{"matched":0,"lookups":0,"fallback":0,"captured_texels":0}}});
+    let rows = c.rows();
+    assert_eq!(rows[0].label, "Frame 44 · r7");
+    assert!(
+        rows.iter()
+            .any(|r| r.label == "Matched lookups" && r.frac == Some(0.2))
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.label == "skinned" && r.frac.is_none())
+    );
+    assert_eq!(pair("test", &json!(6), &json!(2), "").value, "Unavailable");
+}
