@@ -7558,6 +7558,7 @@ mod window {
                 (&g.models, &g.props),
                 &g.agents,
                 self.context_hud,
+                g.ui.as_ref().and_then(|ui| ui.photo.as_ref()),
                 || {
                     let viewport = [g.config.width, g.config.height];
                     let mut ground = g.agents.vehicle_ground_evidence(

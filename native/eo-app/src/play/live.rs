@@ -1198,6 +1198,7 @@ impl Session {
         city_sources: (&crate::models::ModelRuntime, &crate::props::PropsRuntime),
         agents: &crate::agents::AgentRuntime,
         context_hud: bool,
+        displayed_panel: Option<&eo_ui::photo::PhotoPanel>,
         vehicle_ground: impl FnOnce() -> Option<Value>,
     ) -> bool {
         self.frame = frame;
@@ -1408,6 +1409,13 @@ impl Session {
                 }
                 let props = city_sources.1;
                 Self::test_props_ready(props.has_resident_tile(), props.settled(), &props.errors, elapsed)
+            });
+            let ready = ready.and_then(|loaded| {
+                if loaded && self.enabled && std::env::var("EO_EDITOR_CHECK").as_deref() == Ok("1") {
+                    self.check_input(displayed_panel, viewport, cam.fov_y_deg)
+                } else {
+                    Ok(loaded)
+                }
             });
             match ready {
                 Ok(false) => return false,

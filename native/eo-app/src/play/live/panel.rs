@@ -151,6 +151,7 @@ pub(super) struct Drawer {
     pub keys: VecDeque<KeyCode>,
     pointer: VecDeque<PointerAction>,
     displayed: Option<RowIntent>,
+    check_step: usize,
     pub(super) launch: launch::Launch,
     /// The `.glb` chosen for "Import car".
     pub car_file: Option<std::path::PathBuf>,
@@ -371,6 +372,65 @@ impl Session {
             return Some(format!("{PART}{slot}"));
         }
         None
+    }
+
+    /// A private release check drives the normal input queue between real
+    /// submissions. It has no socket command and cannot run in shared play.
+    pub(super) fn check_input(
+        &mut self,
+        panel: Option<&PhotoPanel>,
+        viewport: [u32; 2],
+        fov: f32,
+    ) -> Result<bool> {
+        use eo_ui::photo::EditorProject;
+        use KeyCode::*;
+        let page = panel.and_then(|p| p.title.as_deref());
+        let camera = PAGES.iter().position(|(name, _)| *name == "Camera")
+            .context("Camera tab missing")?;
+        let step = self.drawer.check_step;
+        match step {
+            0 => {
+                ensure!(page.is_none(), "Native input proof needs an unobstructed viewport");
+                ensure!(self.key(F2, false), "F2 did not open the editor");
+            }
+            1 => {
+                ensure!(page == Some("Create") && self.drawer.category == 0, "F2 missed the Create tab");
+                let panel = panel.context("No editor in the viewport")?;
+                let center = [viewport[0] as f32 * 0.45, viewport[1] as f32 * 0.50];
+                ensure!(!self.editor_pointer(panel, viewport, center, None), "Dock intercepted play input");
+                let first = [viewport[0] as f32 - 60., 108.];
+                ensure!(self.editor_pointer(panel, viewport, first, None), "Visible library row missed");
+            }
+            2 => {
+                ensure!(self.drawer.category == 1, "Click changed the wrong library");
+                ensure!(self.key(ArrowLeft, false) && self.key(Tab, false), "Navigation refused");
+            }
+            n if n < camera + 2 => {
+                ensure!(self.drawer.category == 0 && page == Some(PAGES[n - 2].0),
+                    "Active tab did not follow the displayed selection");
+                ensure!(self.key(PageDown, false), "Next tab refused");
+            }
+            n if n == camera + 2 => {
+                ensure!(page == Some("Camera") && self.scene.values["fov"].is_null(),
+                    "Camera input needs an inherited lens");
+                ensure!(self.key(ArrowRight, false), "Lens adjustment refused");
+            }
+            n if n == camera + 3 => {
+                ensure!((fov - 62.).abs() < 0.01, "Displayed camera missed the 62 degree edit");
+                ensure!(self.key(Backspace, false), "Undo refused");
+            }
+            n if n == camera + 4 => {
+                ensure!(self.scene.values["fov"].is_null(), "Lens did not return to inherited scope");
+                ensure!(self.key(Escape, false), "Closing the editor was refused");
+            }
+            _ => {
+                ensure!(page.is_none() && self.drawer.page(&self.scene).is_none(), "Dock still covers play");
+                eprintln!("Editor input confirmed on frame {} (F2, pointer, keyboard, camera, undo, Escape)", self.frame);
+                return Ok(true);
+            }
+        }
+        self.drawer.check_step += 1;
+        Ok(false)
     }
 
     pub(super) fn pointer_actions(&mut self, look: &mut LookGpu, position: [f32; 3]) {

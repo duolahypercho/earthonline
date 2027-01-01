@@ -230,6 +230,10 @@ def inspect(live, report):
     release.save_json(report / "editor-lumen.json", sample or {"state": "waiting"})
     change({"panel": "GPU passes"})
     capture("10b-passes", "GPU passes")
+    for name, page in (("10c-renderer", "Renderer"), ("10d-activity", "Activity"),
+                       ("10e-sessions", "Sessions"), ("10f-flags", "Flags")):
+        change({"panel": page})
+        capture(name, page)
     change({"panel": None})
     after = status()["values"]
     for key in ("light.inspection", "object.inspection", "panel", "fov"):
