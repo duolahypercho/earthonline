@@ -786,6 +786,58 @@ class EditorLampReceipts(unittest.TestCase):
             surface=[0, 1, 0, 8]))
         self.assertEqual(verify()[2]["same_surface_cells"], [])
 
+    def stage_record(self, run):
+        for i, frame in enumerate(run["frames"]):
+            samples = frame["light_samples"]
+            person = frame["values"].get("object.receiver")
+            lamp = frame["values"].get("light.light_1")
+            on = lamp and lamp["candela"] > 0
+            missing = "no_receiver_evaluation" if person else "no_receiver_target"
+            rows = {k: dict(state=missing, visits=0, admitted=0, blocked=0, outside=0,
+                            positive=0, peak_rgb=0.) for k in check.LAMP_RECEIVERS}
+            if on:
+                # The actor walks at step 3. Its result cannot fill a stationary sample.
+                if i == 2:
+                    rows["fog"].update(state="blocked", visits=3, blocked=2)
+                else:
+                    rows["fog"].update(state="positive", visits=3, admitted=2, positive=1, peak_rgb=.03)
+                rows["people"].update(rows["fog"])
+            samples["lamp_receivers"] = dict(state="recorded", frame=samples["frame"], change=frame["change"],
+                feet=person["position"] if person else None, point_range=lamp["position"]+[lamp["range"]] if on else None,
+                source_slot=10 if on else None, receivers=rows)
+            frame["restir_receivers"]["fog"] = dict(owner="atmosphere", active=True, fallback_reason=None)
+
+    def test_blocked_and_positive_are_per_receiver_with_no_promotion_of_missing_strands(self):
+        replace(self.path, self.stage_record)
+        rows = check.verify_lamp_series(self.root)["comparison"]
+        self.assertTrue(rows["fog"]["positive_and_blocked"])
+        self.assertTrue(rows["people"]["positive_and_blocked"])
+        self.assertEqual([v["steps"] for v in rows["people"]["positions"]], [[1], [2]])
+        self.assertFalse(rows["strands"]["positive_and_blocked"])
+        self.assertFalse(rows["hero_skin"]["positive_and_blocked"])
+        replace(self.path, lambda r: r["frames"][2]["light_samples"]["lamp_receivers"]["receivers"]["fog"].update(
+            admitted=1, state="admitted_dark"))
+        self.assertFalse(check.verify_lamp_series(self.root)["comparison"]["fog"]["positive_and_blocked"])
+
+    def test_stale_stage_contributions_and_inactive_route_are_rejected(self):
+        replace(self.path, self.stage_record)
+        original = self.path.read_bytes()
+        for edit in [dict(frame=1234), dict(change=8), dict(point_range=[1,4,3.00002,5]),
+                     dict(feet=[1,2,4]), dict(source_slot=None), dict(state="unavailable",reason="old")]:
+            self.path.write_bytes(original)
+            replace(self.path, lambda r: r["frames"][1]["light_samples"]["lamp_receivers"].update(edit))
+            with self.assertRaises(ValueError):
+                check.verify_lamp_series(self.root)
+        self.path.write_bytes(original)
+        replace(self.path, lambda r: r["frames"][2]["restir_receivers"]["fog"].update(active=False))
+        with self.assertRaisesRegex(ValueError, "active local fog"):
+            check.verify_lamp_series(self.root)
+        self.path.write_bytes(original)
+        replace(self.path, lambda r: r["frames"][2]["light_samples"]["lamp_receivers"]["receivers"]["people"].update(
+            positive=1, peak_rgb=.2))
+        with self.assertRaisesRegex(ValueError, "Inconsistent people"):
+            check.verify_lamp_series(self.root)
+
     def test_stale_receiver_lamp_frame_or_ledger_cannot_pass(self):
         original = self.path.read_bytes()
         for edit in [lambda r: r["frames"][2].update(sha256="a"*64),

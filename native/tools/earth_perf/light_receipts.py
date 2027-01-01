@@ -1284,6 +1284,81 @@ def verify_motion(folder, against=None):
                       "A changed selected payload is not proof of motion by a persistent lamp. No visual verdict.")
 
 
+LAMP_RECEIVERS = ("fog", "people", "hero_skin", "strands")
+
+
+def lamp_stages(row, lamp, person):
+    """Authenticate proof-only counters from the same GPU copy as the DI taps."""
+    samples = row["light_samples"]
+    record = samples.get("lamp_receivers")
+    if record is None:
+        return dict(state="unavailable", reason="not_recorded")
+    require(count(record["frame"]) and record["frame"] == samples["frame"], "Stale lamp receiver frame")
+    if record["state"] == "unavailable":
+        require(record["reason"] and "receivers" not in record, "Unexpected unavailable lamp counters")
+        return record
+
+    def pinned(got, expected):
+        if expected is None:
+            return got is None
+        fmt = "<" + str(len(expected)) + "f"
+        return (isinstance(got, list) and len(got) == len(expected) and all(map(finite, got))
+                and struct.pack(fmt, *got) == struct.pack(fmt, *expected))
+
+    point = lamp["position"] + [lamp["range"]] if lamp and lamp["candela"] else None
+    feet = person["position"] if person else None
+    require(record["state"] == "recorded" and count(record["change"]) and record["change"] == row["change"]
+            and pinned(record["feet"], feet) and pinned(record["point_range"], point)
+            and set(record["receivers"]) == set(LAMP_RECEIVERS), "Stale receiver, source or edit")
+    seen = 0
+    for key, obs in record["receivers"].items():
+        visits, outside, blocked, admitted, positive = [
+            obs[k] for k in ("visits", "outside", "blocked", "admitted", "positive")]
+        peak = obs["peak_rgb"]
+        require(all(count(n) and n < 2**32 for n in (visits, outside, blocked, admitted, positive))
+                and finite(peak) and peak >= 0 and (peak > 0) == (positive > 0)
+                and positive <= admitted and outside + blocked + admitted <= visits
+                and (feet or not visits) and (point or not (outside + blocked + admitted)),
+                f"Inconsistent {key} lamp measurements")
+        seen += outside + blocked + admitted
+        if key == "fog" and admitted + blocked:
+            fog = row["restir_receivers"]["fog"]
+            require(fog["owner"] == "atmosphere" and fog["active"] is True and fog["fallback_reason"] is None,
+                    "Received light without active local fog")
+        state = ("no_receiver_target" if not feet else "no_receiver_evaluation" if not visits
+                 else "no_staged_lamp" if not point else "positive" if positive
+                 else "admitted_dark" if admitted else "blocked" if blocked
+                 else "no_sealed_room" if outside else "lamp_not_evaluated")
+        require(obs["state"] == state, f"Wrong {key} lamp response")
+    slot = record["source_slot"]
+    require((count(slot) and slot < 2**32 - 1) if seen else slot is None, "Missing or stale lamp source slot")
+    return record
+
+
+def lamp_comparison(frames):
+    """A changed actor, mixed gates or missing sample cannot prove the wall control."""
+    groups = {}
+    for frame in frames:
+        lamp = frame["lamp"]
+        if frame["same_pose"] and lamp and lamp["candela"]:
+            groups.setdefault(tuple(lamp["position"]), []).append(frame)
+    result = {}
+    for lane in LAMP_RECEIVERS:
+        response = []
+        for point, rows in groups.items():
+            hits = [r["stages"].get("receivers", {}).get(lane) for r in rows]
+            if all(h and h["positive"] and not h["outside"] and not h["blocked"] for h in hits):
+                state = "positive"
+            elif all(h and h["blocked"] and not h["outside"] and not h["admitted"] for h in hits):
+                state = "blocked"
+            else:
+                state = "inconclusive"
+            response.append(dict(position=point, state=state, steps=[r["step"] for r in rows]))
+        states = {p["state"] for p in response}
+        result[lane] = dict(positive_and_blocked={"positive", "blocked"} <= states, positions=response)
+    return result
+
+
 def verify_lamp_series(folder, against=None):
     """Recheck staged light, actor and native frame before comparing sampled cells."""
     from . import editor_proof, lamp_series, lumen_receipts
@@ -1363,11 +1438,13 @@ def verify_lamp_series(folder, against=None):
                                       raw_y=current["current"], baseline_y=old["current"]))
         captures.append(dict(step=i, action=action, frame=row["presented_frame"], serial=serial,
                              same_pose=same_pose, lamp=values.get(key), sampled_ranks=ranks,
-                             same_surface_cells=cells))
+                             same_surface_cells=cells,
+                             stages=lamp_stages(row, values.get(key), values.get(lamp_series.RECEIVER))))
     require(sorted(gaps) == run["gaps"], "Lamp evidence gaps differ")
     return dict(commit=commits[0], asset=asset, camera=camera, frames=captures, gaps=sorted(gaps),
-                scope="Matching pose and sampled surface. Raw DI includes other lamps and cannot identify "
-                      "a winning person pixel, a strand lobe or a fog sample.")
+                comparison=lamp_comparison(captures),
+                scope="Raw DI can include other lamps. Receiver counts cover shader evaluations near the staged "
+                      "feet before blending. A winning pixel, mesh identity and physical door state remain unverified.")
 
 
 def main(argv=None):
