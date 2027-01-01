@@ -3,11 +3,12 @@
 //! a card, or how much of the filtered result survived the composite.
 use super::{GpuContext, Renderer, Result, Value, ensure, json};
 
-fn grid(bytes: &[u8], stride: usize, pitch: usize, w: usize, h: usize) -> Result<Value> {
+fn grid(bytes: &[u8], stride: usize, pitch: usize, w: usize, h: usize, front: bool) -> Result<Value> {
     ensure!(w > 0 && h > 0 && pitch >= w * stride && bytes.len() == pitch * h, "invalid depth grid");
     let (nx, ny) = (w.min(32), h.min(18));
     let mut tiles = vec![(0usize, 0usize); nx * ny];
     let mut total = 0usize;
+    let mut nearest = 0f32;
     for (y, row) in bytes.chunks_exact(pitch).enumerate() {
         for (x, pixel) in row.chunks_exact(stride).take(w).enumerate() {
             // RG32F directional GI stores an angular ratio in lane one.
@@ -15,7 +16,11 @@ fn grid(bytes: &[u8], stride: usize, pitch: usize, w: usize, h: usize) -> Result
             ensure!(z.is_finite(), "non-finite receiver depth at {x}, {y}");
             let (valid, samples) = &mut tiles[y * ny / h * nx + x * nx / w];
             *samples += 1;
-            if z >= 0. {
+            if front {
+                ensure!((0.0..=1.0).contains(&z), "invalid reversed depth at {x}, {y}");
+                nearest = nearest.max(z);
+            }
+            if z > 0. || (!front && z == 0.) {
                 *valid += 1;
                 total += 1;
             }
@@ -29,19 +34,25 @@ fn grid(bytes: &[u8], stride: usize, pitch: usize, w: usize, h: usize) -> Result
             _ => '-',
         }
     }).collect()).collect();
-    Ok(json!({"size":[w,h], "valid":total, "no_result":w*h-total, "rows":rows}))
+    let mut map = json!({"size":[w,h], "valid":total, "no_result":w*h-total, "rows":rows});
+    if front {
+        map["nearest_reversed_depth"] = json!((total > 0).then_some(nearest));
+    }
+    Ok(map)
 }
 
-fn read(ctx: &GpuContext, depth: &wgpu::Texture, active: Option<(u32, u32)>) -> Result<Value> {
+pub(super) fn read(ctx: &GpuContext, depth: &wgpu::Texture, active: Option<(u32, u32)>) -> Result<Value> {
     let stride = match depth.format() {
-        wgpu::TextureFormat::R32Float => 4,
+        wgpu::TextureFormat::R32Float | wgpu::TextureFormat::R32Uint => 4,
         wgpu::TextureFormat::Rg32Float => 8,
         format => anyhow::bail!("unexpected receiver format {format:?}"),
     };
     let mut size = depth.size();
+    let front = depth.format() == wgpu::TextureFormat::R32Uint;
+    let divisor = if front { 1 } else { 2 };
     if let Some((w, h)) = active {
-        size.width = size.width.min((w / 2).max(1));
-        size.height = size.height.min((h / 2).max(1));
+        size.width = size.width.min((w / divisor).max(1));
+        size.height = size.height.min((h / divisor).max(1));
     }
     let pitch = (stride * size.width).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let dst = ctx.device.create_buffer(&wgpu::BufferDescriptor {
@@ -53,7 +64,7 @@ fn read(ctx: &GpuContext, depth: &wgpu::Texture, active: Option<(u32, u32)>) -> 
         buffer: &dst, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pitch), rows_per_image: None },
     }, size);
     ctx.queue.submit([enc.finish()]);
-    grid(&crate::read_mapped(ctx, &dst)?, stride as usize, pitch as usize, size.width as usize, size.height as usize)
+    grid(&crate::read_mapped(ctx, &dst)?, stride as usize, pitch as usize, size.width as usize, size.height as usize, front)
 }
 
 pub(super) fn report(ctx: &GpuContext, renderer: &Renderer, frame: &Value) -> Result<Value> {
@@ -68,11 +79,14 @@ pub(super) fn report(ctx: &GpuContext, renderer: &Renderer, frame: &Value) -> Re
     let reflections = if passes["rt_reflection_trace"]["status"] == "submitted" {
         sample(renderer.rt_reflect().and_then(|p| p.result_views()))?
     } else { None };
+    let front = renderer.glass_hit.lock().unwrap().as_ref().and_then(|g| g.front.clone());
+    let front = front.map(|target| read(ctx, target.texture(), active)).transpose()?;
     let cards = &frame["surface_cache"];
     let counts = &cards["counters"];
     let directional = &cards["radiance_cache"];
     Ok(json!({
         "shot_frame":frame["shot_frame"], "gi":gi, "reflections":reflections,
+        "thin_sheet_front":front,
         "legend":". none, - under half, + at least half, # all. Top row first.",
         "trace_submissions": {
             "screen_gi":passes["screen_trace_gi"]["status"],
@@ -86,7 +100,7 @@ pub(super) fn report(ctx: &GpuContext, renderer: &Renderer, frame: &Value) -> Re
         "coverage_rejections":counts["no_coverage_reason"],
         "stale_motion_rejections":directional["reject"]["stale_motion"],
         "expired_probes":directional["revalidation"]["expired_probes"],
-        "scope":"Half-resolution depth support before compositing. Skipped texels include sky. Card and probe diagnostics are frame totals."
+        "scope":"GI and reflection depth support is half resolution. Thin sheet front is full-resolution nearest eligible depth, null without observed inline glass. Card and probe diagnostics are frame totals."
     }))
 }
 
@@ -100,11 +114,11 @@ mod tests {
         let depths = [1f32, -1., 1., 1., 1., -1., -1., -1.];
         let mut values = vec![-1.; 128];
         values[..8].copy_from_slice(&depths);
-        let map = grid(bytemuck::cast_slice(&values), 4, 512, 128, 1).unwrap();
+        let map = grid(bytemuck::cast_slice(&values), 4, 512, 128, 1, false).unwrap();
         assert_eq!(map["valid"], 4);
         assert_eq!(map["rows"][0], format!("+-{}", ".".repeat(30)));
         values[5] = f32::NAN;
-        assert!(grid(bytemuck::cast_slice(&values), 4, 512, 128, 1).is_err());
+        assert!(grid(bytemuck::cast_slice(&values), 4, 512, 128, 1, false).is_err());
     }
 
     #[test]

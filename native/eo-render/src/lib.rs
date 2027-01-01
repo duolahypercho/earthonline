@@ -788,6 +788,11 @@ impl GpuContext {
         let ray_query = rt_scene::wanted() && (info.backend == wgpu::Backend::Metal || cfg!(test) && info.backend == wgpu::Backend::Noop) && adapter_features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         if ray_query {
             wanted |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+            if rt_scene::lumen_evidence::enabled()
+                && (look::shader_features().glass_reproject || rt_reflect::glass_reproject_from_args())
+            {
+                wanted |= adapter_features & wgpu::Features::TEXTURE_ATOMIC;
+            }
         }
         let limits = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -1324,7 +1329,7 @@ pub struct Renderer {
     /// (`--glass-reproject`, with `--glass-rt`) group 3 of `blend_rt_pipeline`: the transparent
     /// panes write how far down each pixel's ray their reflection's mirror image lies, and the
     /// resolve reprojects the glass's history by it (`GlassHit`; made at the scene's size).
-    glass_hit_bgl: Option<wgpu::BindGroupLayout>,
+    glass_hit_bgl: Option<(wgpu::BindGroupLayout, bool)>,
     glass_hit: std::sync::Mutex<Option<GlassHit>>,
     /// group 0 of the probe face pass (the probe frame uniform). hitch2: per front cube.
     probe_draw_bg: std::sync::Mutex<[wgpu::BindGroup; 2]>,
@@ -1559,6 +1564,7 @@ struct GlassHit {
     size: (u32, u32),
     depth: wgpu::Texture,
     view: wgpu::TextureView,
+    front: Option<wgpu::TextureView>,
     bg: wgpu::BindGroup,
 }
 
@@ -2486,7 +2492,8 @@ impl Renderer {
         });
         // (`--glass-reproject`) group 3 of `draw-blend-rt`: the panes' mirror-image distances
         let glass_hit_bgl = (rt_scene.is_some() && rt_features.glass_rt && rt_features.glass_reproject).then(|| {
-            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            let front = rt_scene::lumen_evidence::front::supported(d.features(), blend_features);
+            let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("glass-hit-bgl"),
                 entries: &[
                     wgpu::BindGroupLayoutEntry {
@@ -2502,8 +2509,10 @@ impl Renderer {
                         ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
                         count: None,
                     },
-                ],
-            })
+                    rt_scene::lumen_evidence::front::entry(),
+                ][..2 + usize::from(front)],
+            });
+            (layout, front)
         });
         // Longest-compile-first pipeline submission (`pipeline_threads::defer`): `draw-blend-rt`,
         // `draw-blend`, and `probe-draw` are the heaviest Metal compiles (~26–35 s cold), so queue
@@ -2512,7 +2521,7 @@ impl Renderer {
             let group0_bgl = blend_rt_draw_bgl.as_ref().unwrap_or(&draw_bgl);
             d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("draw-blend-rt-layout"),
-                bind_group_layouts: &[Some(group0_bgl), Some(look_gpu.main_bind_group_layout()), Some(scene.city_blend_bind_group_layout()), glass_hit_bgl.as_ref()],
+                bind_group_layouts: &[Some(group0_bgl), Some(look_gpu.main_bind_group_layout()), Some(scene.city_blend_bind_group_layout()), glass_hit_bgl.as_ref().map(|(layout, _)| layout)],
                 immediate_size: 0,
             })
         });
@@ -4329,7 +4338,7 @@ impl Renderer {
 
     /// (`--glass-reproject`) The panes' mirror-image distances at `size` (made on the first
     /// frame and again on a resize), cleared to 0 in `enc` before the transparent glass draws.
-    fn glass_hit_target(&self, bgl: &wgpu::BindGroupLayout, size: (u32, u32), depth: &wgpu::TextureView, enc: &mut wgpu::CommandEncoder) -> GlassHit {
+    fn glass_hit_target(&self, bgl: &wgpu::BindGroupLayout, observe_front: bool, size: (u32, u32), depth: &wgpu::TextureView, enc: &mut wgpu::CommandEncoder) -> GlassHit {
         let mut slot = self.glass_hit.lock().unwrap();
         if slot.as_ref().is_none_or(|g| g.size != size || &g.depth != depth.texture()) {
             let view = self
@@ -4346,25 +4355,26 @@ impl Renderer {
                     view_formats: &[],
                 })
                 .create_view(&Default::default());
+            let front = observe_front.then(|| rt_scene::lumen_evidence::front::target(&self.look.device, view.texture().size()));
             let bg = self.look.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("glass-hit-bg"),
                 layout: bgl,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
-                ],
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(front.as_ref().unwrap_or(&view)) },
+                ][..2 + usize::from(observe_front)],
             });
-            *slot = Some(GlassHit { size, depth: depth.texture().clone(), view, bg });
+            *slot = Some(GlassHit { size, depth: depth.texture().clone(), view, front, bg });
         }
         let g = slot.as_ref().unwrap().clone();
+        let clear = |view| wgpu::RenderPassColorAttachment {
+            view, depth_slice: None, resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+        };
         enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("glass-hit clear"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &g.view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-            })],
+            color_attachments: &[Some(clear(&g.view)), g.front.as_ref().map(clear)][..1 + usize::from(observe_front)],
             ..Default::default()
         });
         g
@@ -5594,7 +5604,12 @@ impl Renderer {
         // (`--glass-reproject`) the panes' mirror-image distances at the scene's size, cleared to
         // 0 (no pane) before the transparent glass writes them
         let glass_hit = match (&self.glass_hit_bgl, use_blend_rt) {
-            (Some(bgl), true) => Some(self.glass_hit_target(bgl, render_size, active_depth, enc)),
+            (Some((bgl, front)), true) => Some(self.glass_hit_target(bgl, *front, render_size, active_depth, enc)),
+            (Some((_, true)), false) => {
+                // Never present the prior view's observed pane depths.
+                *self.glass_hit.lock().unwrap() = None;
+                None
+            }
             _ => None,
         };
         // (`--car-rt`) the traced scene's group for the cars' traced pipelines, when it was built for this view.

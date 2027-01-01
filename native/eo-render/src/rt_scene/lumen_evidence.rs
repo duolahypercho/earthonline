@@ -2,6 +2,7 @@
 //! readback. The extra atomics make this unsuitable for timing measurements.
 use super::RtScene;
 mod coverage;
+pub(crate) mod front;
 mod submissions;
 use crate::{GpuContext, Renderer, rt_gi::lumen::scene::COUNTER_BYTES};
 use anyhow::{Result, ensure};

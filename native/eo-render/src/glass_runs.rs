@@ -480,7 +480,7 @@ impl GlassRuns {
             entries: &std::array::from_fn::<_, 6, _>(|i| wgpu::BindGroupEntry { binding: i as u32, resource: bound[i].as_entire_binding() }),
         });
         // Built on a thread of its own: the list is drawn as before meanwhile.
-        let second = Second { device: d.clone(), recipe: init.recipe.clone(), layout: init.layout.clone(), src: source(&CityRecipe::blend_rt_source(init.features, init.strip)).into() };
+        let second = Second { device: d.clone(), recipe: init.recipe.clone(), layout: init.layout.clone(), src: source(&CityRecipe::blend_rt_source_on(d, init.features, init.strip)).into() };
         let plain = second.build("draw-blend-rt-plain", second.src.clone());
         Some(Self {
             panes: Mutex::new(panes),
