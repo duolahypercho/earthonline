@@ -1297,6 +1297,13 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             }
             if let Some(f) = &foot {
                 record["player"] = f.record();
+                // Same per-draw readback as the live inspector. The camera
+                // sample carries its own age and palette, unlike the current
+                // shadow counters. Keep it even for an ordinary-path control.
+                record["posed_page_cull"] = io.renderer.posed_page_cull_status();
+                record["agent_velocity_available"] = json!(
+                    io.renderer.agents.get().is_some_and(|a| a.has_live_velocity())
+                );
             }
             if let Some((cap, _)) = c.population {
                 let mut receipt = shots::crowd_receipt(io, &cam, cap, available.context("missing walker feed")?)?;
