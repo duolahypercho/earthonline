@@ -90,6 +90,19 @@ class BenchAb(unittest.TestCase):
         for md in (True, False):
             self.assertIn("40.0 [25.0–50.0] (4) -> 50.0 [50.0–50.0] (6)", bench_ab.report(result, md))
 
+    def test_wall_rate_survives_a_retry_of_another_path(self):
+        def capture(*names):
+            rows = [seg(name, {"city": 1}, 1.5) for name in names]
+            for row in rows:
+                row["wall_interval_ms_two_frames_in_flight"] = {"n": 10, "elapsed_ms": 200., "p99": 27.}
+            return run("capture", rows)
+        both, dry = capture("dry", "rain"), capture("dry")
+        rows = bench_ab.compare([both, dry], [both, dry])["segments"]
+        self.assertEqual([s["wall"]["base"]["frames"] for s in rows], [20, 10])
+        rows = bench_ab.compare([both, dry], [both])["segments"]
+        self.assertIsNone(rows[0]["wall"])
+        self.assertEqual(rows[1]["wall"]["new"]["fps"], 50.)
+
     def test_no_invented_rates_for_incomplete_reports(self):
         s = seg("street", {"city": 1}, 1.5)
         sample = run("capture", [s])

@@ -104,6 +104,9 @@ def throughput(runs: list[dict], name: str) -> dict | None:
     frames, elapsed, rates, tails = 0, 0.0, [], []
     for run in runs:
         segs = [s for s in run["segments"] if s["name"] == name]
+        if not segs:
+            # Interference retries only run the affected paths.
+            continue
         if len(segs) != 1:
             return None
         wall = segs[0].get("wall_interval_ms_two_frames_in_flight") or {}
@@ -210,7 +213,8 @@ def compare(base: list[dict], new: list[dict], disturbed_ms: float = DISTURBED_M
             row[key] = {"base": statistics.median(a), "new": statistics.median(b), "delta": delta,
                         "noise": noise, "verdict": verdict(delta, noise)}
         before, after = throughput(base, name), throughput(new, name)
-        row["wall"] = {"base": before, "new": after} if before and after else None
+        paired = before and after and len(before["runs_fps"]) == len(after["runs_fps"])
+        row["wall"] = {"base": before, "new": after} if paired else None
         row["top_pass"] = top_pass(base, new, name)
         budget = base[0]["segments"][names.index(name)]["budget"].get("budget_ms")
         if row["gpu"] and row["cpu"] and budget:
