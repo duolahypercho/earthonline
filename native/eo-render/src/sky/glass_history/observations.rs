@@ -5,12 +5,12 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use wgpu::BufferUsages as B;
 
-const WORDS: usize = 8 + 2 * 24;
+const WORDS: usize = 8 + 20 * 4 + 4;
 const BYTES: u64 = (WORDS * 4) as u64;
 
-fn source((w, h): (u32, u32)) -> String {
+fn source((w, h): (u32, u32), (tw, th): (u32, u32)) -> String {
     format!(
-        "const ACTIVE_SIZE = vec2u({w}u, {h}u);\n{}\n{}",
+        "const ACTIVE_SIZE = vec2u({w}u, {h}u);\nconst TARGET_SIZE = vec2u({tw}u, {th}u);\n{}\n{}",
         crate::wgsl!("resolve.wgsl"),
         crate::wgsl!("observations.wgsl")
     )
@@ -38,7 +38,7 @@ pub(crate) fn report(ctx: &GpuContext, r: &Renderer, active: Option<(u32, u32)>)
             && h > 0
             && w <= size.0
             && h <= size.1
-            && target.texture().width() == size.0 * 3
+            && (target.texture().width() == size.0 * 3 || target.texture().width() == size.0 * 4)
             && target.texture().height() == size.1 * 4,
         "inconsistent glass history dimensions"
     );
@@ -47,7 +47,7 @@ pub(crate) fn report(ctx: &GpuContext, r: &Renderer, active: Option<(u32, u32)>)
     let label = Some("saved layered glass observations");
     let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label,
-        source: wgpu::ShaderSource::Wgsl(source((w, h)).into()),
+        source: wgpu::ShaderSource::Wgsl(source((w, h), size).into()),
     });
     let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label,
@@ -109,6 +109,8 @@ fn decode(bytes: &[u8], (width, height): (u32, u32)) -> Result<Value> {
         changed,
         bad,
     ]: [u32; 8] = bytemuck::pod_read_unaligned(&bytes[..32]);
+    let [closed, both, double_changed, reserved]: [u32; 4] =
+        bytemuck::pod_read_unaligned(&bytes[352..368]);
     let pixels = u64::from(width) * u64::from(height);
     let writers = [one, excess, invalid, pairs]
         .into_iter()
@@ -120,7 +122,13 @@ fn decode(bytes: &[u8], (width, height): (u32, u32)) -> Result<Value> {
             && bad == 0
             && reflected <= pairs
             && changed <= shifted
-            && shifted <= pairs,
+            && shifted <= pairs
+            && closed <= pairs
+            && both <= shifted
+            && both <= closed
+            && double_changed <= both
+            && double_changed <= changed
+            && reserved == 0,
         "inconsistent visible glass coverage"
     );
     let sample = |i: usize, count: u32| -> Result<Value> {
@@ -158,17 +166,38 @@ fn decode(bytes: &[u8], (width, height): (u32, u32)) -> Result<Value> {
                 && (i == 0 || [u, v, w] != [a, c, d]),
             "invalid layered glass sample"
         );
-        Ok(json!({
+        let mut sample = json!({
             "pixel":[x as u32,y as u32],"depth_m":[z0,z1],"opaque_depth_m":z2,
             "mirror_m":[m0,m1],"selected_mirror_m":mirror,"through":[t0,t1],"combined_through":t,
             "front_shift_px":[x0,y0],"rear_shift_px":[x1,y1],"backing_rgb":[r,g,b],
             "straight_term_rgb":[u,v,w],"resolved_term_rgb":[a,c,d],
-        }))
+        });
+        if i == 2 {
+            let [[x0_exit, x1_exit, _, _], faces]: [[f32; 4]; 2] =
+                bytemuck::pod_read_unaligned(&bytes[320..352]);
+            ensure!(
+                z0 < x0_exit
+                    && x0_exit < z1
+                    && z1 < x1_exit
+                    && x1_exit < z2
+                    && faces.iter().all(|f| *f > 0. && *f <= 1.)
+                    && (t0 - faces[0] * faces[1]).abs() <= 1e-6
+                    && (t1 - faces[2] * faces[3]).abs() <= 1e-6
+                    && (x0 != 0. || y0 != 0.)
+                    && (x1 != 0. || y1 != 0.),
+                "invalid closed glass intervals"
+            );
+            sample["exit_depth_m"] = json!([x0_exit, x1_exit]);
+            sample["face_through"] = json!(faces);
+        }
+        Ok(sample)
     };
     Ok(
         json!({"state":"measured","size":[width,height],"no_writer":pixels-writers,"single":one,
         "more_than_two":excess,"invalid_pair":invalid,"ordered":pairs,"mirror_selected":reflected,
         "nonzero_slab_shift":shifted,"changed_backing":changed,
+        "closed_slabs":closed,"double_shift":both,"double_changed":double_changed,
+        "double_changed_sample":sample(2,double_changed)?,
         "ordered_sample":sample(0,pairs)?,"changed_sample":sample(1,changed)?,
         "scope":"Visible packed panes on the saved draw. The shared resolve evaluates transmitted backing only. Mirror selection does not imply accepted history."}),
     )
@@ -177,7 +206,7 @@ fn decode(bytes: &[u8], (width, height): (u32, u32)) -> Result<Value> {
 #[test]
 fn lumen_glass_history_observation_rejects_unpaired_depth_and_energy() {
     use wgpu::naga;
-    let m = naga::front::wgsl::parse_str(&source((23, 7))).unwrap();
+    let m = naga::front::wgsl::parse_str(&source((23, 7), (32, 16))).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
@@ -201,6 +230,27 @@ fn lumen_glass_history_observation_rejects_unpaired_depth_and_energy() {
     assert_eq!(record["ordered"], 1);
     assert_eq!(record["ordered_sample"]["combined_through"], 0.125);
     assert!(record["changed_sample"].is_null());
+    let mut closed = bytes;
+    closed[20..28].copy_from_slice(bytemuck::cast_slice(&[1u32, 1]));
+    closed[352..368].copy_from_slice(bytemuck::cast_slice(&[1u32, 1, 1, 0]));
+    let mut displaced = sample;
+    displaced[2] = [0.5, 0., 0.25, 0.];
+    displaced[5][0] = 0.1;
+    for at in [128, 224] {
+        closed[at..at + 96].copy_from_slice(bytemuck::cast_slice(&displaced));
+    }
+    closed[320..352].copy_from_slice(bytemuck::cast_slice(&[
+        2.1f32, 4.1, 0., 0., 1., 0.5, 0.5, 0.5,
+    ]));
+    assert_eq!(decode(&closed, (23, 7)).unwrap()["double_changed"], 1);
+    for (at, value) in [(320, 4.), (324, 10.), (340, 0.25), (344, 1.5)] {
+        let mut bad = closed;
+        bad[at..at + 4].copy_from_slice(bytemuck::bytes_of(&(value as f32)));
+        assert!(decode(&bad, (23, 7)).is_err());
+    }
+    closed[360..364].copy_from_slice(bytemuck::bytes_of(&2u32));
+    assert!(decode(&closed, (23, 7)).is_err());
+
     sample[5][3] = 0.25;
     bytes[32..128].copy_from_slice(bytemuck::cast_slice(&sample));
     assert!(decode(&bytes, (23, 7)).is_err());

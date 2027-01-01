@@ -8,6 +8,9 @@ struct LrPanePair {
     front_shift: vec2f,
     rear_shift: vec2f,
     backing: vec4f,
+    // Nonzero only on two validated closed dielectric intervals.
+    exits: vec2f,
+    faces: vec4f,
 }
 
 fn lr_pane_word(p: vec2i, size: vec2i, tile: vec2i) -> u32 {
@@ -16,8 +19,11 @@ fn lr_pane_word(p: vec2i, size: vec2i, tile: vec2i) -> u32 {
 
 fn lr_pane_pair(p: vec2i, size: vec2i) -> LrPanePair {
     var pair: LrPanePair;
-    if (any(vec2i(textureDimensions(rs_glass_hit)) != size * vec2i(3, 4)) ||
-        lr_pane_word(p, size, vec2i(0, 2)) != 2u) { return pair; }
+    let dims = vec2i(textureDimensions(rs_glass_hit));
+    let closed = all(dims == size * vec2i(4));
+    if (!closed && any(dims != size * vec2i(3, 4))) { return pair; }
+    let count = lr_pane_word(p, size, vec2i(0, 2));
+    if (count != 2u && !(closed && count == 4u)) { return pair; }
     let bg = lr_pane_word(p, size, vec2i(0, 3));
     if (bg == 0xffffffffu) { return pair; }
     let a = unpack2x16float(lr_pane_word(p, size, vec2i(1, 0)) ^ 0xffff0000u);
@@ -33,6 +39,33 @@ fn lr_pane_pair(p: vec2i, size: vec2i) -> LrPanePair {
         pair.rear_shift[i] = unpack2x16float(lr_pane_word(p, size, vec2i(2, i + 2))).x;
     }
     pair.backing = vec4f(unpack2x16float(lr_pane_word(p, size, vec2i(0, 1))), z);
+    if (!closed) { return pair; }
+    let en = lr_pane_word(p, size, vec2i(3, 0));
+    let ex = lr_pane_word(p, size, vec2i(3, 1));
+    let first_exit = unpack2x16float(ex ^ 0xffff0000u);
+    if (count == 2u) {
+        // Restore the usual zero displacement on a registered exit. When
+        // both hits are exits there is no entrance (even a thin sheet
+        // would have set the all-ones veto). Neither hit can refract.
+        if (ex != 0u && (first_exit.y == b.y || en == 0u)) { pair.rear_shift.y = 0.; }
+        return pair;
+    }
+    var reject: LrPanePair;
+    if (en == 0u || en == 0xffffffffu || ex == 0u) { return reject; }
+    let last_enter = unpack2x16float(en);
+    let expected_front = unpack2x16float(lr_pane_word(p, size, vec2i(3, 2)) ^ 0xffff0000u);
+    let expected_rear = unpack2x16float(lr_pane_word(p, size, vec2i(3, 3)));
+    // Four known contacts and these strict extrema imply two entrances
+    // and two exits with no ties. Both partners must agree with the
+    // registered dimensions at the precision of the actual depth keys.
+    if (!(a.y < first_exit.y && first_exit.y < last_enter.y && last_enter.y < b.y &&
+          expected_front.y == a.y && expected_front.x == first_exit.y &&
+          expected_rear.y == last_enter.y)) { return reject; }
+    pair.depth.y = last_enter.y;
+    pair.exits = vec2f(first_exit.y, b.y);
+    pair.faces = vec4f(pair.through.x, first_exit.x, last_enter.x, pair.through.y);
+    pair.through *= vec2f(first_exit.x, last_enter.x);
+    pair.rear_shift.x = expected_rear.x;
     return pair;
 }
 
@@ -59,7 +92,7 @@ fn lr_refract_pair(p: vec2i, dims: vec2i, size: vec2i, current: vec3f) -> vec3f 
     // screen displacement scales by the ratio of distances on the same
     // camera ray. Take the rear optical path there, not at the entry pixel.
     var rear = pair.rear_shift;
-    var rear_depth = pair.depth.y;
+    var rear_depth = max(pair.depth.y, pair.exits.y);
     if (any(pair.front_shift != vec2f(0.))) {
         let cross_at = vec2f(p) + pair.front_shift * (pair.backing.w / pair.depth.y);
         if (any(cross_at < vec2f(0.)) || any(cross_at > vec2f(dims - 1))) { return current; }
@@ -79,7 +112,10 @@ fn lr_refract_pair(p: vec2i, dims: vec2i, size: vec2i, current: vec3f) -> vec3f 
                   tap.depth.y < pair.backing.w && tap.backing.w > pair.depth.y)) {
                 return current;
             }
-            rear_depth = max(rear_depth, tap.depth.y);
+            if ((pair.exits.y > 0.) != (tap.exits.y > 0.) ||
+                (pair.exits.y > 0. && !(tap.depth.y > pair.exits.x && tap.exits.x < pair.depth.y &&
+                    tap.exits.y < pair.backing.w && tap.backing.w > pair.exits.y))) { return current; }
+            rear_depth = max(rear_depth, max(tap.depth.y, tap.exits.y));
             rear += weight * tap.rear_shift * (tap.backing.w / pair.backing.w);
         }
     }
@@ -96,7 +132,7 @@ fn lr_refract_pair(p: vec2i, dims: vec2i, size: vec2i, current: vec3f) -> vec3f 
         let weight = w.x * w.y;
         if (weight == 0.) { continue; }
         let tap = lr_pane_pair(base + o, size);
-        if (!(tap.backing.w > rear_depth)) { return current; }
+        if (!(tap.backing.w > rear_depth) || (pair.exits.y > 0.) != (tap.exits.y > 0.)) { return current; }
         behind += weight * tap.backing.rgb;
     }
     return max(current + transmission * (behind - pair.backing.rgb), vec3f(0.));

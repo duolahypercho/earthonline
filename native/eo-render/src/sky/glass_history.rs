@@ -90,11 +90,21 @@ impl Mode {
         let registered = if source.contains(PATH) {
             r#"
             if (PBR_TRANSMISSION && m.flags == (F_VERTEX_COLOUR | F_GLASS | F_BLEND) &&
-                m.rough_flatten > 0. && dot(lr_face, v) > 0. &&
+                m.rough_flatten > 0. && abs(dot(lr_face, v)) > 0. &&
                 f0.x > 0. && f0.x < 1. && all(f0 == vec3f(f0.x))) {
                 let r = sqrt(f0.x);
                 let eta = (1. + r) / (1. - r);
-                lr_slab_path = pbr_slab(normalize(lr_face), v, m.rough_flatten, eta).xyz;
+                let side = normalize(lr_face);
+                let cosine = dot(side, v);
+                if (cosine > 0.) {
+                    lr_slab_path = pbr_slab(side, v, m.rough_flatten, eta).xyz;
+                    lr_other_depth = b_vd + m.rough_flatten / cosine;
+                } else if (cosine < 0.) {
+                    // Reserve the reverse path solely for a confirmed second slab.
+                    // A single slab still refracts at its entrance only.
+                    lr_exit_path = pbr_slab(-side, v, m.rough_flatten, eta).xyz;
+                    lr_other_depth = b_vd + m.rough_flatten / cosine;
+                }
             }"#
         } else {
             ""
@@ -177,8 +187,10 @@ const SAMPLE: &str = "let hit_rows = i32(textureDimensions(rs_glass_hit).y / 2u)
 fn counted_extent(size: (u32, u32), limit: u32) -> wgpu::Extent3d {
     // A single row keeps the bind group valid on oversized frames.
     // Both shaders see zero usable rows and keep the opaque fallback.
-    let (width, height) = if size.0 > 0 && size.1 > 0 && size.0 <= limit / 3 && size.1 <= limit / 4
+    let (width, height) = if size.0 > 0 && size.1 > 0 && size.0 <= limit / 4 && size.1 <= limit / 4
     {
+        (size.0 * 4, size.1 * 4)
+    } else if size.0 > 0 && size.1 > 0 && size.0 <= limit / 3 && size.1 <= limit / 4 {
         (size.0 * 3, size.1 * 4)
     } else if size.0 > 0 && size.1 > 0 && size.0 <= limit && size.1 <= limit / 2 {
         // Keep exact single-pane history even when the extra tiles do not fit.
@@ -224,11 +236,18 @@ impl crate::Renderer {
         let active = enabled
             && mode.counted()
             && hit.as_ref().is_some_and(|g| g.view.texture().height() > 1);
-        let layered = active
+        let closed = active
             && hit.as_ref().is_some_and(|g| {
                 let t = g.view.texture();
-                t.width() == g.size.0.saturating_mul(3) && t.height() == g.size.1.saturating_mul(4)
+                t.width() == g.size.0.saturating_mul(4) && t.height() == g.size.1.saturating_mul(4)
             });
+        let layered = closed
+            || active
+                && hit.as_ref().is_some_and(|g| {
+                    let t = g.view.texture();
+                    t.width() == g.size.0.saturating_mul(3)
+                        && t.height() == g.size.1.saturating_mul(4)
+                });
         let fallback = if active {
             None
         } else if !enabled || mode == Mode::Legacy {
@@ -247,9 +266,10 @@ impl crate::Renderer {
             "thin_sheet": "straight_through_transmission",
             "multiple_panes":if layered { "two_ordered_depths_dominant_reflection" } else { "ordinary_taa" },
             "layered_target":layered,
+            "double_slab_target":closed,
             "refraction":if layered { "authored_slab_offsets_live_backdrop" } else { "material_fallback" },
             "rear_interface":if layered { "front_exit_projected_at_rear_depth" } else { "material_fallback" },
-            "layer_fallback":"ordinary_for_missing_backing_equal_depth_or_more_than_two",
+            "layer_fallback":if closed { "ordinary_unless_ordered_pair_or_two_verified_closed_slabs" } else { "ordinary_for_missing_backing_equal_depth_or_more_than_two" },
             "front_depth_capture": hit.as_ref().is_some_and(|g| g.front.is_some()),
         })
     }

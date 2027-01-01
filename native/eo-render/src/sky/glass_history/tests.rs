@@ -361,6 +361,8 @@ fn lumen_glass_history_layered_volume_validates_material_and_resolve() {
             depth_or_array_layers: 1
         }
     );
+    let closed = counted_extent((8, 6), 32);
+    assert_eq!((closed.width, closed.height), (32, 24));
     let limited = counted_extent((8, 6), 23);
     assert_eq!((limited.width, limited.height), (8, 12));
 }
@@ -631,16 +633,22 @@ fn camera_words(ctx: &crate::GpuContext, renderer: &crate::Renderer, p: [u32; 2]
 #[test]
 #[ignore = "requires hardware ray queries and R32Uint image atomics"]
 fn lumen_glass_history_native_overlapping_slabs_gpu() {
-    check_native_slabs(false);
+    check_native_slabs(false, false);
 }
 
 #[test]
 #[ignore = "requires hardware ray queries and R32Uint image atomics"]
 fn lumen_glass_history_native_registered_panel_refracts_only_on_entry_gpu() {
-    check_native_slabs(true);
+    check_native_slabs(true, false);
 }
 
-fn check_native_slabs(registered: bool) {
+#[test]
+#[ignore = "requires hardware ray queries and R32Uint image atomics"]
+fn lumen_glass_history_native_two_closed_slabs_and_mixed_rejection_gpu() {
+    check_native_slabs(true, true);
+}
+
+fn check_native_slabs(registered: bool, double: bool) {
     use crate::authored::{GpuMaterial, MaterialTable};
     use crate::brdf::PbrFeatures;
     use crate::camera::Camera;
@@ -697,6 +705,18 @@ fn check_native_slabs(registered: bool) {
         pane.kind |= BLEND_BIT;
         for v in &mut city.vertices[first + 16..first + 24] {
             v.normal |= 127 << 24;
+        }
+        if double {
+            let first = city.vertices.len();
+            let pane = city.add(
+                ObjectKind::LandmarkNoShadow,
+                solid,
+                &[([21., 0., 21.978], [34., 4., 22.], 0xff90_8060)],
+            );
+            pane.kind |= BLEND_BIT;
+            for v in &mut city.vertices[first + 16..first + 24] {
+                v.normal |= 127 << 24;
+            }
         }
         sheet
     } else {
@@ -808,6 +828,56 @@ fn check_native_slabs(registered: bool) {
                 let words = bytemuck::pod_read_unaligned::<[u16; 4]>(&image[first..first + stride]);
                 [words[0], words[1], words[2]].map(f16_to_f32)
             };
+            if double {
+                frame_colour(&ctx, &r, &cam, 4);
+                let observed = observations::report(&ctx, &r, None).unwrap();
+                eprintln!("two closed glass panels {observed}");
+                assert_eq!(r.glass_history_status()["double_slab_target"], true);
+                let words = camera_words(&ctx, &r, p);
+                assert_eq!(words[2][0], 4);
+                assert!(observed["double_changed"].as_u64().unwrap() > 0);
+                let hit = &observed["double_changed_sample"];
+                let depths = |name: &str| [0usize, 1].map(|i| hit[name][i].as_f64().unwrap());
+                let [a, c] = depths("depth_m");
+                let [b, d] = depths("exit_depth_m");
+                for (actual, expected) in
+                    [(b / a, 6.022 / 6.), (c / a, 10. / 6.), (d / a, 10.022 / 6.)]
+                {
+                    assert!(
+                        (actual - expected).abs() < 0.002 * expected,
+                        "unexpected pane interval {hit}"
+                    );
+                }
+                // The sample is the first changed pixel scheduled, so it can
+                // lie on either side of the optical axis. Parallel slabs of
+                // equal thickness must advance the ray in the same direction.
+                let [fx, fy] = depths("front_shift_px");
+                let [rx, ry] = depths("rear_shift_px");
+                assert!(fx * rx + fy * ry > 0., "inconsistent slab paths {hit}");
+                let product = hit["face_through"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t.as_f64().unwrap())
+                    .product::<f64>();
+                assert!(product > 0. && product < 1.);
+                assert!((product - hit["combined_through"].as_f64().unwrap()).abs() < 1e-6);
+
+                // A pair of unregistered rear sheet fragments behind the
+                // first solid cannot impersonate a closed second volume.
+                r.debug_set_object_material(&ctx.queue, blend_first_object + 1, thin);
+                frame_colour(&ctx, &r, &cam, 4);
+                let mixed = observations::report(&ctx, &r, None).unwrap();
+                assert_eq!(camera_words(&ctx, &r, p)[2][0], 4);
+                assert_eq!(mixed["closed_slabs"], 0);
+                assert!(mixed["more_than_two"].as_u64().unwrap() > 0);
+                assert!(mixed["double_changed_sample"].is_null());
+                assert_eq!(
+                    rgb(r.look.hdr_target(w, h)),
+                    rgb(r.look.resolved_view().unwrap())
+                );
+                return;
+            }
             let capture = || {
                 frame_colour(&ctx, &r, &cam, 4);
                 assert_eq!(r.glass_history_status()["layered_target"], true);
