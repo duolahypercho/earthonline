@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 use wgpu::util::DeviceExt;
 
 // Two material counts, four hybrid raster counts, one paint count,
-// two split-group counts and four traversal counts.
-pub(super) const FEEDBACK: usize = 13;
+// two tessellation counts, two split-group counts and four traversal counts.
+pub(super) const FEEDBACK: usize = 15;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NaniteStats {
@@ -40,6 +40,8 @@ pub struct NaniteStats {
     pub tiny_samples: u32,
     pub hybrid_passes: u32,
     pub kit_paint_decodes: u32,
+    pub tessellated_patches: u32,
+    pub tessellated_triangles: u32,
     pub cross_page_groups: u32,
     pub cross_page_selected: u32,
     pub cross_page_fallback: u32,
@@ -76,6 +78,8 @@ impl NaniteStats {
             "tiny_triangles":self.tiny_triangles, "hardware_triangles":self.hardware_triangles,
             "tiny_samples":self.tiny_samples, "hybrid_passes": self.hybrid_passes,
             "kit_paint_decodes":self.kit_paint_decodes,
+            "tessellated_patches":self.tessellated_patches,
+            "tessellated_triangles":self.tessellated_triangles,
             "cross_page_groups":self.cross_page_groups,
             "cross_page_selected":self.cross_page_selected,
             "cross_page_fallback":self.cross_page_fallback,
@@ -85,7 +89,8 @@ impl NaniteStats {
     pub(super) fn read(&mut self, counts: &[u32]) {
         [self.visibility_input, self.shading_triangles,
             self.tiny_triangles, self.hardware_triangles, self.tiny_samples, self.hybrid_passes,
-            self.kit_paint_decodes, self.cross_page_selected, self.cross_page_fallback,
+            self.kit_paint_decodes, self.tessellated_patches, self.tessellated_triangles,
+            self.cross_page_selected, self.cross_page_fallback,
             self.visited, self.candidates, self.decoded, self.overflow] =
             counts.try_into().expect("fixed traversal counters");
     }

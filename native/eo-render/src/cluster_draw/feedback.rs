@@ -104,6 +104,8 @@ impl super::ClusterDraw {
             "tiny_samples": source.shading_active.then_some(n.tiny_samples),
             "hybrid_passes": source.shading_active.then_some(n.hybrid_passes),
             "kit_paint_decodes": source.shading_active.then_some(n.kit_paint_decodes),
+            "tessellated_patches": self.adaptive_charts.then_some(n.tessellated_patches),
+            "tessellated_triangles": self.adaptive_charts.then_some(n.tessellated_triangles),
             "visited": source.traversal.then_some(n.visited),
             "candidates": source.traversal.then_some(n.candidates),
             "overflow": source.traversal.then_some(n.overflow),
@@ -187,6 +189,11 @@ impl ClusterStats {
         // Otherwise retain the older identity but suppress its values for a gap.
         let skipped = f.skipped && sample.is_none_or(|s| s.serial != self.submitted_serial);
         let measured = sample.filter(|_| !skipped).map(|s| s.origin).unwrap_or_default();
+        let adaptive = self.displacement.adaptive_charts != 0 && sample.is_some() && !skipped;
+        if !adaptive {
+            runtime["tessellated_patches"] = Value::Null;
+            runtime["tessellated_triangles"] = Value::Null;
+        }
         if !measured.shading_active {
             runtime["visibility_input"] = Value::Null;
             runtime["shading_triangles"] = Value::Null;
@@ -217,7 +224,7 @@ impl ClusterStats {
         runtime["feedback"] = json!({
             "state": if !f.counters { "unavailable" }
                 else if skipped { "skipped" }
-                else if measured.shading_active || measured.traversal || measured.packed { "measured" }
+                else if adaptive || measured.shading_active || measured.traversal || measured.packed { "measured" }
                 else { "unmeasured" },
             "source_shading_active": sample.map(|s| s.origin.shading_active),
             "submitted_serial": self.submitted_serial,
@@ -276,6 +283,27 @@ mod tests {
         let mut unavailable = ClusterStats::default();
         unavailable.submit_feedback(frame(9), false);
         assert_eq!(unavailable.pending_observation(camera), None);
+    }
+
+    #[test]
+    fn nanite_feedback_adaptive_camera_counts_require_a_complete_sample() {
+        let mut s = stats();
+        s.displacement.adaptive_charts = 1;
+        let source = Source {
+            shading_active: false, traversal: false, packed: false, ..frame(9)
+        };
+        s.submit_feedback(source, false);
+        assert!(s.nanite_runtime()["tessellated_triangles"].is_null());
+        assert!(s.accept_feedback(1, 0, source));
+        s.nanite.read(&[0, 0, 0, 0, 0, 0, 0, 32, 80, 0, 0, 0, 0, 0, 0]);
+        let sample = s.nanite_runtime();
+        assert_eq!(sample["feedback"]["state"], "measured");
+        assert_eq!(sample["tessellated_patches"], 32);
+        assert_eq!(sample["tessellated_triangles"], 80);
+        assert!(sample["shading_triangles"].is_null());
+        s.submit_feedback(frame(10), true);
+        assert!(s.nanite_runtime()["tessellated_patches"].is_null());
+        assert!(s.nanite_runtime()["tessellated_triangles"].is_null());
     }
 
     #[test]

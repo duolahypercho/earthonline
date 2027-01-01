@@ -125,6 +125,9 @@ impl GraphCook {
 pub struct Cooked {
     pub(crate) graph: GraphCook,
     pub displacement: crate::authored::DisplacementStats,
+    // Reattach only from the current material registry. A disk record alone
+    // cannot opt an ordinary mesh into adaptive camera subdivision.
+    pub(crate) height_objects: Vec<u32>,
     /// Layout metadata. The shader choice is set at launch, outside the cache.
     pub page_report: PageReport,
     /// Pinned roots followed by the detail packets. Empty for index-only draws.
@@ -247,6 +250,7 @@ impl Residency {
 
 struct Part<'a> {
     packed_uv0: bool,
+    height_chart: bool,
     id: u32,
     object: &'a GpuObject,
     vertices: &'a [Vertex],
@@ -301,7 +305,7 @@ fn checked_part<'a>(
             return None;
         }
     }
-    Some(Part { packed_uv0: masked_quad, id, object, vertices, indices })
+    Some(Part { packed_uv0: masked_quad, height_chart: false, id, object, vertices, indices })
 }
 
 fn stationary(part: &Part<'_>, moving: &[std::ops::Range<u32>]) -> bool {
@@ -876,7 +880,13 @@ fn build(parts: &[Part<'_>], kit: bool, palette: bool, mut source: Option<&mut V
     let mut out = Cooked::default();
     let mut fine = Vec::with_capacity(3 * CLUSTER_TRIANGLES);
     for p in parts {
-        let mut ordered = partition(p);
+        // The final dicing step emits four consecutive children per patch.
+        // Keep each quartet intact, including at a leaf boundary.
+        let mut ordered = if p.height_chart {
+            (0..p.indices.len()).step_by(3).map(|i| (0, i)).collect()
+        } else {
+            partition(p)
+        };
         // Keep the spatial sort inside each material. The source offsets
         // remain relative to the original (unmodified) object.
         let material = |&(_, first): &(u32, usize)| {
@@ -911,13 +921,15 @@ fn build(parts: &[Part<'_>], kit: bool, palette: bool, mut source: Option<&mut V
             if let Some(offsets) = &mut source {
                 offsets.extend(order.iter().map(|&i| block[i].1 as u32));
             }
-            let mut error_m = reduce::<1024>(
-                p,
-                &fine,
-                order,
-                &mut out.coarse_indices,
-                kit.then_some(&mut out.extra_vertices),
-            );
+            let mut error_m = if p.height_chart {
+                out.coarse_indices.extend_from_slice(&fine);
+                0.
+            } else {
+                reduce::<1024>(
+                    p, &fine, order, &mut out.coarse_indices,
+                    kit.then_some(&mut out.extra_vertices),
+                )
+            };
             // A single mapped leaf has no siblings to group. If its new
             // pinned triples cost more words than the draw would save, keep
             // the exact source offsets and avoid a cold material change.
@@ -944,7 +956,7 @@ fn build(parts: &[Part<'_>], kit: bool, palette: bool, mut source: Option<&mut V
                 page: MISSING,
                 parent: 0,
                 children: 0,
-                source_or_cone: pack_cluster_cone(p, &fine, min, max),
+                source_or_cone: if p.height_chart { 0 } else { pack_cluster_cone(p, &fine, min, max) },
             };
             if error_m > 0.0 {
                 if out
@@ -988,7 +1000,7 @@ fn key(parts: &[Part<'_>]) -> [u8; 32] {
     });
     for p in parts {
         h.update(p.id.to_le_bytes());
-        h.update([u8::from(p.packed_uv0)]);
+        h.update([u8::from(p.packed_uv0) | (u8::from(p.height_chart) << 1)]);
         h.update(bytemuck::bytes_of(p.object));
         h.update(bytemuck::cast_slice::<u32, u8>(p.indices));
         // Keep identical content order while hashing full blocks
@@ -1183,6 +1195,7 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
     let mut cooked = Cooked {
         graph: GraphCook::default(),
         displacement: Default::default(),
+        height_objects: Vec::new(),
         page_report: PageReport::default(),
         shared,
         packets,
@@ -1214,6 +1227,7 @@ enum CookTarget<'a> {
     Shared {
         uv0_objects: &'a [u32],
         masked_quads: &'a [u32],
+        height_objects: &'a [u32],
         nanite_pages: bool,
         nanite_groups: bool,
         stream: bool,
@@ -1304,7 +1318,7 @@ pub fn cook_mapped_static_cached(
     uv0_objects: &[u32],
     nanite_pages: bool,
 ) -> Result<Cooked> {
-    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, nanite_pages, false, false, &[])
+    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, nanite_pages, false, false, &[], &[])
 }
 
 /// Rigid Nanite cook. The layout-only entry above remains available for
@@ -1322,7 +1336,7 @@ pub fn cook_nanite_cached(
         .filter(rigid_parent)
         .map(|part| part.id)
         .collect();
-    cook_rigid(vertices, indices, objects, &rigid, cache_dir, uv0_objects, true, true, false, &[])
+    cook_rigid(vertices, indices, objects, &rigid, cache_dir, uv0_objects, true, true, false, &[], &[])
 }
 
 /// Gameplay static pages. The legacy cook remains available to callers
@@ -1341,10 +1355,41 @@ pub fn cook_camera_material_pages(
     vertices: &[Vertex], indices: &[u32], objects: &[GpuObject], object_ids: &[u32],
     cache_dir: Option<&Path>, uv0_objects: &[u32], nanite_lod: bool, rows: &[crate::authored::GpuMaterial],
 ) -> Result<Cooked> {
+    cook_camera_surface_pages(vertices, indices, objects, object_ids, cache_dir, uv0_objects, nanite_lod, rows, &[])
+}
+
+/// Static camera inputs from the authored material table. In particular,
+/// only rows generated by the height-chart cook can own patch topology.
+#[allow(clippy::too_many_arguments)]
+pub fn cook_camera_scene(
+    vertices: &[Vertex], indices: &[u32], objects: &[GpuObject], object_ids: &[u32],
+    cache_dir: Option<&Path>, uv0_objects: &[u32], nanite_lod: bool,
+    materials: &crate::authored::MaterialTable, city: bool,
+) -> Result<Cooked> {
+    if !city || !nanite_lod {
+        return cook_camera_pages(vertices, indices, objects, object_ids, cache_dir, uv0_objects, nanite_lod);
+    }
+    let heights: Vec<_> = uv0_objects.iter().copied().filter(|&id| {
+        objects.get(id as usize).is_some_and(|o| materials.is_height_chart(o.material))
+    }).collect();
+    cook_camera_surface_pages(vertices, indices, objects, object_ids, cache_dir, uv0_objects,
+        nanite_lod, &materials.gpu, &heights)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cook_camera_surface_pages(
+    vertices: &[Vertex], indices: &[u32], objects: &[GpuObject], object_ids: &[u32],
+    cache_dir: Option<&Path>, uv0_objects: &[u32], nanite_lod: bool, rows: &[crate::authored::GpuMaterial],
+    height_objects: &[u32],
+) -> Result<Cooked> {
     let masks: Vec<_> = uv0_objects.iter().copied().filter(|&id| {
         nanite_lod && objects.get(id as usize).is_some_and(|o| rigid_cutout_quad(vertices, indices, o, rows, &[]))
     }).collect();
-    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, true, nanite_lod, true, &masks)
+    let mut cooked = cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, true, nanite_lod, true, &masks, height_objects)?;
+    if cooked.page_report.nanite_lod {
+        cooked.height_objects = cooked.object_ids.iter().copied().filter(|id| height_objects.contains(id)).collect();
+    }
+    Ok(cooked)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1359,6 +1404,7 @@ fn cook_rigid(
     nanite_groups: bool,
     stream: bool,
     masked_quads: &[u32],
+    height_objects: &[u32],
 ) -> Result<Cooked> {
     let mut candidate = cook_cached_inner(
         vertices,
@@ -1369,6 +1415,7 @@ fn cook_rigid(
         CookTarget::Shared {
             uv0_objects,
             masked_quads,
+            height_objects,
             nanite_pages,
             nanite_groups,
             stream,
@@ -1438,6 +1485,7 @@ fn cook_cached_inner(
     if stream { parts.retain(rigid_parent); }
     let (nanite, nanite_groups) = if let CookTarget::Shared {
         uv0_objects,
+        height_objects,
         nanite_pages,
         nanite_groups,
         ..
@@ -1446,6 +1494,7 @@ fn cook_cached_inner(
         let mapped: HashSet<_> = uv0_objects.iter().copied().collect();
         for part in &mut parts {
             part.packed_uv0 = mapped.contains(&part.id);
+            part.height_chart = part.packed_uv0 && height_objects.contains(&part.id);
         }
         (nanite_pages, nanite_groups)
     } else {

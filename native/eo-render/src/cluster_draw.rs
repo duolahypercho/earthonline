@@ -401,9 +401,10 @@ pub struct ClusterDraw {
     pub(crate) raster: Option<raster::Raster>,
     shading: Option<raster::shading::Shading>,
     counter_words: usize,
+    adaptive_charts: bool,
 }
 
-fn selection_source(nanite_lod: bool, packed: bool, queue: bool, raster: bool) -> String {
+pub(crate) fn selection_source(nanite_lod: bool, packed: bool, queue: bool, raster: bool) -> String {
     let selector = if nanite_lod {
         crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl")
     } else {
@@ -478,6 +479,12 @@ impl ClusterDraw {
         let capacity = slot_budget.min(cooked.pages.len() + banks * bank_pages);
         let prepared = traversal::Prepared::new(&mut cooked, &d.limits(),
             banks * kit::WORDS + capacity * PAGE_INDICES, capacity, max_uploads);
+        if let Some(s) = scene {
+            crate::cluster_geometry::submission::displacement::install_camera(
+                &mut cooked, s.vertices, s.indices, s.objects, s.materials,
+            );
+        }
+        let adaptive_charts = cooked.displacement.adaptive_charts != 0;
         let static_pages = cooked.pages.len();
         let page_count = static_pages + banks * bank_pages;
         let slot_count = capacity.min(page_count);
@@ -494,7 +501,7 @@ impl ClusterDraw {
                 && (s.debug_ids || shade))
             .and_then(|init| raster::Raster::new(ctx, init, &cooked.clusters,
                 cluster_count as usize, camera));
-        let counter_words = if packed || raster.is_some() { traversal::FEEDBACK } else { 0 };
+        let counter_words = if packed || raster.is_some() || adaptive_charts { traversal::FEEDBACK } else { 0 };
         let static_indices = cooked.coarse_indices.len();
         ensure!(
             cluster_count > 0 && (static_indices != 0 || banks != 0),
@@ -873,6 +880,7 @@ impl ClusterDraw {
             raster,
             shading,
             counter_words,
+            adaptive_charts,
         })
     }
 
@@ -1143,7 +1151,8 @@ impl ClusterDraw {
             page_and_cull: PAGE_INDICES as u32
                 | (u32::from(crate::pbr_pipeline::cluster_hzb()) << 16)
                 | (u32::from(crate::pbr_pipeline::screen_cull()) << 17)
-                | (u32::from(self.camera_bytes() != 0) << 18),
+                | (u32::from(self.camera_bytes() != 0) << 18)
+                | (u32::from(self.adaptive_charts) << 19),
             sample_info: [
                 if self.diagnostics.load(Ordering::Relaxed) {
                     self.sample_stride

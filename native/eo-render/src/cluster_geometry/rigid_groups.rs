@@ -279,6 +279,11 @@ fn group_with(
     let mut begin = 0;
     for part in parts {
         let end = begin + out.clusters[begin..leaves].partition_point(|c| c.object_id == part.id);
+        if part.height_chart {
+            // Camera tessellation consumes the original four-child topology.
+            begin = end;
+            continue;
+        }
         let mut ids: Vec<_> = (begin..end).collect();
         let mut level = Level::default();
         // The native cut validator and shader admit at most two ancestors.

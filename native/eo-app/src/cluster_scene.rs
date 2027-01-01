@@ -303,9 +303,9 @@ pub(crate) fn prepare(
                     || (city && camera_cutout(&s.objects[id as usize], &materials.gpu))
             })
             .collect();
-        cluster_geometry::cook_camera_material_pages(
+        cluster_geometry::cook_camera_scene(
             &s.vertices, &s.indices, &s.objects, &ids, dir.as_deref(), &mapped, nanite_lod,
-            if city { &materials.gpu } else { &[] },
+            materials, city,
         )?
     } else {
         let cook = if shared {
@@ -384,11 +384,13 @@ pub(crate) fn page_status(s: &eo_render::cluster_draw::ClusterStats) -> Value {
         else if d.diced_assets == 0 { "unsupported_or_over_budget" }
         else if d.placed == 0 { "no_static_placement" }
         else if d.clustered == 0 { "ordinary_draw" }
+        else if d.adaptive_charts != 0 { "adaptive_patches" }
         else { "shared_hierarchy" };
     json!({
         "displacement": {
             "state": displacement, "tagged_assets": d.tagged_assets, "diced_assets": d.diced_assets,
             "placed": d.placed, "triangles": d.placed_triangles, "clustered": d.clustered,
+            "adaptive_charts": d.adaptive_charts, "adaptive_patches": d.adaptive_patches,
         },
         "nanite_lod": p.nanite_lod, "nanite_groups":p.nanite_groups, "requested": p.requested, "applied": p.applied, "fallback": p.fallback,
         "original_pages": if p.requested { p.original_pages } else { s.pages as usize },

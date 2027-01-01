@@ -439,3 +439,244 @@ fn compare(@builtin(global_invocation_id) id: vec3u) {
     ctx.queue.submit([enc.finish()]);
     bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap())
 }
+
+fn adaptive_scene() -> (Scene, MaterialTable, Cooked) {
+    let mut materials = MaterialTable::new();
+    materials.enable_height_charts(3125, 2048);
+    let mut library = Uv0HeroLibrary::new("test/");
+    library.insert_mesh("step", chart(), false, &mut materials);
+    library.prepare_static_chart("step", &mut materials);
+    library.bind_texture_layers(&mut materials, 4);
+    let mut scene = Scene {
+        vertices: vec![],
+        indices: vec![],
+        objects: vec![],
+        stats: Default::default(),
+        world_min: [0.; 3],
+        world_max: [0.; 3],
+    };
+    assert!(library.append_instance(
+        &mut scene,
+        &materials,
+        "step",
+        Uv0HeroPlacement::new([0.; 3], 0.),
+        &mut Uv0HeroStats::default(),
+    ));
+    let mesh = crate::cluster_geometry::cook_camera_scene(
+        &scene.vertices,
+        &scene.indices,
+        &scene.objects,
+        &[0],
+        None,
+        &[0],
+        true,
+        &materials,
+        true,
+    )
+    .unwrap();
+    assert!(mesh.page_report.nanite_lod && mesh.shared);
+    assert_eq!(mesh.height_objects, [0]);
+    assert_eq!(mesh.clusters.len(), 16);
+    (scene, materials, mesh)
+}
+
+#[test]
+fn nanite_displacement_adaptive_requires_complete_source_and_zero_parallax() {
+    let (scene, mut materials, mut mesh) = adaptive_scene();
+    let full = mesh.coarse_indices.clone();
+    let mut rays = Sources::default();
+    let mut offsets = Vec::new();
+    let table = views::collect(&mesh, &scene.objects, true, |id, obj, leaves| {
+        rays.add(id, obj, leaves, &scene.indices, &[], &mut Vec::new())
+            .unwrap();
+        for (_, faces) in leaves {
+            let views::Faces::Offsets(indices) = *faces else {
+                panic!("missing source");
+            };
+            offsets.extend_from_slice(indices);
+        }
+    })
+    .unwrap();
+    assert_eq!(table[1][1] as usize, mesh.clusters.len());
+    offsets.sort_unstable();
+    assert!(
+        offsets
+            .into_iter()
+            .eq((0..scene.indices.len() as u32).step_by(3))
+    );
+    let prepare = |mesh: &mut Cooked, m: &MaterialTable| {
+        install_camera(
+            mesh,
+            &scene.vertices,
+            &scene.indices,
+            &scene.objects,
+            &m.gpu,
+        );
+    };
+    let row = scene.objects[0].material as usize;
+    assert_eq!(materials.gpu[row].params[3], 0.);
+    materials.gpu[row].params[3] = -0.032;
+    prepare(&mut mesh, &materials);
+    assert_eq!(mesh.displacement.adaptive_charts, 0);
+    assert_eq!(mesh.coarse_indices, full);
+    materials.gpu[row].params[3] = 0.;
+    // Even a bad final leaf must leave all earlier source words intact.
+    mesh.height_objects.push(0);
+    let last = mesh.coarse_indices.len() - 1;
+    mesh.coarse_indices.swap(last, last - 1);
+    let reordered = mesh.coarse_indices.clone();
+    prepare(&mut mesh, &materials);
+    assert_eq!(mesh.displacement.adaptive_charts, 0);
+    assert_eq!(mesh.coarse_indices, reordered);
+    assert!(mesh.clusters.iter().all(|c| c.fine_first == 0));
+    mesh.coarse_indices = full;
+    mesh.height_objects.push(0);
+    prepare(&mut mesh, &materials);
+    assert_eq!(mesh.displacement.adaptive_charts, 1);
+    assert_eq!(mesh.displacement.adaptive_patches, 512);
+    assert!(mesh.clusters.iter().all(|c| c.fine_first == MISSING));
+}
+
+#[test]
+#[ignore = "requires native GPU for the shared camera assembler"]
+fn nanite_displacement_adaptive_shared_camera_gpu() {
+    use wgpu::{BufferUsages as Usage, util::DeviceExt};
+    let (mut scene, materials, mut mesh) = adaptive_scene();
+    install_camera(
+        &mut mesh,
+        &scene.vertices,
+        &scene.indices,
+        &scene.objects,
+        &materials.gpu,
+    );
+    assert_eq!(mesh.displacement.adaptive_charts, 1);
+    let opts = crate::GpuOptions::default();
+    let ctx =
+        crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts).unwrap();
+    let d = &ctx.device;
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            crate::cluster_draw::selection_source(true, true, false, false).into(),
+        ),
+    });
+    let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("assemble_shared"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let original = scene.indices.clone();
+    let n = original.len();
+    let run = |depth: f32, route: u32| {
+        let mut clip = [0f32; 28];
+        clip[24..].copy_from_slice(&[0.5, 0.5, depth, 1.]);
+        let projection = [
+            0,
+            0,
+            (-1f32).to_bits(),
+            800f32.to_bits(),
+            0.1f32.to_bits(),
+            1f32.to_bits(),
+            0,
+            0x80000 | crate::cluster_geometry::PAGE_INDICES as u32,
+            0,
+            43,
+            mesh.clusters.len() as u32,
+            0,
+        ];
+        let mut stream = original.clone();
+        stream.resize(2 * n, u32::MAX);
+        let upload = |bytes: &[u8], usage| {
+            d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytes,
+                usage,
+            })
+        };
+        let storage = |words: &[u32]| {
+            upload(
+                bytemuck::cast_slice(words),
+                Usage::STORAGE | Usage::COPY_SRC,
+            )
+        };
+        let buffers = [
+            upload(bytemuck::cast_slice(&clip), Usage::UNIFORM),
+            upload(bytemuck::cast_slice(&projection), Usage::UNIFORM),
+            upload(bytemuck::cast_slice(&mesh.clusters), Usage::STORAGE),
+            upload(bytemuck::cast_slice(&scene.objects), Usage::STORAGE),
+            storage(&[route]),
+            storage(&[MISSING]),
+            storage(&[0, 1, n as u32, 0, 0]),
+            storage(&[0; 43]),
+            storage(&[0; 16]),
+            storage(&mesh.coarse_indices),
+            storage(&stream),
+        ];
+        let entries: Vec<_> = buffers
+            .iter()
+            .enumerate()
+            .map(|(i, b)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: b.as_entire_binding(),
+            })
+            .collect();
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (4 + 2 * n) as u64 * 4,
+            usage: Usage::MAP_READ | Usage::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(mesh.clusters.len() as u32, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&buffers[6], 0, &read, 0, 4);
+        enc.copy_buffer_to_buffer(&buffers[7], 35 * 4, &read, 4, 8);
+        enc.copy_buffer_to_buffer(&buffers[8], 2 * 4, &read, 12, 4);
+        enc.copy_buffer_to_buffer(&buffers[10], 0, &read, 16, (2 * n) as u64 * 4);
+        ctx.queue.submit([enc.finish()]);
+        let words: Vec<u32> =
+            bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+        let count = words[0] as usize;
+        assert_eq!(words[1], if route == 2 { 512 } else { 0 });
+        assert_eq!(words[2], words[0] / 3);
+        assert_eq!(words[3], words[2]);
+        assert_eq!(&words[4..4 + n], &original);
+        assert!(words[4 + n + count..].iter().all(|&i| i == MISSING));
+        words[4 + n..4 + n + count].to_vec()
+    };
+    let sorted = |indices: &[u32]| {
+        let mut faces: Vec<_> = indices
+            .chunks_exact(3)
+            .map(|t| [t[0], t[1], t[2]])
+            .collect();
+        faces.sort_unstable();
+        faces
+    };
+    assert!(run(1., 0).is_empty());
+    let near = run(1., 2);
+    assert_eq!(sorted(&near), sorted(&original));
+    let far = run(2000., 2);
+    assert!(far.len() > n / 4 && far.len() < near.len());
+    // Every open edge of each cut must still be an original chart edge,
+    // including at transitions between workgroups.
+    for cut in [near, far] {
+        scene.indices = cut;
+        check_edges(&scene);
+        for face in scene.indices.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(scene.vertices[face[i] as usize].pos));
+            assert!((b - a).cross(c - a).z > 0.);
+        }
+    }
+}

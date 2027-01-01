@@ -198,6 +198,8 @@ pub struct DisplacementStats {
     pub requested: bool,
     pub tagged_assets: u32,
     pub diced_assets: u32,
+    pub adaptive_charts: u32,
+    pub adaptive_patches: u32,
     pub placed: u32,
     pub placed_triangles: u64,
     pub clustered: u32,
@@ -261,6 +263,11 @@ impl MaterialTable {
     pub fn enable_height_charts(&mut self, per_asset: u32, total: u32) {
         self.height_charts.per_asset = per_asset;
         self.height_charts.remaining = total;
+    }
+
+    pub(crate) fn is_height_chart(&self, id: u32) -> bool {
+        self.height_charts.rows.binary_search(&id).is_ok()
+            && self.gpu.get(id as usize).is_some_and(|m| m.params[3] == 0. && m.flags & F_UV0_MAPS != 0)
     }
 
     pub fn displacement_stats(&self, objects: &[GpuObject], clustered: &[u32]) -> DisplacementStats {

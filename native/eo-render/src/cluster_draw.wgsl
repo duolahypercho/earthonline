@@ -82,6 +82,10 @@ fn reject_candidate(id: u32, reason: u32) {
 // The first 15 words hold per-list counts, then 5 selection, 5 kit and
 // 3 hierarchy counters. Demand starts at word 28, one priority per page.
 fn select_one(id: u32, share_source: bool) -> vec4u {
+    return select_range(id, share_source, 0u);
+}
+
+fn select_range(id: u32, share_source: bool, generated: u32) -> vec4u {
     if (id >= arrayLength(&clusters)) { return vec4u(0u); }
     let c = clusters[id];
     if (c.coarse_count == 0u) { return vec4u(0u); } // unused streaming bank
@@ -143,7 +147,7 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
     }
     var selection = 4u; // exact at this level
     var projected = 0.0;
-    var count = c.coarse_count;
+    var count = select(c.coarse_count, generated, generated != 0u);
     if (c.page != 0xffffffffu && c.error_m > 0.0) {
         let lod = evaluate_lod(id, c);
         let error_px = lod.pixels;
@@ -234,14 +238,79 @@ fn select_clusters(@builtin(global_invocation_id) gid: vec3u) {
 var<workgroup> copy_range: vec3u;
 var<workgroup> shared_range: vec4u;
 
+// One workgroup owns at most 32 four-child patches. Only assemble_shared
+// consumes these records. The source prefix remains the shadow/ray surface.
+var<workgroup> patch_plan: array<vec2u, 32>;
+var<workgroup> patch_count: u32;
+
+fn plan_surface(id: u32) -> u32 {
+    if ((projection.page_and_cull & 0x80000u) == 0u || id >= projection.sample_info.z) { return 0u; }
+    var c = clusters[id];
+    if (c.page != 0xffffffffu || c.fine_first != 0xffffffffu || c.children != 0u) { return 0u; }
+    // Both sides of every shared edge use the same object projection and
+    // threshold, even for adjacent patches in separate workgroups.
+    let o = objects[c.object_id];
+    c.lo = o.lo;
+    c.hi = o.hi;
+    c.error_m = 1.0;
+    let pixels = evaluate_lod(id, c).pixels;
+    patch_count = c.coarse_count / 12u;
+    var count = 0u;
+    for (var j = 0u; j < patch_count; j++) {
+        let base = c.coarse_first + j * 4u;
+        let errors = bitcast<vec3f>(vec3u(packets[base + 1u], packets[base + 2u], packets[base + 3u]));
+        let split = errors * pixels >= vec3f(projection.tolerance_px);
+        let bits = u32(split.x || errors.x < 0.0)
+                 | (u32(split.y || errors.y < 0.0) << 1u)
+                 | (u32(split.z || errors.z < 0.0) << 2u);
+        patch_plan[j] = vec2u(bits, count);
+        count += 3u * (1u + countOneBits(bits));
+    }
+    return count;
+}
+
+// Corners A,B,C and shared midpoints AB,BC,CA. The seven transition
+// patterns and the full cut have identical oriented boundary segments.
+fn surface_face(bits: u32, i: u32) -> vec3u {
+    switch bits {
+        case 0u: { return vec3u(0,1,2); }
+        case 1u: { return array<vec3u,2>(vec3u(0,3,2), vec3u(3,1,2))[i]; }
+        case 2u: { return array<vec3u,2>(vec3u(1,4,0), vec3u(4,2,0))[i]; }
+        case 4u: { return array<vec3u,2>(vec3u(2,5,1), vec3u(5,0,1))[i]; }
+        case 3u: { return array<vec3u,3>(vec3u(3,1,4), vec3u(0,3,2), vec3u(3,4,2))[i]; }
+        case 6u: { return array<vec3u,3>(vec3u(4,2,5), vec3u(1,4,0), vec3u(4,5,0))[i]; }
+        case 5u: { return array<vec3u,3>(vec3u(5,0,3), vec3u(2,5,1), vec3u(5,3,1))[i]; }
+        default: { return array<vec3u,4>(vec3u(0,3,5), vec3u(3,1,4), vec3u(5,4,2), vec3u(3,4,5))[i]; }
+    }
+}
+
+fn emit_surface(lane: u32, range: vec4u) {
+    let src = range.w + packets[range.y + 4u * lane];
+    let plan = patch_plan[lane];
+    let ids = array<u32,6>(output_indices[src], output_indices[src + 4u], output_indices[src + 8u],
+                           output_indices[src + 1u], output_indices[src + 5u], output_indices[src + 2u]);
+    for (var i = 0u; i <= countOneBits(plan.x); i++) {
+        let face = surface_face(plan.x, i);
+        let dst = range.z + plan.y + 3u * i;
+        output_indices[dst] = ids[face.x];
+        output_indices[dst + 1u] = ids[face.y];
+        output_indices[dst + 2u] = ids[face.z];
+    }
+}
+
 // The prefix is the same index stream consumed by shadows and reflection
 // rays. The only writes go to disjoint, application-reserved camera ranges.
 @compute @workgroup_size(32)
 fn assemble_shared(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
     if (lane == 0u) {
         let id = cluster_for_group(group.x);
-        let selected = select_one(id, true);
+        let generated = plan_surface(id);
+        let selected = select_range(id, true, generated);
         if (selected.x != 0u) {
+            if (generated != 0u) {
+                atomicAdd(&feedback[projection.sample_info.y - 8u], patch_count);
+                atomicAdd(&feedback[projection.sample_info.y - 7u], generated / 3u);
+            }
             let offset = atomicAdd(&commands[selected.z].index_count, selected.x);
             if (offset == 0u) {
                 commands[selected.z].base_vertex = objects[clusters[id].object_id].base_vertex;
@@ -253,7 +322,9 @@ fn assemble_shared(@builtin(workgroup_id) group: vec3u, @builtin(local_invocatio
     }
     workgroupBarrier();
     let range = shared_range;
-    if (PACKED_PAGES && range.w == 0xfffffffeu) {
+    if (patch_count != 0u) {
+        if (range.x != 0u && lane < patch_count) { emit_surface(lane, range); }
+    } else if (PACKED_PAGES && range.w == 0xfffffffeu) {
         for (var tri = lane; tri < range.x / 3u; tri += 32u) {
             let xyz = nanite_triangle(range.y, tri, range.x);
             let dst = range.z + 3u * tri;

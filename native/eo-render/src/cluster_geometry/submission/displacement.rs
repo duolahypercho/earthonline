@@ -1,6 +1,11 @@
-//! Bounded offline dicing for one isolated UV0 chart. Use the same linear
+//! Bounded height sampling for one isolated UV0 chart. Use the same linear
 //! ORM alpha and top-plane convention as pom_surface. The indexed result
-//! enters the ordinary Nanite cook, including its view-dependent cuts.
+//! supplies the camera with edge-compatible, view-dependent patch cuts.
+use crate::{
+    authored::{F_UV0_MAPS, GpuMaterial},
+    cluster_geometry::{CLUSTER_TRIANGLES, Cooked, MISSING},
+    scene::{GpuObject, Vertex},
+};
 use eo_assets::{kit::BakedMaps, park_models::ParkAssetMesh};
 use glam::{Vec2, Vec3};
 use std::collections::HashMap;
@@ -186,6 +191,177 @@ pub(crate) fn dice(
         min,
         max,
     })
+}
+
+// A packet keeps the four words of an exact source quartet. The first
+// is its source offset. The other three hold the shared edge thresholds.
+// Never persist this camera-only representation or pass it to shadow/ray
+// selection, which retain the complete displaced source.
+fn chart_packets(source: &[u32], vertices: &[Vertex], base: i32) -> Option<Vec<[u32; 4]>> {
+    let mut records = Vec::with_capacity(source.len() / 12);
+    // None after the second incident face. A third face is non-manifold.
+    let mut edges = HashMap::new();
+    for (i, face) in source.chunks_exact(12).enumerate() {
+        let [a, x, z, _, b, y, _, _, c, _, _, _]: [u32; 12] = face.try_into().ok()?;
+        if face != [a, x, z, x, b, y, z, y, c, x, y, z] {
+            return None;
+        }
+        let mut p = [Vec3::ZERO; 6];
+        for (point, id) in p.iter_mut().zip([a, b, c, x, y, z]) {
+            *point = Vec3::from(vertices.get(id.checked_add_signed(base)? as usize)?.pos);
+            if !point.is_finite() {
+                return None;
+            }
+        }
+        let normal = (p[1] - p[0]).cross(p[2] - p[0]);
+        // Every transition face in the GPU templates must have the same
+        // winding. A fold would invalidate both coverage and normal culling.
+        for [l, r, t] in [
+            [0usize, 1, 2],
+            [0, 3, 2],
+            [3, 1, 2],
+            [1, 4, 0],
+            [4, 2, 0],
+            [2, 5, 1],
+            [5, 0, 1],
+            [3, 4, 2],
+            [4, 5, 0],
+            [5, 3, 1],
+            [0, 3, 5],
+            [3, 1, 4],
+            [5, 4, 2],
+            [3, 4, 5],
+        ] {
+            let area = (p[r] - p[l]).cross(p[t] - p[l]).dot(normal);
+            if !area.is_finite() || area <= 0. {
+                return None;
+            }
+        }
+
+        // Both cuts interpolate deviations from the same affine triangle.
+        // Twice the largest deviation bounds their separation. Also retain
+        // the full vertex attributes while the midpoint span is resolved.
+        let mut bound = 0.0f32;
+        for k in 0..3 {
+            let u = p[k];
+            let v = p[(k + 1) % 3];
+            bound = bound
+                .max((p[3 + k] * 2. - u - v).length())
+                .max((u - v).length() * 0.5);
+        }
+        if !bound.is_finite() {
+            return None;
+        }
+        // Negative thresholds force exterior edges to remain fully split.
+        let mut record = [(-1.0f32).to_bits(); 4];
+        record[0] = u32::try_from(i * 12).ok()?;
+        records.push(record);
+        for (edge, (l, r, mid)) in [(a, b, x), (b, c, y), (c, a, z)].into_iter().enumerate() {
+            use std::collections::hash_map::Entry;
+            match edges.entry((l.min(r), l.max(r))) {
+                Entry::Vacant(slot) => {
+                    slot.insert(Some((l, mid, i, edge, bound)));
+                }
+                Entry::Occupied(mut slot) => {
+                    let (start, other_mid, other, side, error) = slot.get_mut().take()?;
+                    if start != r || mid != other_mid {
+                        return None;
+                    }
+                    let shared = bound.max(error).to_bits();
+                    records[i][1 + edge] = shared;
+                    records[other][1 + side] = shared;
+                }
+            }
+        }
+    }
+    Some(records)
+}
+
+fn install_chart(
+    mesh: &mut Cooked,
+    id: u32,
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    materials: &[GpuMaterial],
+) -> Option<()> {
+    let o = objects.get(id as usize)?;
+    let m = materials.get(o.material as usize)?;
+    if m.flags & F_UV0_MAPS == 0
+        || m.params[3] != 0.
+        || o.index_count == 0
+        || !o.index_count.is_multiple_of(12)
+    {
+        return None;
+    }
+    let end = o.first_index.checked_add(o.index_count)?;
+    let source = indices.get(o.first_index as usize..end as usize)?;
+    let mut leaves = Vec::new();
+    let mut at = 0usize;
+    for (i, c) in mesh
+        .clusters
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.object_id == id)
+    {
+        let n = c.coarse_count as usize;
+        if c.page != MISSING
+            || c.parent != 0
+            || c.children != 0
+            || c.fine_count != 0
+            || n == 0
+            || n > CLUSTER_TRIANGLES * 3
+            || !n.is_multiple_of(12)
+        {
+            return None;
+        }
+        let first = c.coarse_first as usize;
+        let offsets = mesh.coarse_indices.get(first..first + n / 3)?;
+        if !offsets
+            .iter()
+            .copied()
+            .eq((at..at + n).step_by(3).map(|x| x as u32))
+        {
+            return None;
+        }
+        leaves.push((i, first, at / 3, n / 3));
+        at += n;
+    }
+    if at != source.len() {
+        return None;
+    }
+    let records = chart_packets(source, vertices, o.base_vertex)?;
+    let words: &[u32] = bytemuck::cast_slice(&records);
+    // No writes before the whole object, including cross-leaf edges, passes.
+    for (i, first, offset, len) in leaves {
+        mesh.coarse_indices[first..first + len].copy_from_slice(&words[offset..offset + len]);
+        mesh.clusters[i].fine_first = MISSING;
+        mesh.clusters[i].source_or_cone = 0;
+    }
+    mesh.displacement.adaptive_charts += 1;
+    mesh.displacement.adaptive_patches += records.len() as u32;
+    Some(())
+}
+
+pub(crate) fn install_camera(
+    mesh: &mut Cooked,
+    vertices: &[Vertex],
+    indices: &[u32],
+    objects: &[GpuObject],
+    materials: &[GpuMaterial],
+) {
+    if mesh.height_objects.is_empty() || !mesh.shared || !mesh.page_report.nanite_lod {
+        return;
+    }
+    // The marker is internal to this upload. Disk metadata cannot set it.
+    for c in &mut mesh.clusters {
+        if c.page == MISSING {
+            c.fine_first = 0;
+        }
+    }
+    for id in std::mem::take(&mut mesh.height_objects) {
+        let _ = install_chart(mesh, id, vertices, indices, objects, materials);
+    }
 }
 
 #[cfg(test)]
