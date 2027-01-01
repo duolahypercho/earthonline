@@ -11,6 +11,7 @@ mod materials;
 mod paint;
 mod panel;
 mod diagnostics;
+mod launch;
 mod coverage;
 mod properties;
 mod work;
@@ -1206,6 +1207,9 @@ impl Session {
             self.diagnostics.presented(&self.stats, renderer, page == "Technology", frame, self.scene.version);
             if matches!(page, "Tasks" | "Activity" | "Sessions") {
                 self.work.update(&self.dir);
+            }
+            if page == "Renderer" {
+                self.drawer.launch.refresh(&self.dir, || crate::flags::rendering(renderer, &self.scene.catalog.models));
             }
             if page == "Properties" {
                 self.properties.refresh(&self.scene, city_sources.0.items.as_ref());

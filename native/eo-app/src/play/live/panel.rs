@@ -112,6 +112,7 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
     ("History", &["Undo", "Redo"]),
     ("Logs", &[]),
     ("Technology", &[]),
+    ("Renderer", launch::PAGE),
     ("Lumen coverage", &[]),
     ("Properties", &["Scope", "Record", "Property", "Channel", "Value", "Inherit"]),
     ("Tasks", &[]),
@@ -122,6 +123,7 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RowIntent {
     revision: u64,
+    staged_generation: u64,
     selection: Option<String>,
     library: Option<(usize, i32, std::path::PathBuf)>,
     prefix: usize,
@@ -149,6 +151,7 @@ pub(super) struct Drawer {
     pub keys: VecDeque<KeyCode>,
     pointer: VecDeque<PointerAction>,
     displayed: Option<RowIntent>,
+    pub(super) launch: launch::Launch,
     /// The `.glb` chosen for "Import car".
     pub car_file: Option<std::path::PathBuf>,
 }
@@ -240,6 +243,7 @@ impl Drawer {
         };
         RowIntent {
             revision: scene.edit_revision,
+            staged_generation: self.launch.generation,
             selection,
             library: (name == "Create").then(|| (self.category, self.distance, self.car_file.clone().unwrap_or_default())),
             prefix: self.prefix,
@@ -321,6 +325,8 @@ fn is_button(target: &str) -> bool {
             | "Duplicate"
             | "Remove"
             | "Make drivable"
+            | "Apply and restart"
+            | "Discard staged"
             | "Repair my car"
             | "Repair all cars"
             | "Undo"
@@ -340,7 +346,9 @@ impl Session {
     /// live flag matching the selected prefix (all of them by default).
     fn page_len(&self, idx: usize) -> usize {
         let base = PAGES[idx].1.len();
-        if PAGES[idx].0 == "Flags" {
+        if PAGES[idx].0 == "Renderer" {
+            base + self.drawer.launch.len()
+        } else if PAGES[idx].0 == "Flags" {
             base + crate::flags::matching(&self.drawer.flag_prefix()).len()
         } else if PAGES[idx].0 == "Objects" {
             base + self.selected().map_or(0, |(_, o)| part_slots(&self.scene.catalog, o).len())
@@ -483,6 +491,9 @@ impl Session {
                 )?;
                 editor::send(look, &patch);
                 return Ok(());
+            }
+            _ if PAGES[idx].0 == "Renderer" => {
+                return self.drawer.launch.edit(&self.dir, self.drawer.row, diff, key == Enter);
             }
             _ if PAGES[idx].0 == "Properties" => {
                 let Some(edit) = self.properties.edit(s, target, diff)? else { return Ok(()) };
@@ -727,6 +738,7 @@ impl Session {
         };
         let mut rows = match PAGES[idx].0 {
             "Technology" => self.diagnostics.features(),
+            "Renderer" => return self.drawer.launch.rows(),
             "Lumen coverage" => return self.coverage.rows(),
             "Tasks" => self.work.rows(false),
             "Activity" => self.work.rows(true),

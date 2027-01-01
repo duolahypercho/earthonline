@@ -1,0 +1,367 @@
+//! Native client of the same supervised render_plan used by earth_restart.
+//! Nothing is saved to the project. Only an explicit Apply queues a restart.
+use super::*;
+use eo_ui::photo::PhotoRow;
+use std::path::Path;
+
+pub(super) const PAGE: &[&str] = &["Apply and restart", "Discard staged"];
+// Only renderer controls belong here. Level, process and diagnostic switches
+// must never become restart actions just because they are paired CLI flags.
+const GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Geometry",
+        &[
+            "virtual-geometry",
+            "shared-geometry",
+            "nanite-pages",
+            "nanite-lod",
+            "nanite-city",
+            "nanite-foliage",
+            "nanite-groves",
+            "cluster-models",
+            "cluster-cache",
+        ],
+    ),
+    (
+        "Shadows",
+        &["virtual-shadow-maps", "vsm-compact-receivers", "rt-shadows"],
+    ),
+    (
+        "Direct light",
+        &[
+            "restir-di",
+            "rt-local-lights",
+            "rt-dynamic-lights",
+            "rt-people-receivers",
+        ],
+    ),
+    (
+        "Diffuse",
+        &[
+            "rt-gi",
+            "lumen",
+            "lumen-screen-probes",
+            "lumen-probe-visibility",
+            "lumen-screen-trace",
+            "lumen-surface-cache",
+            "lumen-radiosity",
+            "radiance-cache",
+            "lumen-radiance-cache",
+            "lumen-hit-cache",
+            "lumen-restir-gather",
+            "lumen-lite",
+            "light-field",
+            "lumen-haze",
+        ],
+    ),
+    (
+        "Reflections",
+        &[
+            "rt-reflect",
+            "lumen-reflections",
+            "glass-rt",
+            "glass-reproject",
+        ],
+    ),
+];
+
+struct Entry {
+    key: String,
+    name: &'static str,
+    state: String,
+    note: String,
+}
+
+#[derive(Default)]
+pub(super) struct Launch {
+    entries: Vec<Entry>,
+    staged: BTreeMap<String, bool>,
+    host: Option<String>,
+    sent: Option<String>,
+    result: Option<String>,
+    last: Option<Instant>,
+    pub(super) generation: u64,
+}
+
+fn read(path: &Path) -> Option<Value> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(65_537)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 65_536 {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn supervisor(dir: &Path) -> Option<String> {
+    let host = read(&dir.join("launch.json"))?;
+    if host["supervised"] != true || host["pid"] != std::process::id() {
+        return None;
+    }
+    Some(host["launch"].as_str()?.to_owned())
+}
+
+impl Launch {
+    fn discover(&mut self, report: &Value) {
+        let options = &report["options"];
+        let switches = &report["launch_switches"];
+        for &(group, names) in GROUPS {
+            for &name in names {
+                let on = format!("--{name}");
+                let off = format!("--no-{name}");
+                let Some((key, v)) = [options, switches]
+                    .into_iter()
+                    .filter_map(Value::as_object)
+                    .flat_map(|m| m.iter())
+                    .find(|(_, v)| v["switches"][0] == on && v["switches"][1] == off)
+                else {
+                    continue;
+                };
+                if v["control"] != "launch" {
+                    continue;
+                }
+                let toggle = |b| if b { "On" } else { "Off" };
+                let state = if let Some(b) = v["configured"].as_bool() {
+                    format!("Set {}", toggle(b))
+                } else if let Some(b) = v["requested"].as_bool() {
+                    format!("Asked {}", toggle(b))
+                } else {
+                    "Default".into()
+                };
+                let requires = v["requires"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    })
+                    .unwrap_or_default();
+                let note = if requires.is_empty() {
+                    format!("{group} · Restart required · See Technology for actual use")
+                } else {
+                    format!("{group} · Requires {requires}")
+                };
+                self.entries.push(Entry {
+                    key: key.clone(),
+                    name,
+                    state,
+                    note,
+                });
+            }
+        }
+        self.generation += 1;
+    }
+
+    pub(super) fn refresh(&mut self, dir: &Path, survey: impl FnOnce() -> Value) {
+        if self.last.is_none() {
+            self.discover(&survey());
+        }
+        if self.last.is_some_and(|t| t.elapsed().as_secs() < 1) {
+            return;
+        }
+        self.last = Some(Instant::now());
+        self.host = supervisor(dir);
+        let Some(result) = read(&dir.join("rendering-result.json")) else {
+            return;
+        };
+        if self.host.as_deref().is_none_or(|id| result["launch"] != id) {
+            return;
+        }
+        if self
+            .sent
+            .as_deref()
+            .is_some_and(|id| result["request_id"] != id)
+        {
+            return;
+        }
+        let Some(state) = result["state"].as_str() else {
+            return;
+        };
+        self.sent = None;
+        let detail = result["error"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                result["flags"]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|m| m.iter())
+                    .map(|(k, v)| format!("{k} {v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+        let actor = work::label(result["actor"].as_str().unwrap_or("Unknown actor"));
+        self.result = Some(format!("{actor} · Restart {state} · {detail}"));
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(super) fn rows(&self) -> Vec<PhotoRow> {
+        let status = if self.sent.is_some() {
+            "Queued".to_owned()
+        } else if self.host.is_none() {
+            "Unavailable".to_owned()
+        } else {
+            format!("{} staged", self.staged.len())
+        };
+        let note = if self.host.is_none() {
+            "Requires the supervised game. Use Flags for live controls."
+        } else {
+            "Restarts the shared game for all sessions. Review staged changes first."
+        };
+        let mut rows = vec![
+            PhotoRow::new(PAGE[0], status, None).note(note),
+            PhotoRow::new(PAGE[1], "Enter".into(), None).note(
+                self.result
+                    .as_deref()
+                    .unwrap_or("Left stages Off · Right stages On · Enter clears one"),
+            ),
+        ];
+        for e in &self.entries {
+            let value = match self.staged.get(&e.key) {
+                Some(true) => format!("{} → On", e.state),
+                Some(false) => format!("{} → Off", e.state),
+                None => e.state.clone(),
+            };
+            rows.push(PhotoRow::new(&e.name.replace('-', " "), value, None).note(&e.note));
+        }
+        rows
+    }
+
+    pub(super) fn edit(&mut self, dir: &Path, row: usize, step: i32, confirm: bool) -> Result<()> {
+        ensure!(self.sent.is_none(), "Waiting for the supervisor");
+        match row {
+            0 => {
+                ensure!(confirm, "Enter restarts the shared game");
+                ensure!(!self.staged.is_empty(), "No staged changes");
+                let launch = self.host.as_ref().context("Use the supervised game")?;
+                ensure!(
+                    supervisor(dir).as_ref() == Some(launch),
+                    "Game launch changed"
+                );
+                let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+                let request_id = format!("{:032x}", now.as_nanos());
+                let config = json!({"request_id":request_id, "actor":"player", "at":now.as_secs_f64(),
+                    "launch":launch, "render_flags":self.staged});
+                let tmp = dir.join(format!(".editor-{request_id}"));
+                let mut file = std::fs::File::create_new(&tmp)?;
+                let result = (|| -> Result<()> {
+                    serde_json::to_writer(&mut file, &config)?;
+                    file.sync_data()?;
+                    std::fs::hard_link(&tmp, dir.join("restart.request"))
+                        .context("Cannot queue restart. Check pending requests.")?;
+                    Ok(())
+                })();
+                let _ = std::fs::remove_file(tmp);
+                result?;
+                self.sent = Some(request_id);
+            }
+            1 => {
+                ensure!(confirm, "Enter discards staged changes");
+                self.staged.clear();
+            }
+            _ => {
+                let key = &self
+                    .entries
+                    .get(row - 2)
+                    .context("Select a renderer setting")?
+                    .key;
+                if confirm {
+                    self.staged.remove(key);
+                } else {
+                    self.staged.insert(key.clone(), step > 0);
+                }
+            }
+        }
+        self.generation += 1;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renderer_launch_only_queues_advertised_switches_for_the_current_host() {
+        let dir = std::env::temp_dir().join(format!(
+            "eo-launch-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let mut menu = Launch::default();
+        let survey = || {
+            json!({
+                "options": {
+                    "rt_gi":{"switches":["--rt-gi","--no-rt-gi"],"control":"launch","configured":true},
+                    "dynamic":{"switches":["--lumen","--no-lumen"],"control":"live"}
+                },
+                "launch_switches": {
+                    "nanite-pages":{"switches":["--nanite-pages","--no-nanite-pages"],"control":"launch"},
+                    "virtual-shadow-maps":{"switches":["--virtual-shadow-maps","--no-vsm"],"control":"launch"},
+                    "unrelated":{"switches":["--unrelated","--no-unrelated"],"control":"launch"}
+                }
+            })
+        };
+        menu.refresh(&dir, survey);
+        assert_eq!(menu.len(), 2);
+        assert_eq!(menu.rows()[2].value, "Default");
+        assert_eq!(menu.rows()[3].value, "Set On");
+        menu.edit(&dir, 2, 1, false).unwrap();
+        menu.edit(&dir, 3, -1, false).unwrap();
+        assert!(menu.edit(&dir, 0, 1, true).is_err());
+        let request = dir.join("restart.request");
+        assert!(!request.exists());
+        let set_host = |launch: &str| {
+            std::fs::write(
+                dir.join("launch.json"),
+                json!({"pid":std::process::id(),"launch":launch,"supervised":true}).to_string(),
+            )
+            .unwrap()
+        };
+        set_host("game");
+        menu.host = supervisor(&dir);
+        assert!(menu.edit(&dir, 0, 1, false).is_err());
+        set_host("other");
+        assert!(menu.edit(&dir, 0, 1, true).is_err());
+        set_host("game");
+        std::fs::write(&request, "other writer").unwrap();
+        assert!(menu.edit(&dir, 0, 1, true).is_err());
+        assert_eq!(std::fs::read_to_string(&request).unwrap(), "other writer");
+        std::fs::remove_file(&request).unwrap();
+        menu.edit(&dir, 0, 1, true).unwrap();
+        let payload = read(&request).unwrap();
+        assert_eq!(payload["launch"], "game");
+        assert_eq!(
+            payload["render_flags"],
+            json!({"nanite-pages":true,"rt_gi":false})
+        );
+        assert!(menu.edit(&dir, 0, 1, true).is_err());
+        std::fs::write(
+            dir.join("rendering-result.json"),
+            json!({
+                "request_id":payload["request_id"],"launch":"game","state":"rejected","error":"Busy"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        menu.last = None;
+        menu.entries.clear();
+        menu.refresh(&dir, survey);
+        assert!(menu.result.as_ref().unwrap().contains("Busy"));
+        menu.edit(&dir, 1, 1, true).unwrap();
+        assert!(menu.staged.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
