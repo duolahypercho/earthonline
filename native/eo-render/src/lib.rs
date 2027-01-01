@@ -4662,7 +4662,8 @@ impl Renderer {
             0.0
         };
         // the coming frame's sub-pixel jitter (TAA / TAAU); every view of the frame goes through it.
-        self.look.sky.begin_frame(self.look.render_size());
+        let lamp_agents = self.agents.get().filter(|_| city_view).map(|a| if a.enabled() { a.count() } else { 0 });
+        self.look.sky.begin_frame(self.look.render_size(), lamp_agents);
         let temporal = self.look.sky.jitter();
         let cameras = FrameCameras::new(cam, temporal);
         let cam = &cameras.sampled;

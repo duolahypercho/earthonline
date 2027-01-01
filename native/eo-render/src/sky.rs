@@ -1660,7 +1660,7 @@ fn shadow_sources_on(lights: bool, ordinary: bool, lamp_maps: bool, interior: Op
     lights && (ordinary || (lamp_maps && interior.is_some_and(|s| s.live)))
 }
 
-/// The agents as the light gather has them: how many the last frame had, and the bind group with
+/// The agents as the light gather has them: how many this frame has, and the bind group with
 /// their buffers. The frame's numbers are written before the group is, so a group that waits to be
 /// built again must leave the count standing: with both gone, every car's lights went out for a
 /// frame each time a street tile brought its windows' lights.
@@ -3918,8 +3918,11 @@ impl SkyGpu {
 
     /// Advance the frame: the jitter for the coming frame (call before the camera is used).
     /// Pass the scaled render resolution `(rw, rh)` when TAAU (`render_scale < 0.999`) or DRS is active.
-    pub(crate) fn begin_frame(&self, render_size: (u32, u32)) {
+    pub(crate) fn begin_frame(&self, render_size: (u32, u32), lamp_agents: Option<u32>) {
         let mut s = self.state.lock().unwrap();
+        // LtParams is uploaded before the encode binds this frame's agent
+        // buffers. A stale count drops new beams or revives retired ones.
+        s.agents_bg.count = lamp_agents;
         s.prev_jitter = s.jitter;
         let active = if self.drs_compiled && s.opts.drs_target_fps > 0.0 && s.cur_render_size.0 > 0 && s.cur_render_size.1 > 0 {
             s.cur_render_size

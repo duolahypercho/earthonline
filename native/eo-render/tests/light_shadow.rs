@@ -370,7 +370,7 @@ fn local_shadow_atlas_follows_the_current_vehicle_and_lamp_gpu() {
             assert!(moving["nonclear_texels"].as_u64().unwrap() > 0);
             let beam = tiles.iter().find(|t| t["class"] == "headlight");
             if let Some(owner) = owner {
-                let beam = beam.expect("the nearest car needs a map");
+                let beam = beam.unwrap_or_else(|| panic!("missing map for owner {owner}, draw {i}: {report}"));
                 assert_eq!(beam["tile"], layout.lamps + layout.moving);
                 assert_eq!(beam["vehicle"], owner);
                 assert_eq!(report["headlamp_assignments"], 2);
@@ -392,7 +392,19 @@ fn local_shadow_atlas_follows_the_current_vehicle_and_lamp_gpu() {
                 assert_eq!(report["headlight_candidates"], 0);
             }
         }
-        eprintln!("local shadow owners 0, 1, none, 0. Atlas bytes {bytes}, device ray queries {}",
+        // Disabling an uploaded roster must take effect without clearing
+        // or resubmitting its instances. Re-enable them on the next frame.
+        for (i, enabled) in [(4, false), (5, true)] {
+            agents.set_enabled(enabled);
+            let capture = light_shadow::AtlasCandidate::begin(&r, i);
+            draw(&ctx, &r, &f, &cam, None);
+            let report = capture.read(&ctx, i).unwrap();
+            assert_eq!(report["status"], "measured", "{report}");
+            assert_eq!(report["headlamp_assignments"], if enabled { 2 } else { 0 });
+            assert_eq!(report["selected_vehicles"], u32::from(enabled));
+            assert_eq!(shadow.bytes(), bytes);
+        }
+        eprintln!("local shadow owners 0, 1, none, 0, disabled, restored. Atlas bytes {bytes}, device ray queries {}",
             ctx.device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY));
         r.look.set_options(&ctx.device, LookOptions { lighting: LightingOptions::OFF, ..on });
         draw(&ctx, &r, &f, &cam, None);
