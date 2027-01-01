@@ -21,11 +21,12 @@ fn agent_shadow_vs(
     @location(4) weights: vec4<f32>,
     @location(5) tag: u32,
     @builtin(instance_index) inst: u32,
+    @builtin(vertex_index) vertex: u32,
 ) -> @builtin(position) vec4<f32> {
-    return ag_shadow_position(pos, normal, joints, weights, tag, inst);
+    return ag_shadow_position(pos, normal, joints, weights, tag, inst, vertex);
 }
 
-fn ag_shadow_position(pos: vec3f, normal: vec4f, joints: vec4u, weights: vec4f, tag: u32, inst: u32) -> vec4f {
+fn ag_shadow_position(pos: vec3f, normal: vec4f, joints: vec4u, weights: vec4f, tag: u32, inst: u32, ag_dent_vid: u32) -> vec4f {
     ag_disc_wheels = AG_SHADOW_DISC_WHEELS;
     let pose = ag_pose(ag_visible[inst], pos, normal.xyz, joints, weights, tag);
     if (SF_NPC_FADE) {
@@ -63,8 +64,9 @@ fn agent_shadow_atlas_vs(
     @location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) uv: vec2f,
     @location(3) joints: vec4u, @location(4) weights: vec4f, @location(5) tag: u32,
     @builtin(instance_index) inst: u32,
+    @builtin(vertex_index) vertex: u32,
 ) -> AgShadowOut {
-    let clip = ag_shadow_position(pos, normal, joints, weights, tag, inst);
+    let clip = ag_shadow_position(pos, normal, joints, weights, tag, inst, vertex);
     let material = select(0xffffffffu, tag & 0xffffu, ag_sv.copy_step.w > 0.);
     return AgShadowOut(clip, uv, material);
 }

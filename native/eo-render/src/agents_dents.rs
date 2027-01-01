@@ -181,11 +181,7 @@ pub fn splice(src: &str) -> Option<String> {
         ),
     ];
     const SHADOW: &[Cut] = &[
-        (
-            "    @builtin(instance_index) inst: u32,\n) -> @builtin(position) vec4<f32> {",
-            "    @builtin(instance_index) inst: u32,\n    @builtin(vertex_index) ag_dent_vid: u32,\n) -> @builtin(position) vec4<f32> {",
-            true,
-        ),
+        // Both shadow entry points supply the actual vertex index to the shared pose.
         (
             "    let pose = ag_pose(ag_visible[inst], pos, normal.xyz, joints, weights, tag);\n    if (SF_NPC_FADE)",
             "    var ag_dent_p = pos;\n    var ag_dent_n = normal.xyz;\n    ag_dent(ag_visible[inst], ag_dent_vid, &ag_dent_p, &ag_dent_n);\n    let pose = ag_pose(ag_visible[inst], ag_dent_p, ag_dent_n, joints, weights, tag);\n    if (SF_NPC_FADE)",
