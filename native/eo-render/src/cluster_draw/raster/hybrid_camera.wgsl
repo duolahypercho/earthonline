@@ -33,6 +33,8 @@ fn tiny_project(o: Object, address: u32, slot: u32) -> vec4f {
 
 // Hardware viewport rounding can differ on shared edges. Keep any
 // potentially ambiguous center and all interpolated depth on hardware.
+// A varying-depth triangle can leave hardware only if every candidate
+// sample is definitely outside at least one of its oriented edges.
 fn tiny_safe(a: vec4f, b: vec4f, c: vec4f) -> bool {
     if (min(a.z, min(b.z, c.z)) <= 0.) { return false; }
     let lower = min(a.xy, min(b.xy, c.xy));
@@ -41,24 +43,31 @@ fn tiny_safe(a: vec4f, b: vec4f, c: vec4f) -> bool {
     let lo = vec2i(ceil(lower - .53125));
     let hi = vec2i(floor(upper - .46875));
     if (any(hi < lo)) { return true; }
-    if (a.z != b.z || a.z != c.z) { return false; }
+    let flat_depth = a.z == b.z && a.z == c.z;
     let pp = array<vec2i,3>(vec2i(round(a.xy*256.)),vec2i(round(b.xy*256.)),vec2i(round(c.xy*256.)));
-    if (edge(pp[0], pp[1], pp[2]) == 0) { return false; }
+    let area = edge(pp[0], pp[1], pp[2]);
+    if (area == 0) { return false; }
     for (var y = lo.y; y <= hi.y; y++) {
         for (var x = lo.x; x <= hi.x; x++) {
             let sample = vec2i(x,y)*256 + 128;
+            var outside = false;
             for (var k = 0u; k < 3u; k++) {
                 let p = pp[k];
                 let q = pp[(k+1u)%3u];
                 let span = abs(q-p) + abs(sample-p);
-                if (abs(edge(p,q,sample)) <= 8*(span.x + span.y + 8)) { return false; }
+                let e = edge(p,q,sample);
+                if (abs(e) <= 8*(span.x + span.y + 8)) { return false; }
+                outside = outside || ((e > 0) != (area > 0));
             }
+            if (!flat_depth && !outside) { return false; }
         }
     }
     return true;
 }
 
-var<workgroup> rejected: atomic<u32>;
+// Retain through the last unsafe triangle. Shortening only the tail keeps
+// every hardware primitive ID and all original vertex/index addresses.
+var<workgroup> hardware_prefix: atomic<u32>;
 
 @compute @workgroup_size(128)
 fn hybrid_slot(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
@@ -80,23 +89,28 @@ fn hybrid_slot(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_in
             owner >= arrayLength(&objects) || o.copy != 0u ||
             !(o.kind == 0u || o.kind == 4u || o.kind == 5u) ||
             draws[offset + 3u] != bitcast<u32>(o.base_vertex)) {
-            atomicOr(&rejected, 1u);
+            atomicMax(&hardware_prefix, lane + 1u);
         } else {
             let at = first + lane*3u;
             a = tiny_project(o, at, slot);
             b = tiny_project(o, at+1u, slot);
             c = tiny_project(o, at+2u, slot);
-            if (!tiny_safe(a,b,c)) { atomicOr(&rejected, 1u); }
+            if (!tiny_safe(a,b,c)) { atomicMax(&hardware_prefix, lane + 1u); }
         }
     }
     workgroupBarrier();
-    let admitted = valid && atomicLoad(&rejected) == 0u;
+    let retained = select(count, 3u * atomicLoad(&hardware_prefix), valid);
     if (lane == 0u) {
         if (slot == 0u && FIRST_PASS) { atomicAdd(&feedback[vis_size.w + 3u], 1u); }
         let dest = slot * 5u;
-        hardware[dest] = select(count, 0u, admitted);
+        hardware[dest] = retained;
         for (var k = 1u; k < 5u; k++) { hardware[dest+k] = draws[offset+k]; }
-        if (valid && FIRST_PASS) { atomicAdd(&feedback[vis_size.w + select(1u, 0u, admitted)], count / 3u); }
+        if (valid && FIRST_PASS) {
+            if (count > retained) { atomicAdd(&feedback[vis_size.w], (count - retained) / 3u); }
+            if (retained > 0u) { atomicAdd(&feedback[vis_size.w + 1u], retained / 3u); }
+        }
     }
-    if (admitted && lane < count / 3u) { emit_tiny(a,b,c,lane); }
+    if (valid && lane >= retained / 3u && lane < count / 3u && a.z == b.z && a.z == c.z) {
+        emit_tiny(a,b,c,lane);
+    }
 }

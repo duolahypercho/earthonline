@@ -24,6 +24,15 @@ fn nanite_camera_hybrid_shaders_validate() {
 
 #[test]
 fn nanite_camera_hybrid_matches_hardware_with_motion_and_mixed_slots() {
+    verify_camera(false);
+}
+
+#[test]
+fn nanite_camera_hybrid_perspective_tails_preserve_depth_ties_and_primitive_ids() {
+    verify_camera(true);
+}
+
+fn verify_camera(perspective: bool) {
     let options = GpuOptions::default();
     let ctx = match GpuContext::new(GpuContext::create_instance(&options), None, options) {
         Ok(c) => c,
@@ -46,13 +55,13 @@ fn nanite_camera_hybrid_matches_hardware_with_motion_and_mixed_slots() {
         eprintln!("SKIP Nanite camera hybrid: visibility unavailable");
         return;
     }
-    compare(&ctx, false);
+    compare(&ctx, false, perspective);
     if ctx.device.features().contains(ATOMIC64) {
-        compare(&ctx, true);
+        compare(&ctx, true, perspective);
     }
 }
 
-fn compare(ctx: &GpuContext, wide: bool) {
+fn compare(ctx: &GpuContext, wide: bool, perspective: bool) {
     let d = &ctx.device;
     let upload = |contents: &[u8], usage| {
         d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -70,22 +79,46 @@ fn compare(ctx: &GpuContext, wide: bool) {
         [[16., 16., 0.5], [22., 16., 0.5], [16., 22., 0.5]],
         [[24., 4., 0.6], [27., 4., 0.7], [24., 7., 0.6]],
     ];
+    let groups: Vec<Vec<[[f32; 3]; 3]>> = if perspective {
+        // The third coordinate here is clip W. The two small sloped
+        // triangles each straddle a centre in their bounding box, but
+        // provably miss it in opposite windings. The first slot's flat
+        // suffix overlaps a hardware-only triangle at exactly equal depth.
+        vec![
+            vec![
+                [[4., 4., 1.], [10.25, 4., 2.], [4., 10.25, 1.]],
+                [[12., 4., 1.], [18.25, 4., 1.], [12., 10.25, 1.]],
+                [[20.0625, 4.0625, 1.], [20.6875, 4.0625, 2.], [20.0625, 4.6875, 1.]],
+            ],
+            vec![[[-1., -1., 4.], [34., -1., 4.], [-1., 34., 4.]]],
+            vec![[[14., 4., 1.], [20., 4., 1.], [14., 10., 1.]]],
+            vec![
+                [[24., 12., 1.], [27., 12., 2.], [24., 15., 1.]],
+                [[24.0625, 4.0625, 1.], [24.0625, 4.6875, 1.], [24.6875, 4.0625, 2.]],
+            ],
+        ]
+    } else {
+        triangles.into_iter().map(|tri| vec![tri]).collect()
+    };
+    let indices: Vec<u32> = (0..groups.iter().map(|g| g.len() as u32 * 3).max().unwrap()).collect();
     let mut vertices = Vec::new();
     let mut objects = Vec::new();
     let mut slots = Vec::new();
     let mut commands = vec![0u32, 1, 2, 3];
-    for (i, tri) in triangles.into_iter().enumerate() {
+    for (i, group) in groups.into_iter().enumerate() {
         let slot = i as u32;
-        let mut o = GpuObject::new(ObjectKind::Model, [-2.; 3], [2.; 3], 0, 3, (i * 3) as i32);
+        let count = group.len() as u32 * 3;
+        let mut o = GpuObject::new(ObjectKind::Model, [-5.; 3], [5.; 3], 0, count, vertices.len() as i32);
         o.material = 70000 + slot;
-        for [x, y, z] in tri {
+        for [x, y, z] in group.into_iter().flatten() {
+            let w = if perspective { z } else { 1. };
             vertices.push(Vertex {
-                pos: [x / 16. - 1., 1. - y / 16., z],
+                pos: [(x / 16. - 1.) * w, (1. - y / 16.) * w, z],
                 normal: 0,
                 color: u32::MAX,
             });
         }
-        commands.extend([3, 1, 0, o.base_vertex as u32, slot]);
+        commands.extend([count, 1, 0, o.base_vertex as u32, slot]);
         slots.push([slot, o.material, slot, 0]);
         objects.push(o);
     }
@@ -97,7 +130,9 @@ fn compare(ctx: &GpuContext, wide: bool) {
         first: 16,
         records: upload(bytemuck::cast_slice(&slots), Usage::STORAGE | Usage::VERTEX),
         material_words: upload(
-            bytemuck::cast_slice(&material_table(&slots, |_| [1, 0]).unwrap()),
+            bytemuck::cast_slice(&material_table(&slots, |id| {
+                [objects[id as usize].index_count / 3, 0]
+            }).unwrap()),
             Usage::STORAGE,
         ),
         slots: Arc::from(slots),
@@ -111,7 +146,7 @@ fn compare(ctx: &GpuContext, wide: bool) {
         Usage::VERTEX | Usage::STORAGE,
     );
     let ib = upload(
-        bytemuck::cast_slice(&[0u32, 1, 2]),
+        bytemuck::cast_slice(&indices),
         Usage::INDEX | Usage::STORAGE,
     );
     let ob = upload(bytemuck::cast_slice(&objects), Usage::STORAGE);
@@ -232,7 +267,14 @@ fn vs(@location(0) pos: vec3f, @builtin(instance_index) inst: u32,) -> VOut {
         bytemuck::pod_collect_to_vec::<u8, u32>(&crate::read_mapped(ctx, &stage).unwrap())
     };
     for shift in [0., 0.125] {
-        frame.view_proj = glam::Mat4::from_translation(glam::Vec3::X * shift).to_cols_array_2d();
+        let camera = if perspective {
+            // Reversed-Z infinite projection, near = 0.5 and positive forward.
+            use glam::Vec4;
+            glam::Mat4::from_cols(Vec4::X, Vec4::Y, Vec4::W, Vec4::Z * 0.5)
+        } else {
+            glam::Mat4::IDENTITY
+        };
+        frame.view_proj = (glam::Mat4::from_translation(glam::Vec3::X * shift) * camera).to_cols_array_2d();
         ctx.queue
             .write_buffer(&uniform, 0, bytemuck::bytes_of(&frame));
         let reference = render(false);
@@ -245,7 +287,18 @@ fn vs(@location(0) pos: vec3f, @builtin(instance_index) inst: u32,) -> VOut {
         );
         let ids = (PLANE / 4) as usize + 2 * (32 * 5 + 5 + (shift * 16.) as usize);
         assert_eq!(&got[ids..ids + 2], &[0, 70000]);
-        assert_eq!(&got[words..words + 4], &[0, 0, 1, 3]);
+        if perspective {
+            let hit = |x: usize, y: usize| 2 * (32 * y + x + (shift * 16.) as usize);
+            let slope = f32::from_bits(got[hit(5, 5) + 1]);
+            assert!(slope > 0.25 && slope < 0.5);
+            assert_eq!(got[hit(13, 5)], (1 << 8) | 1); // slot zero, primitive one
+            assert_eq!(got[hit(15, 5)], 3 << 8); // equal-depth hardware winner
+            assert_eq!(got[hit(20, 4)], 2 << 8); // background through both misses
+            assert_eq!(got[hit(24, 4)], 2 << 8);
+            assert_eq!(&got[words..words + 4], &[0, 0, 3, 4]);
+        } else {
+            assert_eq!(&got[words..words + 4], &[0, 0, 1, 3]);
+        }
         assert!(got[words + 4] > 0);
         assert_eq!(got[words + 5], 1);
         assert_eq!(&got[words + 6..], commands);
