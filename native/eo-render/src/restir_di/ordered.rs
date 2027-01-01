@@ -166,11 +166,52 @@ fn reference(lights: &[GpuLight], n: usize) -> Vec<u32> {
     order
 }
 
+// Record the candidate list on the native dispatch, then repeat the same
+// sampler and visibility ray with the known list supplied by the host.
+// Overflow deliberately exposes only a count: every rank is eligible.
+const TILE_WORDS: usize = 2 + 64;
+fn expected_tile(n: usize, rejected: bool) -> [u32; TILE_WORDS] {
+    let mut tile = [0; TILE_WORDS];
+    tile[0] = 1; // replay
+    if n == 513 || n == 1023 {
+        tile[1] = 1;
+        tile[2] = (n - 1) as u32;
+    } else if !rejected {
+        // All the ordinary fixtures overlap the tile. At 65 and 1024
+        // their brightest bin alone overflows, so there is no cutoff.
+        tile[1] = n as u32;
+        if n <= 64 {
+            for i in 0..n { tile[2 + i] = i as u32; }
+        }
+    }
+    tile
+}
+
+fn tile_replay_source() -> String {
+    let mut src = scene();
+    let hook = "rdi_order_tile(tid);";
+    let end = src.find(hook).expect("ordered tile boundary") + hook.len();
+    src.insert_str(end, r#"
+    if (fixture[0] == 0u) {
+        let count = atomicLoad(&rdi_tile_count);
+        if (tid == 0u) { fixture[1] = count; }
+        if (count <= 64u && tid < count) { fixture[tid + 2u] = rdi_tile_at(tid); }
+    } else {
+        if (tid == 0u) { atomicStore(&rdi_tile_count, fixture[1]); }
+        rdi_ordered_tile[tid] = fixture[tid + 2u];
+    }
+    workgroupBarrier();
+    "#);
+    src.push_str("\n@group(2) @binding(8) var<storage, read_write> fixture: array<u32, 66>;\n");
+    src
+}
+
 #[test]
 fn ordered_proposals_recover_same_initial_reservoir_across_atomic_permutations_gpu() {
     const PX: usize = 7 * 3;
     const BYTES: u64 = PX as u64 * std::mem::size_of::<DiReservoir>() as u64;
-    const STEP: u64 = ORDER_BYTES + BYTES;
+    const TILE_BYTES: u64 = TILE_WORDS as u64 * 4;
+    const STEP: u64 = ORDER_BYTES + 2 * BYTES + TILE_BYTES;
     let ctx = crate::rt_scene::test_context().expect("a ray-query GPU adapter is required");
     let d = &ctx.device;
     let init = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -206,7 +247,7 @@ fn ordered_proposals_recover_same_initial_reservoir_across_atomic_permutations_g
     enc.build_acceleration_structures(std::iter::once(&entry), std::iter::once(&clear));
     ctx.queue.submit([enc.finish()]);
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("ordered proposal oracle"), source: wgpu::ShaderSource::Wgsl(scene().into()),
+        label: Some("ordered proposal oracle"), source: wgpu::ShaderSource::Wgsl(tile_replay_source().into()),
     });
     let [order, initial] = ["restir_order", "restir_initial"].map(|name| {
         d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -259,23 +300,35 @@ fn ordered_proposals_recover_same_initial_reservoir_across_atomic_permutations_g
             };
             let frame = [be(0, uniform.as_entire_binding()), be(5, permutation.as_entire_binding())];
             let rank_groups = [bind(&order, 0, &[be(16, lights.as_entire_binding())]), bind(&order, 1, &frame)];
+            let fixture = buf(TILE_BYTES, usage);
+            let replay = init(bytemuck::cast_slice(&expected_tile(n, rejected)), usage);
+            let result_group = |tile: &wgpu::Buffer| bind(&initial, 2, &[
+                be(2, res.as_entire_binding()), be(5, wgpu::BindingResource::TextureView(&surf)),
+                be(8, tile.as_entire_binding()),
+            ]);
             let init_groups = [
                 bind(&initial, 0, &[be(1, clear.as_binding()), be(16, lights.as_entire_binding())]),
                 bind(&initial, 1, &frame),
-                bind(&initial, 2, &[be(2, res.as_entire_binding()), be(5, wgpu::BindingResource::TextureView(&surf))]),
             ];
             {
                 let mut pass = enc.begin_compute_pass(&Default::default());
                 pass.set_pipeline(&order);
                 for (i, bg) in rank_groups.iter().enumerate() { pass.set_bind_group(i as u32, bg, &[]); }
                 pass.dispatch_workgroups(16,1,1);
-                pass.set_pipeline(&initial);
-                for (i, bg) in init_groups.iter().enumerate() { pass.set_bind_group(i as u32, bg, &[]); }
-                pass.dispatch_workgroups(1,1,1);
             }
             let offset = refs.len() as u64 * STEP;
+            for (i, input) in [&fixture, &replay].into_iter().enumerate() {
+                let output = result_group(input);
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&initial);
+                for (i, bg) in init_groups.iter().enumerate() { pass.set_bind_group(i as u32, bg, &[]); }
+                pass.set_bind_group(2, &output, &[]);
+                pass.dispatch_workgroups(1,1,1);
+                drop(pass);
+                enc.copy_buffer_to_buffer(&res, 0, &dst, offset + ORDER_BYTES + i as u64 * BYTES, BYTES);
+            }
             enc.copy_buffer_to_buffer(&permutation, 0, &dst, offset, ORDER_BYTES);
-            enc.copy_buffer_to_buffer(&res, 0, &dst, offset + ORDER_BYTES, BYTES);
+            enc.copy_buffer_to_buffer(&fixture, 0, &dst, offset + ORDER_BYTES + 2 * BYTES, TILE_BYTES);
             refs.push(reference(&rows, n));
         }
     }
@@ -287,7 +340,13 @@ fn ordered_proposals_recover_same_initial_reservoir_across_atomic_permutations_g
             let start = row * STEP as usize;
             let end = start + ORDER_BYTES as usize;
             assert_eq!(&bytes[start..start+n*4], bytemuck::cast_slice::<u32,u8>(&refs[row]), "rank for n={n}");
-            bytemuck::pod_read_unaligned::<[DiReservoir;PX]>(&bytes[end..end+BYTES as usize])
+            let replay = end + BYTES as usize;
+            let tile = replay + BYTES as usize;
+            let actual = &bytes[tile+4..tile+TILE_BYTES as usize];
+            assert_eq!(actual, bytemuck::cast_slice::<u32,u8>(&expected_tile(n, rejected)[1..]),
+                       "tile for n={n}, side={side}");
+            assert_eq!(bytes[end..replay], bytes[replay..tile], "reference draw for n={n}, side={side}");
+            bytemuck::pod_read_unaligned::<[DiReservoir;PX]>(&bytes[end..replay])
         });
         assert_eq!(a,b,"raw gather permutation changed canonical proposal at n={n}");
         if n == 0 || rejected {
