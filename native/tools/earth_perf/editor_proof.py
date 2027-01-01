@@ -17,6 +17,25 @@ def presented(reply, expected=None):
     return rev
 
 
+def local_shadow_camera(initial, request, status):
+    """Remove third-person collision motion from the private atlas pair."""
+    revision = presented(initial)
+    if initial.get("offscreen") is not True or initial.get("editable") is not True:
+        raise ValueError("Atlas camera needs the private editor")
+    if initial.get("player", {}).get("first_person") is True:
+        return initial
+    request("play", revision=revision, request=uuid.uuid4().hex,
+            input={"first_person": True, "duration_ms": 250})
+    # Acknowledgement schedules F5. Only a newer presentation confirms it.
+    for _ in range(8):
+        current = status()
+        presented(current)
+        if (current["presented_frame"] > initial["presented_frame"]
+                and current.get("player", {}).get("first_person") is True):
+            return current
+    raise ValueError("Atlas camera never presented first-person play")
+
+
 def local_shadow_frame(reply):
     """Keep missing and disabled results distinct from a paired native readback."""
     revision = presented(reply)
@@ -165,12 +184,16 @@ def inspect(live, report):
         return state
 
     initial = status()
+    atlas_check = release.load_json(report / "inputs.json", {}).get("atlas_check") is True
+    if atlas_check:
+        initial = local_shadow_camera(initial, request, status)
+        release.save_json(report / "atlas-camera.json", {k: initial[k] for k in
+                          ("revision", "presented_frame", "camera", "placement_m")})
     rev = initial["revision"]
     before = initial["values"]
     if any(before.get(k) is not None for k in ("panel", "object.inspection", "light.inspection")):
         raise ValueError("Editor proof needs an unused staging area")
     native = initial["viewport"] == [1920, 1080]
-    atlas_check = release.load_json(report / "inputs.json", {}).get("atlas_check") is True
 
     def change(patch=None, undo=None, who=actor, expected=None, retry=False):
         nonlocal rev

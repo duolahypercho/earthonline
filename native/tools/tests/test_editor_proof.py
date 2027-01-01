@@ -127,6 +127,29 @@ class EditorProofTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 plan(mode, flags, 1024, fixed)
 
+    def test_local_shadow_camera_uses_presented_first_person_state_in_private_play(self):
+        from unittest.mock import Mock
+        switch = editor_proof.local_shadow_camera
+        initial = dict(offscreen=True, editable=True, player={"first_person": False},
+                       presented_frame=20, revision="a-1", presented_revision="a-1")
+        accepted = dict(initial, player={"first_person": True}, presented_frame=22,
+                        revision="a-2", presented_revision="a-2")
+        request = Mock()
+        with self.assertRaises(ValueError):
+            switch(dict(initial, offscreen=False), request, Mock())
+        self.assertIs(switch(accepted, request, Mock()), accepted)
+        request.assert_not_called()
+        status = Mock(side_effect=[dict(accepted, presented_frame=20),
+                                   dict(initial, presented_frame=21), accepted])
+        self.assertIs(switch(initial, request, status), accepted)
+        self.assertEqual(status.call_count, 3)
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args, ("play",))
+        self.assertEqual(request.call_args.kwargs["revision"], "a-1")
+        self.assertEqual(request.call_args.kwargs["input"], {"first_person": True, "duration_ms": 250})
+        with self.assertRaisesRegex(ValueError, "never presented"):
+            switch(initial, request, lambda: initial)
+
     def test_local_shadow_evidence_cannot_borrow_a_status_frame(self):
         atlas = {"frame": 87, "status": "disabled"}
         frame = dict(revision="abc-2", presented_revision="abc-2", presented_frame=87, native_frame=True)
