@@ -4,7 +4,7 @@
 use super::*;
 use crate::rt_gi::lumen::scene::BINDING;
 
-pub(crate) const START: usize = 116 + crate::gi_contact::evidence::WORDS;
+pub(crate) const START: usize = super::groom::START + super::groom::WORDS;
 pub(crate) const WORDS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

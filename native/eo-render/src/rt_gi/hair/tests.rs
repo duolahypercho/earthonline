@@ -1,10 +1,10 @@
 use super::*;
 use crate::rt_gi;
-use wgpu::{BufferUsages as B, TextureUsages as T, util::DeviceExt};
+use wgpu::{util::DeviceExt, BufferUsages as B, TextureUsages as T};
 
 #[test]
 fn lumen_hair_screen_and_hardware_probe_sources_validate() {
-    use crate::look::{ShaderFeatures, with_shader_features};
+    use crate::look::{with_shader_features, ShaderFeatures};
     let features = ShaderFeatures {
         rt_gi: true,
         rt_refine: true,
@@ -16,13 +16,19 @@ fn lumen_hair_screen_and_hardware_probe_sources_validate() {
             for screen in [false, true] {
                 rt_gi::with_rt_screen_trace(screen, || {
                     rt_gi::with_lumen_screen_trace(screen, || {
-                        let normal = rt_gi::lumen_source(true, false);
-                        let source = if normal.contains("fn lp_hair_transmission") {
-                            normal
-                        } else {
-                            inject(normal)
+                        let validate = || {
+                            let normal = rt_gi::lumen_source(true, false);
+                            let source = if normal.contains("fn lp_hair_transmission") {
+                                normal
+                            } else {
+                                inject(normal)
+                            };
+                            crate::cache_visibility_test::validate(&source);
                         };
-                        crate::cache_visibility_test::validate(&source);
+                        validate();
+                        rt_gi::with_lumen_surface_cache(true, || {
+                            crate::rt_scene::lumen_evidence::far::observing(validate);
+                        });
                     })
                 });
             }
@@ -32,11 +38,16 @@ fn lumen_hair_screen_and_hardware_probe_sources_validate() {
 
 #[test]
 fn lumen_hair_motion_backlight_and_hit_distance_gpu() {
+    use crate::rt_scene::lumen_evidence::groom;
     let source = format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
         crate::wgsl!("../hair.wgsl"),
+        groom::shader(),
         r#"
 @group(0) @binding(0) var<storage,read_write> result: array<f32>;
+struct TestAtlas {counts: array<atomic<u32>,152>, settings: vec4u,}
+@group(0) @binding(1) var<storage,read_write> lc: TestAtlas;
+fn lc_observe(i: u32) { atomicAdd(&lc.counts[i], 1u); }
 @compute @workgroup_size(1)
 fn measure() {
     let z = vec3f(0.,0.,1.);
@@ -51,6 +62,8 @@ fn measure() {
     result[6] = lp_hair_transmission(p, x, .18);
     result[7] = lp_hair_transmission(p + x * .18, -x, .18);
     result[8] = lp_hair_transmission(2. * x, z, 1.);
+    lp_observe_groom(LP_GROOM_SCREEN, result[0], vec3f(1.), vec3f(result[0]));
+    lp_observe_groom(LP_GROOM_TRACED, result[3], vec3f(0.), vec3f(0.));
 }"#
     );
     crate::cache_visibility_test::validate(&source);
@@ -86,13 +99,25 @@ fn measure() {
     };
     let out = buffer(36, B::STORAGE | B::COPY_SRC);
     let read = buffer(108, B::MAP_READ | B::COPY_DST);
+    let atlas_bytes = rt_gi::lumen::scene::COUNTER_BYTES;
+    let atlas = buffer(atlas_bytes + 16, B::STORAGE | B::COPY_SRC | B::COPY_DST);
+    ctx.queue
+        .write_buffer(&atlas, atlas_bytes + 4, bytemuck::bytes_of(&1u32));
+    let probe_size = (4 * groom::WORDS) as u64;
+    let probes = buffer(probe_size * 3, B::MAP_READ | B::COPY_DST);
     let results = d.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
-        entries: &[BindGroupEntry {
-            binding: 0,
-            resource: out.as_entire_binding(),
-        }],
+        entries: &[
+            BindGroupEntry {
+                binding: 0,
+                resource: out.as_entire_binding(),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: atlas.as_entire_binding(),
+            },
+        ],
     });
     let mut enc = d.create_command_encoder(&Default::default());
     drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -143,6 +168,7 @@ fn measure() {
             layout: &pipeline.get_bind_group_layout(1),
             entries: &entries(views),
         });
+        enc.clear_buffer(&atlas, 0, Some(atlas_bytes));
         let mut pass = enc.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &results, &[]);
@@ -150,6 +176,13 @@ fn measure() {
         pass.dispatch_workgroups(1, 1, 1);
         drop(pass);
         enc.copy_buffer_to_buffer(&out, 0, &read, frame * 36, 36);
+        enc.copy_buffer_to_buffer(
+            &atlas,
+            (groom::START * 4) as u64,
+            &probes,
+            frame * probe_size,
+            probe_size,
+        );
     }
     ctx.queue.submit([enc.finish()]);
     let bytes = crate::read_mapped(&ctx, &read).unwrap();
@@ -161,6 +194,22 @@ fn measure() {
             (actual - expected).abs() < 2e-5,
             "case {i}: actual {actual} vs expected {expected}"
         );
+    }
+    let observations = crate::read_mapped(&ctx, &probes).unwrap();
+    for (i, data) in observations.chunks_exact(probe_size as usize).enumerate() {
+        let report = groom::report(data);
+        for lane in ["screen", "traced"] {
+            assert_eq!(report[lane]["queries"], u32::from(i < 2));
+            assert_eq!(report[lane]["attenuated"], u32::from(i == 0));
+            assert_eq!(
+                report[lane]["radiance_changed"],
+                u32::from(i == 0 && lane == "screen")
+            );
+            if i == 0 {
+                let loss = 1.0 - (-1.35_f64 * 0.5).exp();
+                assert!((report[lane]["max_loss"].as_f64().unwrap() - loss).abs() < 2e-5);
+            }
+        }
     }
     eprintln!("groom probe transmission verified for 27 hit, motion and fallback cases");
 }

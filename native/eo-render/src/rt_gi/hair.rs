@@ -10,13 +10,20 @@ mod tests;
 
 pub(super) fn inject(mut source: String) -> String {
     use super::lumen::waves::{block_end, once};
+    let observe = crate::rt_scene::lumen_evidence::enabled() && source.contains("fn lc_observe(");
     // Keep the screen hit in the candidate block so the wave permutation
     // stores attenuated radiance and never applies transmission twice.
     if source.contains("l = candidate.radiance;") {
         let at = once(&source, "l = candidate.radiance;") + "l = candidate.radiance;".len();
         source.insert_str(
             at,
-            "\n            l *= lp_hair_transmission(o, d, candidate.distance);",
+            if observe {
+                "\n            let groom_factor = lp_hair_transmission(o, d, candidate.distance);
+            l *= groom_factor;
+            lp_observe_groom(LP_GROOM_SCREEN, groom_factor, candidate.radiance, l);"
+            } else {
+                "\n            l *= lp_hair_transmission(o, d, candidate.distance);"
+            },
         );
     }
     let start = once(
@@ -25,8 +32,15 @@ pub(super) fn inject(mut source: String) -> String {
     );
     let at = block_end(&source, start);
     let close = source[..at].rfind('}').unwrap();
-    source.insert_str(close,
-        "    let transmission = lp_hair_transmission(o, d, select(rt.fwd.w, h.t, h.hit));\n        l *= transmission;\n        open *= transmission;\n    ");
+    let traced = "    let transmission = lp_hair_transmission(o, d, select(rt.fwd.w, h.t, h.hit));\n        l *= transmission;\n        open *= transmission;\n    ";
+    if observe {
+        source.insert_str(close, &format!(
+            "    let before_groom = l;\n    {traced}    lp_observe_groom(LP_GROOM_TRACED, transmission, before_groom, l);\n    "
+        ));
+        source.push_str(&crate::rt_scene::lumen_evidence::groom::shader());
+    } else {
+        source.insert_str(close, traced);
+    }
     source.push('\n');
     source.push_str(crate::wgsl!("hair.wgsl"));
     source

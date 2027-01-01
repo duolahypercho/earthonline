@@ -3,6 +3,7 @@
 use super::RtScene;
 mod coverage;
 pub(crate) mod far;
+pub(crate) mod groom;
 pub mod live;
 pub(crate) mod front;
 mod submissions;
@@ -166,7 +167,8 @@ fn validate_card_coverage(words: &[u32; 72], extra: &[u8], pages: u32) -> Result
         "Radiance refinement decisions do not cover all traced directions");
     ensure!(at(40) + at(41) == 0 || at(42) + at(43) == 0,
         "Two opaque final gathers in the same draw");
-    crate::gi_contact::evidence::validate(&extra[44 * 4..(far::START - 72) * 4], [at(42), at(43)])?;
+    crate::gi_contact::evidence::validate(&extra[44 * 4..(groom::START - 72) * 4], [at(42), at(43)])?;
+    groom::validate(&extra[(groom::START - 72) * 4..(far::START - 72) * 4])?;
     let mut totals = [0u64; 3];
     for class in 0..6 {
         let start = 8 + 3*class;
