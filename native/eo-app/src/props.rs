@@ -1630,20 +1630,53 @@ struct LooseProps(Vec<LooseDrawn>);
 /// boat's (props_types.wgsl `pr_loose`). "LOOS"; no lamp channel or tint is this.
 const LOOSE_LAMP: u32 = 0x4c4f_4f53;
 /// The traced scene places a prop by its yaw alone. One tipped further than this (the cosine of
-/// 10 degrees) leaves it, and one that slides is placed again each time it has gone this far (m).
+/// 10 degrees) leaves it. Keep the excluded row out of reach at any playable elevation.
 const RT_UPRIGHT: f64 = 0.985;
-const RT_STEP_M: f32 = 0.25;
-const RT_GONE_Y: f32 = -1000.0;
+const RT_GONE_Y: f32 = f32::MIN;
 
 /// `g`, cooked on a prop that stood at `home`, now that the prop is at `l`'s pose.
-fn loose_instance(g: &GpuPropInstance, l: &LoosePose) -> (GpuPropInstance, glam::DQuat) {
+fn loose_instance(g: &GpuPropInstance, l: &LoosePose) -> GpuPropInstance {
     let stood = glam::DQuat::from_rotation_y(l.home_yaw);
     let moved = l.turn * stood.inverse();
     let pos = l.at + moved * (glam::DVec3::from(g.pos.map(f64::from)) - l.home);
     let turn = (moved * glam::DQuat::from_rotation_y(f64::from(g.yaw))).normalize();
     let (yaw, pitch, roll) = turn.to_euler(glam::EulerRot::YXZ);
     let pos = pos.to_array().map(|v| v as f32);
-    (GpuPropInstance { pos, yaw: yaw as f32, lamp: LOOSE_LAMP, pad: eo_props::boats::afloat_word(roll, pitch), ..*g }, turn)
+    GpuPropInstance { pos, yaw: yaw as f32, lamp: LOOSE_LAMP, pad: eo_props::boats::afloat_word(roll, pitch), ..*g }
+}
+
+impl LooseDrawn {
+    /// A turn in place can change the reflection without moving the pivot.
+    /// If any part crosses the renderer's motion threshold, publish the whole
+    /// rigid body together, including parts still close to their previous pose.
+    fn update_trace(
+        &self,
+        rows: &mut [eo_render::rt_scene::RtPropInstance],
+        writes: &[(u32, GpuPropInstance)],
+        upright: bool,
+    ) -> bool {
+        let poses = || {
+            self.parts.iter().zip(writes).filter_map(move |(part, (_, now))| {
+                let (index, mut next) = part.traced?;
+                if upright {
+                    next.pos = now.pos;
+                    next.yaw = now.yaw;
+                } else {
+                    next.pos[1] = RT_GONE_Y;
+                }
+                Some((index, next))
+            })
+        };
+        let changed = poses().any(|(index, next)| {
+            eo_render::rt_scene::props_changed(std::slice::from_ref(&rows[index]), std::slice::from_ref(&next))
+        });
+        if changed {
+            for (index, next) in poses() {
+                rows[index] = next;
+            }
+        }
+        changed
+    }
 }
 
 impl LooseProps {
@@ -1695,21 +1728,18 @@ impl LooseProps {
                 continue;
             }
             d.pose = Some((l.at, l.turn));
+            let start = writes.len();
             for p in &d.parts {
-                let (now, turn) = loose_instance(&p.cooked, l);
+                let now = loose_instance(&p.cooked, l);
                 writes.push((*at + p.slot, now));
                 // the tile is culled by the box of its instances
                 if let (Some(b), Some(here)) = (bounds.as_mut(), eo_render::props::PropRegion::from_instances(&[now])) {
                     *b = b.union(here);
                 }
-                let Some(r) = p.traced.map(|(k, _)| &mut rt_props[k]) else { continue };
-                let upright = (turn * glam::DVec3::Y).y > RT_UPRIGHT;
-                let to = if upright { now.pos } else { [now.pos[0], RT_GONE_Y, now.pos[2]] };
-                if (upright || r.pos[1] != RT_GONE_Y) && Vec3::from(to).distance(Vec3::from(r.pos)) > RT_STEP_M {
-                    (r.pos, r.yaw) = (to, now.yaw);
-                    retraced = true;
-                }
             }
+            // The parts' original rotations are yaw only, so they share the body's up vector.
+            let upright = (l.turn.normalize() * glam::DVec3::Y).y > RT_UPRIGHT;
+            retraced |= d.update_trace(rt_props, &writes[start..], upright);
         }
         retraced
     }
@@ -5578,7 +5608,7 @@ mod tests {
             let (writes, _) = run(&mut slots, &body(to, turn), false);
             assert_eq!(writes.iter().map(|w| w.0).collect::<Vec<_>>(), if yaw == 0.5 { vec![101, 102] } else { vec![] }, "written once a pose");
             for g in [&cooked[1], &cooked[2]] {
-                let (now, _) = loose_instance(g, &body(to, turn)[0]);
+                let now = loose_instance(g, &body(to, turn)[0]);
                 for p in [DVec3::new(0.3, 1.0, -0.2), DVec3::new(-0.1, 0.0, 0.4)] {
                     let world = DVec3::from(g.pos.map(f64::from)) + DQuat::from_rotation_y(0.5) * p;
                     let want = to + turn * (stood.inverse() * (world - DVec3::new(10.0, 2.0, 20.0)));
@@ -5595,6 +5625,49 @@ mod tests {
         assert_eq!(writes, [(101, cooked[1]), (102, cooked[2])]);
         assert!(retraced && traced(&slots) == rt);
         assert!(run(&mut slots, &[], false).0.is_empty());
+        // Spinning around the post changes both yaw values even when the
+        // post is stationary and the plate moves only a few millimetres.
+        let home = DVec3::from(cooked[1].pos.map(f64::from));
+        let yaw = 0.5 + 2.0 * f64::from(eo_render::rt_scene::DYN_PROP_YAW_RAD);
+        let spin = DQuat::from_rotation_y(yaw);
+        let check_trace = |slots: &HashMap<Key, Slot>, writes: &[(u32, GpuPropInstance)]| {
+            assert_eq!(writes.len(), 2);
+            let rows = traced(slots);
+            assert_eq!(rows.len(), writes.len());
+            for (r, (_, now)) in rows.iter().zip(writes) {
+                assert_eq!((r.model, r.pos, r.yaw), (now.model, now.pos, now.yaw));
+            }
+        };
+        let (writes, changed) = run(&mut slots, &body(home, spin), false);
+        assert!(changed);
+        check_trace(&slots, &writes);
+        let (same, changed) = run(&mut slots, &body(home, spin), false);
+        assert!(same.is_empty() && !changed);
+
+        // Tiny motions accumulate from the last traced pose. The plate
+        // alone then exceeds the threshold when the upright body leans.
+        let step = DVec3::X * f64::from(eo_render::rt_scene::DYN_PROP_MOVE_M);
+        let still = traced(&slots);
+        assert!(!run(&mut slots, &body(home + step * 0.5, spin), false).1);
+        assert_eq!(traced(&slots), still);
+        let slide = home + step * 1.25;
+        let (writes, changed) = run(&mut slots, &body(slide, spin), false);
+        assert!(changed);
+        check_trace(&slots, &writes);
+        let lean = spin * DQuat::from_rotation_x(0.13);
+        let pivot = slide + step * 0.25;
+        let (writes, changed) = run(&mut slots, &body(pivot, lean), false);
+        assert!(changed);
+        check_trace(&slots, &writes);
+        // A tilted body exits once and can rejoin without translating.
+        assert!(run(&mut slots, &body(pivot, DQuat::from_rotation_x(0.3)), false).1);
+        assert!(traced(&slots).iter().all(|r| r.pos[1] == RT_GONE_Y));
+        assert!(!run(&mut slots, &body(pivot, DQuat::from_rotation_x(0.4)), false).1);
+        let (writes, changed) = run(&mut slots, &body(pivot, spin), false);
+        assert!(changed);
+        check_trace(&slots, &writes);
+        assert!(run(&mut slots, &[], false).1);
+        assert_eq!(traced(&slots), rt);
         // a tile that was dropped and is drawn again elsewhere is written again
         let lies = body(DVec3::new(12.0, 2.1, 20.0), DQuat::from_rotation_x(1.5));
         assert_eq!(run(&mut slots, &lies, false).0.len(), 2);
