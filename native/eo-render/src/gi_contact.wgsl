@@ -4,7 +4,7 @@
 // and sky semantics, including the untraced-cell sentinel.
 var<private> gc_bins: vec4f;
 var<private> gc_weight: f32;
-fn gc_read(value: vec4f, weight: f32) -> vec4f {
+fn gc_decode(value: vec4f, weight: f32) -> vec4f {
     let info = gc_unpack(value.a);
     if (info.x >= 0.) {
         gc_bins += vec4f(value.rgb, 1.) * (info.y * weight);
@@ -27,8 +27,9 @@ fn gc_height(delta: vec3f, n: vec3f) -> f32 {
 // jittered classes and receivers with a missing direction.
 var<private> gc_light: vec4f;
 var<private> gc_basis: vec3f;
-fn gc_sample(value: vec4f, weight: f32, d: vec3f) -> vec4f {
-    let sample = gc_read(value, weight);
+// Probe sharing substitutes the texel load at this entry point.
+fn gc_read(value: vec4f, weight: f32, d: vec3f) -> vec4f {
+    let sample = gc_decode(value, weight);
     if (sample.w >= 0.) {
         let energy = dot(sample.rgb,vec3f(.2126,.7152,.0722)) * weight;
         gc_light += vec4f(d,1.) * energy;

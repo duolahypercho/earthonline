@@ -78,7 +78,7 @@ pub(crate) fn gather(mut s: String) -> String {
     swap(
         &mut s,
         texel,
-        "incident += gc_sample(textureLoad(rt_in_a, vec2i(p), 0), saturate(nl) * stencil.weights[j], d) * stencil.weights[j];",
+        "incident += gc_read(textureLoad(rt_in_a, vec2i(p), 0), saturate(nl) * stencil.weights[j], d) * stencil.weights[j];",
     );
     let start = "    let result = lp_integral(";
     let mut_result = "    var result = lp_integral(";
@@ -174,9 +174,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     let flat = gc_height(vec3f(.02,0.,.03), n);
     let foot = gc_height(vec3f(.02,.05,0.), n);
     let far = gc_height(vec3f(.01,.5,0.), n);
-    let near = gc_read(vec4f(vec3f(.1),gc_pack(0.,.5)), .5);
-    let sky = gc_read(vec4f(vec3f(.25),gc_pack(1.,0.)), .5);
-    let untraced = gc_read(vec4f(0.,0.,0.,-1.), 1.);
+    let near = gc_decode(vec4f(vec3f(.1),gc_pack(0.,.5)), .5);
+    let sky = gc_decode(vec4f(vec3f(.25),gc_pack(1.,0.)), .5);
+    let untraced = gc_decode(vec4f(0.,0.,0.,-1.), 1.);
     let covered = gc_bins.w / gc_weight;
     results[0] = vec4f(flat, foot, far, covered);
     results[1] = vec4f(near.w, sky.w, untraced.w, gc_residual(.25,covered));
@@ -217,22 +217,22 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     let black = vec4f(0.);
     let a = normalize(vec3f(1.,1.,0.));
     let b = normalize(vec3f(-1.,1.,0.));
-    _ = gc_sample(lit,.5,a);
-    _ = gc_sample(lit,.5,b);
+    _ = gc_read(lit,.5,a);
+    _ = gc_read(lit,.5,b);
     results[0] = vec4f(bent,gc_replace(.25,bent,n));
     results[1] = vec4f(flat,gc_replace(.25,flat,n));
     gc_light = vec4f(0.);
     gc_basis = vec3f(0.);
     gc_weight = 0.;
-    _ = gc_sample(lit,.5,a);
-    _ = gc_sample(black,.5,b);
+    _ = gc_read(lit,.5,a);
+    _ = gc_read(black,.5,b);
     results[2] = vec4f(gc_replace(.25,bent,n),gc_replace(.25,flat,n),
                       gc_replace(gc_residual(.25,.25),bent,n),gc_replace(1.,bent,n));
     gc_light = vec4f(0.);
     gc_basis = vec3f(0.);
     gc_weight = 0.;
-    _ = gc_sample(black,.5,a);
-    _ = gc_sample(lit,.5,b);
+    _ = gc_read(black,.5,a);
+    _ = gc_read(lit,.5,b);
     results[3] = vec4f(gc_replace(.25,bent,n),gc_residual(.25,0.),0.,0.);
 }
 "#;
