@@ -619,3 +619,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         }
     }
 }
+
+
+#[cfg(test)]
+#[path = "radiance_motion_gpu.rs"]
+mod motion_gpu;
