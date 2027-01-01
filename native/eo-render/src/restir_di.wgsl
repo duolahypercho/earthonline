@@ -45,6 +45,10 @@ struct RestirUniform {
 };
 
 const RDI_INVALID_LIGHT: u32 = 0xFFFFFFFFu;
+// Only the fresh no-history pass writes these exactly representable
+// intermediate alpha values. Legacy confidence is always in [0,1].
+const RDI_FRESH_EMPTY: f32 = -1.0;
+const RDI_FRESH_SUPPORTED: f32 = -2.0;
 const RDI_SURF_NONE: f32 = -1.0;
 const RDI_TILE_MAX_LIGHTS: u32 = 64u;
 const RDI_TILE_EXACT_MAX: u32 = 16u;
@@ -1132,12 +1136,22 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let hp = vec2<i32>(gid.xy);
-    let c0 = textureLoad(rdi_rad_in, hp, 0);
+    var c0 = textureLoad(rdi_rad_in, hp, 0);
     let g0 = textureLoad(rdi_surf_cur, hp, 0);
     if (g0.w < 0.0) {
         textureStore(rdi_rad_out, hp, vec4<f32>(0.0));
         return;
     }
+
+    // Outside the source footprint the valid surface still has coverage,
+    // but cannot receive filtered light from its neighbours.
+    if (c0.a == RDI_FRESH_EMPTY) {
+        textureStore(rdi_rad_out, hp, vec4f(0., 0., 0., 1.));
+        return;
+    }
+
+    let fresh = c0.a == RDI_FRESH_SUPPORTED;
+    if (fresh) { c0.a = 1.0; }
 
     // Spatial has already emitted black with the correct coverage.
     // No listed emitter can contribute to the 3x3 or 5x5 neighborhood.
@@ -1173,6 +1187,7 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
             let cq = textureLoad(rdi_rad_in, q, 0);
+            if (cq.a == RDI_FRESH_EMPTY) { continue; }
             nb_luma_sum = nb_luma_sum + lk_luma(cq.rgb);
             nb_luma_count = nb_luma_count + 1.0;
         }
@@ -1211,6 +1226,7 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
             var cq = select(textureLoad(rdi_rad_in, q, 0), c0_clamped, dx == 0 && dy == 0);
+            if (cq.a == RDI_FRESH_EMPTY) { continue; }
             let lq_raw = lk_luma(cq.rgb);
             if (lq_raw > luma_cap) {
                 cq = vec4<f32>(cq.rgb * (luma_cap / max(lq_raw, 1e-6)), cq.a);
@@ -1232,5 +1248,8 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (out_luma > luma_cap) {
         out_val = vec4<f32>(out_val.rgb * (luma_cap / max(out_luma, 1e-6)), out_val.a);
     }
+    // The fresh path has full coverage at every valid receiver. Do not
+    // reconstruct a unit constant through rounded weighted division.
+    if (fresh) { out_val.a = 1.0; }
     textureStore(rdi_rad_out, hp, out_val);
 }

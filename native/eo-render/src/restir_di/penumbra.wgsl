@@ -182,7 +182,11 @@ fn restir_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let peak = max(rgb.r, max(rgb.g, rgb.b));
-    textureStore(rdi_rad_out, hp, vec4<f32>(rgb * (65504.0 / max(peak, 65504.0)), 1.0));
+    // Only the fresh, no-history path knows here that no emitter reaches
+    // this receiver. Keep a blocked pick eligible even when its RGB is zero.
+    // The intermediate alpha is consumed and cleared by restir_bilateral.
+    let support = select(RDI_FRESH_EMPTY, RDI_FRESH_SUPPORTED, r.m != 0u);
+    textureStore(rdi_rad_out, hp, vec4<f32>(rgb * (65504.0 / max(peak, 65504.0)), support));
 }
 
 // The same, stored for the history: the unshadowed light (the draw left it in the reservoir's

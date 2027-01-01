@@ -11,9 +11,9 @@ use wgpu::{BindingResource::TextureView as T, BufferUsages as B, util::DeviceExt
 const WH: (u32, u32) = (32, 1);
 const ROW: u64 = WH.0 as u64 * 8;
 
-fn fixture() -> String {
+fn fixture(mode: Mode) -> String {
     let mut src = with_shader_features(ShaderFeatures { restir_di: true, ..ShaderFeatures::NONE }, || {
-        source(Mode { fresh: true, history: true, ..Default::default() })
+        source(mode)
     });
     // Supply just the roster count and G-buffer samples. With identity VP,
     // both positions reproject between texels 15 and 16. Normals and depths
@@ -78,9 +78,10 @@ fn check_support(with_history: bool) {
     let mut record = [0u32; 64];
     record[5] = 2; // RT_DYN_KIND_VEHICLE
     let dynamic = init(bytemuck::cast_slice(&record), B::STORAGE);
+    let mode = Mode { fresh: true, history: with_history, ..Default::default() };
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("lamp history support"),
-        source: wgpu::ShaderSource::Wgsl((fixture() + observed::shader()).into()),
+        source: wgpu::ShaderSource::Wgsl((fixture(mode) + observed::shader()).into()),
     });
     let passes = [
         "restir_order",
@@ -184,7 +185,7 @@ fn check_support(with_history: bool) {
             prev_vp: vp,
             cam_pos_valid: [list.len() as f32, z[0], z[1], if i > 0 { 1. } else { 0. }],
             size: [WH.0, WH.1, 2 * WH.0, 2 * WH.1],
-            params: [i as u32, M_INIT, MAX_TEMPORAL_M, u32::from(i > 0)],
+            params: [i as u32, M_INIT, MAX_TEMPORAL_M, spatial_input(mode, i > 0)],
             tuning: [SPATIAL_RADIUS_PX, DEPTH_REL_TOL, NORMAL_DOT_MIN, NORMAL_BIAS_M],
         };
         let u = init(bytemuck::bytes_of(&params), B::UNIFORM);
