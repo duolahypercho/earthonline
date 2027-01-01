@@ -26,6 +26,31 @@ pub(crate) const TABLE_ROWS: usize = residency::ROWS;
 pub(crate) const CLIP_ROWS: usize = residency::CLIP_ROWS;
 const TABLE_OFFSET: u64 = (look::LOOK_LX_OFFSET + 16 * look::LX_VSM) as u64;
 
+/// The top half holds static depth and the bottom half holds poses.
+/// Clear a whole region only if every tile in it will be drawn this pass.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PageClear { Tiles, PosedHalf, Atlas }
+
+impl PageClear {
+    fn for_pages(pages: &[residency::Allocation], side: u32) -> Self {
+        if pages.len() != SLOTS || side % 4 != 0 {
+            return Self::Tiles;
+        }
+        let mut occupied = [false; SLOTS];
+        for page in pages {
+            if page.slot >= SLOTS || occupied[page.slot] {
+                return Self::Tiles;
+            }
+            occupied[page.slot] = true;
+        }
+        if pages.iter().all(|p| p.redraw) { Self::Atlas } else { Self::PosedHalf }
+    }
+
+    fn per_tile(self, posed: bool) -> bool {
+        self == Self::Tiles || (!posed && self == Self::PosedHalf)
+    }
+}
+
 /// The rows of the look a plan writes: (first row, rows).
 fn page_rows(plan: &residency::Plan, clip: bool) -> impl Iterator<Item = (usize, &[[f32; 4]])> {
     [Some((look::LX_VSM, &plan.table[..])), clip.then_some((look::LX_CLIP, &plan.clip[..]))].into_iter().flatten()
@@ -161,6 +186,8 @@ struct Totals {
     evicted: u64,
     caster_changes: u64,
     static_redraws: u64,
+    clear_draws: u64,
+    atlas_clears: u64,
     receipts: u64,
     samples: [u64; SAMPLE_BINS],
 }
@@ -176,6 +203,7 @@ impl Totals {
             "requested":self.requested, "mapped":self.mapped, "unmapped":self.requested-self.mapped,
             "allocations":self.allocations, "invalidated":self.invalidated, "evicted":self.evicted, "held":held,
             "caster_changes":self.caster_changes, "static_redraws":self.static_redraws,
+            "clear_draws":self.clear_draws, "atlas_clears":self.atlas_clears,
             "static_reuse":self.mapped-self.static_redraws, "posed_redraws":self.mapped,
             "receipts":self.receipts, "depth_samples":{"stride":8, "candidates":candidates,
                 "mapped":hits, "misses":candidates-hits, "overflow":count(16)},
@@ -673,6 +701,14 @@ impl Renderer {
         } else {
             None
         };
+        let clear = PageClear::for_pages(&plan.pages, self.look.options.shadow_map);
+        let clear_draws = match clear {
+            PageClear::Tiles => plan.pages.len() + redraws,
+            PageClear::PosedHalf => 1 + redraws,
+            PageClear::Atlas => 0,
+        };
+        st.totals.clear_draws += clear_draws as u64;
+        st.totals.atlas_clears += u64::from(clear == PageClear::Atlas);
         st.totals.plans += 1;
         st.totals.awaiting_feedback += u64::from(hints.is_none());
         st.totals.requested += (plan.requests + excluded.cells) as u64;
@@ -684,7 +720,7 @@ impl Renderer {
             "requested":plan.requests + excluded.cells,"mapped":plan.pages.len(),
             "projected_points":rect.is_some(),"projected_c0_rect":rect,
             "projected_c0_cells":excluded.cells,"projected_c0_votes":excluded.votes,
-            "fallback_reason":reason,
+            "fallback_reason":reason, "clear_draws":clear_draws, "atlas_clear":clear == PageClear::Atlas,
             "static_redraws":redraws,"posed_redraws":plan.pages.len(),"evicted":plan.evictions,
             "cull_workgroups":cull_groups,"draw_limit_per_page":commands,
             "receivers":plan.receivers + excluded.votes,"covered":plan.covered,"feedback_age":hints.map(|r|serial-r.ticket.frame),
@@ -749,7 +785,7 @@ impl Renderer {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.look.shadow_layer_views()[3],
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
+                    load: if clear == PageClear::Atlas { wgpu::LoadOp::Clear(1.) } else { wgpu::LoadOp::Load },
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
@@ -758,6 +794,12 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if clear == PageClear::PosedHalf {
+            // Full viewport, with the retained static rows outside the scissor.
+            pass.set_scissor_rect(0, 2 * maps.tile, 4 * maps.tile, 2 * maps.tile);
+            pass.set_pipeline(&maps.clear);
+            pass.draw(0..3, 0..1);
+        }
         for posed in [false, true] {
             for page in plan.pages.iter().filter(|p| posed || p.redraw) {
                 let view = 3 + page.slot;
@@ -771,8 +813,10 @@ impl Renderer {
                     1.,
                 );
                 pass.set_scissor_rect(x, y, maps.tile, maps.tile);
-                pass.set_pipeline(&maps.clear);
-                pass.draw(0..3, 0..1);
+                if clear.per_tile(posed) {
+                    pass.set_pipeline(&maps.clear);
+                    pass.draw(0..3, 0..1);
+                }
                 if posed {
                     self.groundcover
                         .draw_page_shadow(&mut pass, own_grass.then_some(page.slot), view, &self.look);
@@ -895,6 +939,47 @@ impl Renderer {
 mod tests {
     use super::*;
     use wgpu::naga;
+
+    #[test]
+    fn vsm_clear_preserves_every_retained_or_unmapped_tile() {
+        // All combinations of absent, static hit and static redraw. Compare
+        // the union of actual tile rectangles against one clear per draw.
+        for mut code in 0..3usize.pow(SLOTS as u32) {
+            let mut pages = vec![];
+            let mut expected = [0; 2 * SLOTS];
+            for slot in (0..SLOTS).rev() {
+                let state = code % 3;
+                code /= 3;
+                if state > 0 {
+                    pages.push(residency::Allocation { slot, redraw: state == 2, cell: slot });
+                    expected[slot] = u8::from(state == 2);
+                    expected[slot + SLOTS] = 1;
+                }
+            }
+            let clear = PageClear::for_pages(&pages, 2048);
+            let mut actual = [0u8; 2 * SLOTS];
+            match clear {
+                PageClear::Atlas => actual.fill(1),
+                PageClear::PosedHalf => actual[SLOTS..].fill(1),
+                PageClear::Tiles => {}
+            }
+            for posed in [false, true] {
+                if clear.per_tile(posed) {
+                    for page in pages.iter().filter(|p| posed || p.redraw) {
+                        let (x, y) = page.rect(1, posed);
+                        actual[(x + 4 * y) as usize] += 1;
+                    }
+                }
+            }
+            assert_eq!(actual, expected);
+        }
+        let mut all: [_; SLOTS] = std::array::from_fn(|slot| residency::Allocation { slot, redraw: true, cell: slot });
+        assert_eq!(PageClear::for_pages(&all, 2049), PageClear::Tiles);
+        for slot in [1, SLOTS, usize::MAX] {
+            all[0].slot = slot;
+            assert_eq!(PageClear::for_pages(&all, 2048), PageClear::Tiles);
+        }
+    }
 
     fn view() -> Frame {
         Frame {

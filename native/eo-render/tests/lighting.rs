@@ -275,6 +275,58 @@ fn virtual_shadow_maps_light_receivers_reuse_expire_and_roll_back() {
     });
 }
 
+/// A full atlas alternates between a depth attachment clear and one
+/// scissored posed-half clear. The latter must preserve the whole static row set.
+#[test]
+#[ignore = "requires a local GPU and real sun shadow pipelines"]
+fn vsm_clear_full_and_retained_atlas_gpu() {
+    use eo_render::look::{ShaderFeatures, with_shader_features};
+    use eo_render::sky::{SkyOptions, WeatherMode};
+    let ctx = ctx();
+    let sky = SkyOptions {
+        weather: WeatherMode::Preset(eo_sky::Kind::Clear),
+        taa: false, rain: false, wet: false, ssr: false, ..Default::default()
+    };
+    let opts = LookOptions {
+        virtual_shadow_maps: true, vsm_compact_receivers: true, shadow_map: 2048,
+        ao: false, sky, ..Default::default()
+    };
+    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+        let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
+        quad_box(Vec3::new(-200., -1., -200.), Vec3::new(200., 0., 200.), ObjectKind::Building, &mut v, &mut i, &mut o);
+        for k in 0..48 {
+            let p = Vec3::new((k % 8) as f32 * 3.6 - 12.5, 0., -(k / 8) as f32 * 5.5 - 6.);
+            quad_box(p, p + Vec3::new(1.2, 1.5 + (k % 4) as f32, 1.8), ObjectKind::Building, &mut v, &mut i, &mut o);
+        }
+        let mut r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+        r.look.set_options(&ctx.device, opts);
+        r.look.set_time_of_day(21.);
+        let draw = || render_view(&ctx, &r, 1, None,
+            Camera::new(Vec3::new(0., 4.5, 2.5), 0., -0.3, W as f32 / H as f32));
+        draw();
+        let dirty = draw();
+        let first = r.virtual_shadow_stats();
+        assert_eq!(first["mapped"], 8, "{first}");
+        assert_eq!(first["atlas_clear"], true);
+        assert_eq!(first["clear_draws"], 0);
+        let reused = draw();
+        let warm = r.virtual_shadow_stats();
+        assert_eq!(warm["mapped"], 8, "{warm}");
+        assert_eq!(warm["static_redraws"], 0);
+        assert_eq!(warm["atlas_clear"], false);
+        assert_eq!(warm["clear_draws"], 1);
+        assert!(warm["depth_samples"]["static_depth"].as_u64().unwrap() > 0, "{warm}");
+        assert_eq!(warm["depth_samples"]["posed_depth"], 0);
+        assert!(dirty == reused, "retained static tiles changed the HDR frame");
+        r.note_vis_write();
+        assert!(draw() == reused, "reloading every tile changed the HDR frame");
+        let refreshed = r.virtual_shadow_stats();
+        assert_eq!(refreshed["totals"]["atlas_clears"], 2, "{refreshed}");
+        assert_eq!(refreshed["totals"]["clear_draws"], 1);
+        eprintln!("VSM full, retained and invalidated frames {}", refreshed["totals"]);
+    });
+}
+
 /// Submit one more than the fixed per-page limit. Use loose (conservative)
 /// city bounds touching every page, without coplanar visible instances.
 /// A cropped result would differ from the matching C0 edge on the first hit.
