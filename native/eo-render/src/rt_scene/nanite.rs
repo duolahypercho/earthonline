@@ -107,6 +107,118 @@ impl Sources {
     }
 }
 
+/// Stage just the original BLAS spans and optional card plan while the
+/// upload still owns its CPU arrays. No scene entry exists until the queue
+/// publishes the object and its ready word together.
+pub(crate) struct Model {
+    pub(crate) geoms: Vec<RtGeom>,
+    min: glam::Vec3,
+    max: glam::Vec3,
+    cards: Option<Box<crate::rt_gi::lumen::scene::source::Plan>>,
+}
+
+impl Model {
+    pub(crate) fn checked(
+        objects: &[GpuObject],
+        vertex_at: u32,
+        index_at: u32,
+        mut vertex_count: impl FnMut(usize, &GpuObject) -> Option<u32>,
+    ) -> Option<Self> {
+        use crate::scene::{BLEND_BIT, LOD_NEAR, NO_GROUP, ObjectKind};
+        use glam::Vec3;
+        let group = objects.first()?.lod_group;
+        let mut geoms = Vec::new();
+        let (mut min, mut max) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        let mut triangles = 0u64;
+        for (part, object) in objects.iter().enumerate() {
+            if object.kind & !BLEND_BIT != ObjectKind::Model as u32
+                || object.copy != 0
+                || object.lod_role != LOD_NEAR
+                || group == NO_GROUP
+                || object.lod_group != group
+                || u32::try_from(object.base_vertex).ok()? != vertex_at
+            {
+                return None;
+            }
+            // As in static_cells, blended panes are transparent to rays.
+            // A missing opaque part would incorrectly suppress the far box.
+            if object.kind & BLEND_BIT != 0 {
+                continue;
+            }
+            let low = Vec3::from(object.min);
+            let high = Vec3::from(object.max);
+            triangles += u64::from(object.index_count / 3);
+            if !low.is_finite()
+                || !high.is_finite()
+                || low.cmpgt(high).any()
+                || object.index_count < 3
+                || !object.index_count.is_multiple_of(3)
+                || object.first_index < index_at
+                || triangles > super::STATIC_MODEL_MAX_TRIS
+                || geoms.len() >= super::STATIC_MODEL_MAX_GEOMS
+            {
+                return None;
+            }
+            let end = object.first_index.checked_add(object.index_count)?;
+            if geoms.iter().any(|g: &RtGeom| {
+                g.first_index < end && object.first_index < g.first_index + g.index_count
+            }) {
+                return None;
+            }
+            let count = vertex_count(part, object)?;
+            vertex_at.checked_add(count)?;
+            if count == 0 {
+                return None;
+            }
+            geoms.push(RtGeom {
+                base_vertex: vertex_at,
+                vertex_count: count,
+                first_index: object.first_index,
+                index_count: object.index_count,
+                material: object.material,
+                kind: object.kind,
+            });
+            min = min.min(low);
+            max = max.max(high);
+        }
+        (!geoms.is_empty()).then_some(Self {
+            geoms,
+            min,
+            max,
+            cards: None,
+        })
+    }
+
+    pub(crate) fn stage(
+        mut self,
+        scene: &super::RtScene,
+        base: u32,
+        source: crate::rt_gi::lumen::scene::source::Source<'_>,
+    ) -> Option<Self> {
+        if scene.regional {
+            return None;
+        }
+        self.cards = scene.prepare_cards(
+            super::RtKey::Model(base),
+            &self.geoms,
+            self.min,
+            self.max,
+            source,
+        );
+        Some(self)
+    }
+
+    pub(crate) fn publish(self, scene: &super::RtScene, base: u32) {
+        scene.add_prepared(
+            super::RtKey::Model(base),
+            self.geoms,
+            self.min,
+            self.max,
+            self.cards,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

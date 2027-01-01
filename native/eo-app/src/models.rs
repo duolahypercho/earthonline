@@ -2819,7 +2819,7 @@ impl ModelRuntime {
                         let base_i = self.bases.models.index + ai;
                         let base_o = self.bases.models.object + b.slot.object_offset;
                         if let Some(draw) = &renderer.cluster_draw {
-                            draw.queue_model_upload(base_o, &mut up, base_i);
+                            draw.queue_model_for_scene(base_o, &mut up, base_v, base_i, renderer.rt_scene());
                         }
                         let vs = std::mem::size_of::<Vertex>() as u64;
                         let os = std::mem::size_of::<GpuObject>() as u64;
@@ -2939,7 +2939,7 @@ impl ModelRuntime {
                 let i = (tag & 0xffff_ffff) as usize;
                 if let Some(b) = world.authored.buildings.get(i) {
                     self.model_state[i] = ModelState::Resident;
-                    if let Some(draw) = &renderer.cluster_draw { draw.model_resident(self.bases.models.object + b.slot.object_offset); }
+                    if let Some(draw) = &renderer.cluster_draw { draw.model_resident_in_scene(self.bases.models.object + b.slot.object_offset, renderer.rt_scene()); }
                     let r = &mut self.residency;
                     r.resident += 1;
                     r.uploaded += 1;
@@ -3262,7 +3262,7 @@ impl ModelRuntime {
                 self.models_in_queue -= 1;
                 self.model_state[i] = ModelState::Absent;
                 self.residency.cancelled += 1;
-                if let Some(draw) = &renderer.cluster_draw { draw.remove_model(&ctx.queue, self.bases.models.object + set.buildings[i].slot.object_offset); }
+                if let Some(draw) = &renderer.cluster_draw { draw.remove_model_from_scene(&ctx.queue, self.bases.models.object + set.buildings[i].slot.object_offset, renderer.rt_scene()); }
                 self.stats.triangles_resident -= set.buildings[i].counts.indices as u64 / 3;
                 self.free_model_ranges(set, i);
             }
@@ -3270,7 +3270,7 @@ impl ModelRuntime {
         let mut bytes = 0;
         for i in evict {
             let b = &set.buildings[i];
-            if let Some(draw) = &renderer.cluster_draw { draw.remove_model(&ctx.queue, self.bases.models.object + b.slot.object_offset); }
+            if let Some(draw) = &renderer.cluster_draw { draw.remove_model_from_scene(&ctx.queue, self.bases.models.object + b.slot.object_offset, renderer.rt_scene()); }
             renderer.write(&ctx.queue, Target::Group, b.group as u64 * std::mem::size_of::<GpuLodGroup>() as u64 + 16, bytemuck::bytes_of(&0u32));
             let mut ph = GpuObject::new(eo_render::scene::ObjectKind::Model, [0.0; 3], [0.0; 3], 0, 0, 0);
             ph.lod_group = b.group;

@@ -5,6 +5,7 @@ use super::*;
 use crate::{
     cluster_geometry::submission::{Primitive, moves_in_shader},
     kit::{GROUP_KIND_CLAIMED, KitSet, PackBuilding},
+    rt_scene::{RtScene, nanite},
     scene::{LOD_ALWAYS, LOD_FAR, LOD_KIT_BOX, LOD_LANDMARK_NEAR, LOD_NEAR},
 };
 
@@ -102,6 +103,7 @@ pub(super) struct Source {
     pub(super) check: CookCheck,
     registration: Option<Box<Primitive>>,
     model_first: Option<u32>,
+    vertex_count: u32,
     kind: ObjectKind,
     min: Vec3,
     max: Vec3,
@@ -144,6 +146,7 @@ impl Source {
         permutation: Box<[u16]>,
     ) -> Option<Self> {
         let mut blocks = Vec::<Block>::new();
+        let mut highest = 0;
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
         let id = |v: &Vertex| {
@@ -189,6 +192,7 @@ impl Source {
             let block = blocks.last_mut()?;
             for &index in face {
                 let v = vertices.get(index as usize)?;
+                highest = highest.max(index);
                 let p = Vec3::from(v.pos);
                 if id(v)? != m || !p.is_finite() || moves_in_shader(kind as u32, v) {
                     return None;
@@ -223,6 +227,7 @@ impl Source {
             check: CookCheck::new("not_near"),
             registration: None,
             model_first: None,
+            vertex_count: highest.checked_add(1)?,
             kind,
             min,
             max,
@@ -649,6 +654,7 @@ impl ModelPages {
 }
 
 struct PendingModel {
+    ray: Option<nanite::Model>,
     parts: Vec<(u32, Source)>,
     parent: Option<Candidate>,
 }
@@ -684,7 +690,39 @@ impl PendingModel {
             }
             Some((id, source))
         }).collect();
-        Self { parts, parent }
+        Self { parts, parent, ray: None }
+    }
+
+    // Every ordinary opaque sibling must also be traceable. Small triangles
+    // below the camera's four-face minimum have no replay metadata. Validate
+    // those directly, leaving any unsupported model on its far representation.
+    fn ray_model(
+        &self, base: u32, objects: &[GpuObject], vertices: &[Vertex], indices: &[u32],
+        base_v: u32, base_i: u32, opaque: impl Fn(u32) -> bool,
+    ) -> Option<nanite::Model> {
+        if self.parts.is_empty() { return None; }
+        let mut parts = self.parts.iter().peekable();
+        let model = nanite::Model::checked(objects, base_v, base_i, |part, o| {
+            let id = base.checked_add(part.try_into().ok()?)?;
+            let faces = model_indices(o, indices, base_i)?;
+            if let Some((_, source)) = parts.next_if(|(key, _)| *key == id) {
+                if source.model_first != Some(o.first_index) || source.draw_count() != o.index_count
+                    || !source.opaque(|m| m == o.material) || source.vertex_count as usize > vertices.len()
+                {
+                    return None;
+                }
+                return Some(source.vertex_count);
+            }
+            if faces.len() >= 12 || !opaque(o.material) { return None; }
+            let mut high = 0;
+            for &index in faces {
+                let v = vertices.get(index as usize)?;
+                if !Vec3::from(v.pos).is_finite() || moves_in_shader(o.kind, v) { return None; }
+                high = high.max(index);
+            }
+            high.checked_add(1)
+        })?;
+        parts.next().is_none().then_some(model)
     }
 
     fn publish(self, roster: &mut Roster, base: u32, first: u64) {
@@ -744,8 +782,39 @@ fn cook_bytes(c: &Candidate) -> Option<usize> {
     )
 }
 
+/// Ray ownership follows upload residency, never a camera bank. In particular,
+/// dropping or replacing a fine page must not retire or rebuild the model.
+#[derive(Default)]
+struct RayModels {
+    registered: BTreeMap<u32, u64>,
+    published: u64,
+    retired: u64,
+    refused: u64,
+    cancelled: u64,
+    disabled: u64,
+}
+
+impl RayModels {
+    fn publish(&mut self, base: u32, model: nanite::Model, add: impl FnOnce(nanite::Model)) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.registered.entry(base) {
+            let count = model.geoms.iter().map(|g| u64::from(g.index_count / 3)).sum();
+            add(model);
+            entry.insert(count);
+            self.published += 1;
+        }
+    }
+
+    fn remove(&mut self, base: u32, retire: impl FnOnce(crate::rt_scene::RtKey)) {
+        if self.registered.remove(&base).is_some() {
+            retire(crate::rt_scene::RtKey::Model(base));
+            self.retired += 1;
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Catalog {
+    rays: RayModels,
     // Object IDs live only as long as the allocator's range. Records
     // are at most 176 x 32 bytes per source, plus at most 32,768 u16
     // face numbers for an interleaved kit palette.
@@ -836,6 +905,37 @@ impl Catalog {
     fn saved_bytes(&self) -> usize {
         self.saved.capacity() * size_of::<SavedKit>()
             + self.saved.iter().map(|item| item.bytes).sum::<usize>()
+    }
+
+    fn finish_model(
+        &mut self, base: u32, publish: impl FnOnce(nanite::Model),
+    ) -> Option<PendingModel> {
+        let mut pending = self.pending.remove(&base)?;
+        if let Some(ray) = pending.ray.take() {
+            self.rays.publish(base, ray, publish);
+        }
+        Some(pending)
+    }
+
+    fn cancel_or_retire_model(&mut self, base: u32, retire: impl FnOnce(crate::rt_scene::RtKey)) {
+        if self.pending.remove(&base).is_some_and(|p| p.ray.is_some()) {
+            self.rays.cancelled += 1;
+        }
+        self.rays.remove(base, retire);
+    }
+
+    pub(super) fn ray_stats(&self) -> serde_json::Value {
+        let r = &self.rays;
+        serde_json::json!({
+            "resident_models": r.registered.len(), "resident_triangles": r.registered.values().sum::<u64>(),
+            "pending": self.pending.values().filter(|m| m.ray.is_some()).count(),
+            "published": r.published, "retired": r.retired, "cancelled": r.cancelled,
+            "unsupported": r.refused, "disabled": r.disabled,
+        })
+    }
+
+    pub(super) fn ray_triangles(&self, base: u32) -> Option<u64> {
+        self.rays.registered.get(&base).copied()
     }
 
     pub(super) fn return_stats(&self) -> serde_json::Value {
@@ -1147,8 +1247,15 @@ impl ClusterDraw {
     }
 
     pub fn queue_model_upload(&self, base: u32, up: &mut crate::authored::ModelUpload, base_i: u32) {
+        self.queue_model_for_scene(base, up, 0, base_i, None);
+    }
+
+    pub fn queue_model_for_scene(
+        &self, base: u32, up: &mut crate::authored::ModelUpload, base_v: u32, base_i: u32,
+        scene: Option<&RtScene>,
+    ) {
         let pages = up.camera_pages.take();
-        self.queue_model_parts(base, &up.objects, &up.vertices, &up.indices, base_i, pages);
+        self.queue_model_parts(base, &up.objects, &up.vertices, &up.indices, base_i, pages, scene.map(|s| (s, base_v)));
     }
 
     /// Existing callers without a worker cook keep exact face replay.
@@ -1160,12 +1267,12 @@ impl ClusterDraw {
         indices: &[u32],
         base_i: u32,
     ) {
-        self.queue_model_parts(base, objects, vertices, indices, base_i, None);
+        self.queue_model_parts(base, objects, vertices, indices, base_i, None, None);
     }
 
     fn queue_model_parts(
         &self, base: u32, objects: &[GpuObject], vertices: &[Vertex],
-        indices: &[u32], base_i: u32, pages: Option<ModelPages>,
+        indices: &[u32], base_i: u32, pages: Option<ModelPages>, scene: Option<(&RtScene, u32)>,
     ) {
         let Some(dynamic) = self.raster.as_ref().and_then(|r| r.dynamic()) else {
             return;
@@ -1184,8 +1291,23 @@ impl ClusterDraw {
         {
             pending.parent = None;
         }
+        // The CPU arrays are transferred to the upload job immediately
+        // after this call. Keep only the exact ranges and optional card plan.
+        let rays = scene.filter(|_| self.model_pages_enabled());
+        if let Some((scene, vertex_at)) = rays {
+            pending.ray = pending.ray_model(
+                base, objects, vertices, indices, vertex_at, base_i, |m| dynamic.opaque(m),
+            ).and_then(|model| model.stage(scene, base, crate::rt_gi::lumen::scene::source::Source {
+                vertices, indices, vertex_at, index_at: base_i,
+            }));
+        }
         let mut stream = self.stream.lock().unwrap();
         let catalog = &mut stream.kit.catalog;
+        if rays.is_none() {
+            catalog.rays.disabled += 1;
+        } else if pending.ray.is_none() {
+            catalog.rays.refused += 1;
+        }
         if pending.parts.is_empty() {
             catalog.pending.remove(&base);
         } else {
@@ -1194,22 +1316,39 @@ impl ClusterDraw {
     }
 
     pub fn model_resident(&self, base: u32) {
+        self.model_resident_in_scene(base, None);
+    }
+
+    pub fn model_resident_in_scene(&self, base: u32, scene: Option<&RtScene>) {
         if self.camera_bytes() == 0 {
             return;
         }
         let mut s = self.stream.lock().unwrap();
         let first = s.stats.submitted_serial + 1;
-        if let Some(pending) = s.kit.catalog.pending.remove(&base) {
+        let ready = if let Some(scene) = scene {
+            s.kit.catalog.finish_model(base, |ray| ray.publish(scene, base))
+        } else {
+            s.kit.catalog.pending.remove(&base)
+        };
+        if let Some(pending) = ready {
             pending.publish(&mut s.kit, base, first);
         }
     }
 
     pub fn remove_model(&self, queue: &wgpu::Queue, base: u32) {
+        self.remove_model_from_scene(queue, base, None);
+    }
+
+    pub fn remove_model_from_scene(&self, queue: &wgpu::Queue, base: u32, scene: Option<&RtScene>) {
         if self.camera_bytes() == 0 {
             return;
         }
         let mut s = self.stream.lock().unwrap();
-        s.kit.catalog.pending.remove(&base);
+        if let Some(scene) = scene {
+            s.kit.catalog.cancel_or_retire_model(base, |key| scene.remove(key));
+        } else {
+            s.kit.catalog.pending.remove(&base);
+        }
         // Parts of an uploaded model form a single contiguous reservation.
         let last = s
             .kit
@@ -1300,6 +1439,110 @@ mod tests {
             camera_pages: None, building: 9, vertices, indices, objects: vec![far, near],
             source: eo_assets::LoadSource::Cache, load_ms: 0., triangles: 2 * u64::from(n).pow(2),
         }
+    }
+
+    #[test]
+    fn camera_model_ray_export_survives_page_swaps_and_retires_before_reuse() {
+        use crate::cluster_geometry::Residency;
+        use crate::rt_scene::{RtKey, model_geoms};
+        let mut up = streamed_model();
+        up.objects.remove(0); // the footprint lives outside the queued upload
+        let prepare = |up: &crate::authored::ModelUpload, v, i| {
+            let mut pending = PendingModel::prepare(
+                10, &up.objects, &up.vertices, &up.indices, i, None, |_| true,
+            );
+            pending.ray = pending.ray_model(10, &up.objects, &up.vertices, &up.indices, v, i, |_| true);
+            assert!(pending.ray.is_some());
+            pending
+        };
+        let mut roster = Roster::with_camera(&[], 1);
+        roster.catalog.pending.insert(10, prepare(&up, 515, 900));
+        assert_eq!(roster.catalog.ray_stats()["pending"], 1);
+        roster.catalog.cancel_or_retire_model(10, |_| panic!("cancel published a key"));
+        assert!(roster.catalog.finish_model(10, |_| panic!("stale completion")).is_none());
+        assert_eq!(roster.catalog.ray_stats()["cancelled"], 1);
+        let mut pages = Residency::new(2, 1);
+        for (serial, v, i) in [(5, 515, 900), (10, 43, 100)] {
+            up.objects[0].base_vertex = v as i32;
+            up.objects[0].first_index = i + 3;
+            up.objects[0].material = serial as u32;
+            let expected = model_geoms(&up.objects, i, &up.indices).0;
+            roster.catalog.pending.insert(10, prepare(&up, v, i));
+            let mut exported = None;
+            let ready = roster.catalog.finish_model(10, |ray| exported = Some(ray.geoms)).unwrap();
+            ready.publish(&mut roster, 10, serial);
+            let exported = exported.unwrap();
+            assert_eq!(exported, expected);
+            assert_eq!(roster.catalog.ray_triangles(10), Some(up.triangles));
+            assert_eq!(roster.catalog.ray_stats()["resident_models"], 1);
+            let published = roster.catalog.rays.published;
+            for page in [0, 1, 0, 1] {
+                assert_eq!(pages.update(&[page], 1).len(), 1);
+                assert!(roster.catalog.finish_model(10, |_| panic!("repeated BLAS")).is_none());
+                assert_eq!(roster.catalog.rays.published, published);
+                let g = exported[0];
+                // Intersect the exact uploaded mesh at a non-edge sample.
+                let start = (g.first_index - i) as usize;
+                let hits: Vec<_> = up.indices[start..][..g.index_count as usize]
+                    .chunks_exact(3).enumerate().filter_map(|(face, tri)| {
+                        let [a, b, c] = [0, 1, 2].map(|k| {
+                            Vec3::from(up.vertices[(g.base_vertex + tri[k] - v) as usize].pos)
+                        });
+                        let eye = glam::vec3(14.75, 14.25, 0.);
+                        let dir = -Vec3::Z;
+                        let p = dir.cross(c - a);
+                        let det = (b - a).dot(p);
+                        let u = (eye - a).dot(p) / det;
+                        let q = (eye - a).cross(b - a);
+                        let w = dir.dot(q) / det;
+                        let t = (c - a).dot(q) / det;
+                        (u >= 0. && w >= 0. && u + w <= 1. && t > 0.).then_some((face, g.material, t))
+                    }).collect();
+                assert_eq!(hits, [(2 * (30 * 32 + 30), serial as u32, 40.)]);
+            }
+            let mut removed = Vec::new();
+            for _ in 0..2 { roster.catalog.cancel_or_retire_model(10, |key| removed.push(key)); }
+            assert_eq!(removed, [RtKey::Model(10)]);
+            roster.catalog.remove_range(10..11);
+            assert_eq!(roster.catalog.ray_triangles(10), None);
+        }
+        assert_eq!((roster.catalog.rays.published, roster.catalog.rays.retired), (2, 2));
+    }
+
+    #[test]
+    fn camera_model_ray_export_never_replaces_a_box_with_partial_opaque_geometry() {
+        let mut up = streamed_model();
+        let mut tiny = up.objects[1];
+        tiny.index_count = 3;
+        tiny.material = 1;
+        tiny.first_index = 900;
+        up.objects[0] = tiny;
+        up.indices[..3].copy_from_slice(&[1, 2, 4]);
+        let pending = PendingModel::prepare(
+            10, &up.objects, &up.vertices, &up.indices, 900, None, |_| true,
+        );
+        assert_eq!(pending.parts.len(), 1);
+        let export = |up: &crate::authored::ModelUpload, allow_tiny| {
+            pending.ray_model(10, &up.objects, &up.vertices, &up.indices, 515, 900, |m| m == 0 || allow_tiny)
+        };
+        let exact = export(&up, true).unwrap();
+        assert_eq!(exact.geoms, crate::rt_scene::model_geoms(&up.objects, 900, &up.indices).0);
+        assert_eq!(exact.geoms[0].vertex_count, 5);
+        assert!(export(&up, false).is_none());
+        up.objects[0].kind |= crate::scene::BLEND_BIT;
+        assert_eq!(export(&up, false).unwrap().geoms, exact.geoms[1..]);
+        up.objects[0] = tiny;
+        up.objects[0].first_index = 903;
+        assert!(export(&up, true).is_none(), "overlap");
+        up.objects[0] = tiny;
+        up.objects[1].base_vertex += 1;
+        assert!(export(&up, true).is_none(), "stale arena location");
+        up.objects[1].base_vertex -= 1;
+        up.indices[0] = u32::MAX;
+        assert!(export(&up, true).is_none(), "missing sibling vertex");
+        up.indices[0] = 0;
+        up.vertices[0].normal = 26 << 24;
+        assert!(export(&up, true).is_none(), "animated sibling");
     }
 
     #[test]

@@ -699,6 +699,7 @@ impl ClusterDraw {
                 "kit_cook": r.catalog.kit_cook(id, *tile, parent),
                 "model_cook": r.catalog.cook_status(id, *tile, parent, ObjectKind::Model),
                 "secondary_view_leaves": r.secondary_leaves[bank],
+                "ray_model_triangles": (parent.kind == ObjectKind::Model).then(|| r.catalog.ray_triangles(*tile)).flatten(),
                 "resident_pages": stream.residency.slots()[self.static_pages + bank * self.bank_pages..]
                     .iter().take(mesh.pages.len()).filter(|&&s| s != MISSING).count(),
             }))
@@ -708,6 +709,7 @@ impl ClusterDraw {
             "camera_feedback_bytes": self.camera_bytes(),
             "model_pages_enabled": self.model_pages_enabled(),
             "secondary_view_banks": self.secondary_views.get().is_some(),
+            "ray_models": r.catalog.ray_stats(),
             "kit_returns": r.catalog.return_stats(),
             "camera_fallback": self.camera_fallback,
             "static_objects": self.static_objects, "static_clusters": self.static_clusters,
