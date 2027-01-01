@@ -2159,6 +2159,7 @@ pub struct LookGpu {
     /// (`--ao-chain`) this frame's occlusion between its passes.
     ao_chain: Mutex<crate::ao_chain::Chain>,
     cull_pipeline: wgpu::ComputePipeline,
+    cluster_views: bool,
     cull_bg: wgpu::BindGroup,
     model_lods: Option<std::sync::Arc<crate::model_lods::ModelLods>>, // (`--model-lods`)
     depth_pipeline: wgpu::RenderPipeline,
@@ -6719,8 +6720,9 @@ fn post_pipeline_make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, form
 }
 
 /// look_shadow_cull.wgsl, as the sun casters' cull compiles it.
-fn shadow_cull_source(model_lods: bool) -> String {
-    crate::model_lods::shadow_source(crate::wgsl!("look_shadow_cull.wgsl").to_string(), model_lods)
+fn shadow_cull_source(model_lods: bool, views: bool) -> String {
+    let src = crate::model_lods::shadow_source(crate::wgsl!("look_shadow_cull.wgsl").to_string(), model_lods);
+    if views && !model_lods { crate::cluster_geometry::shared::views::shadow(src) } else { src }
 }
 
 /// The sun casters' depth pipelines (plain, slope bias) over `layout`, from the sources in force.
@@ -6802,7 +6804,7 @@ impl LookGpu {
                 },
                 ao_gi,
                 sky_gpu: self.sky.lab_pipes_build(),
-                shadow_cull: crate::lab::compute_again(device, &self.cull_pipeline, 1, "look_shadow_cull.wgsl", shadow_cull_source(self.model_lods.is_some()), "shadow_cull"),
+                shadow_cull: crate::lab::compute_again(device, &self.cull_pipeline, 1, "look_shadow_cull.wgsl", shadow_cull_source(self.model_lods.is_some(), self.cluster_views), "shadow_cull"),
                 shadow_depth: {
                     let bgl = self.depth_pipeline.get_bind_group_layout(0);
                     let l = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-depth-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
@@ -7125,6 +7127,10 @@ impl LookGpu {
     }
 
     pub fn new(device: &wgpu::Device, init: LookInit) -> Self {
+        Self::new_with_views(device, init, None)
+    }
+
+    pub(crate) fn new_with_views(device: &wgpu::Device, init: LookInit, views: Option<&wgpu::Buffer>) -> Self {
         // a bare renderer (tests) starts with the sky slice's stages off;
         // the app turns them on through `set_options` (LookOptions::default()).
         let options = LookOptions { sky: crate::sky::SkyOptions::off(), ..LookOptions::default() };
@@ -7347,22 +7353,25 @@ impl LookGpu {
         // Shadow cull.
         let cull_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("look_shadow_cull.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(shadow_cull_source(false).into()),
+            source: wgpu::ShaderSource::Wgsl(shadow_cull_source(false, views.is_some()).into()),
         });
-        let cull_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("shadow-cull-bgl"),
-            entries: &[entry(0, cs, ubuf), entry(1, cs, sbuf(true)), entry(2, cs, sbuf(true)), entry(3, cs, sbuf(false)), entry(4, cs, sbuf(false))],
-        });
-        let cull_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow-cull-bg"),
-            layout: &cull_bgl,
-            entries: &[
+        let mut cull_layout_entries = vec![entry(0, cs, ubuf), entry(1, cs, sbuf(true)), entry(2, cs, sbuf(true)), entry(3, cs, sbuf(false)), entry(4, cs, sbuf(false))];
+        let mut cull_entries = vec![
                 wgpu::BindGroupEntry { binding: 0, resource: cull_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: init.object_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: init.group_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: shadow_draws.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: shadow_counters.as_entire_binding() },
-            ],
+        ];
+        if let Some(table) = views {
+            cull_layout_entries.push(entry(6, cs, sbuf(true)));
+            cull_entries.push(wgpu::BindGroupEntry { binding: 6, resource: table.as_entire_binding() });
+        }
+        let cull_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow-cull-bgl"), entries: &cull_layout_entries,
+        });
+        let cull_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow-cull-bg"), layout: &cull_bgl, entries: &cull_entries,
         });
         let cull_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-cull-layout"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
         let cull_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -7508,6 +7517,7 @@ impl LookGpu {
             cull_pipeline,
             cull_bg,
             model_lods: None,
+            cluster_views: views.is_some(),
             depth_pipeline,
             depth_pipeline_sloped,
             depth_bg,
@@ -9862,7 +9872,7 @@ impl LookGpu {
         let entries: Vec<_> = buffers.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         self.cull_bg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("shadow-cull-bg"), layout: &bgl, entries: &entries });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-cull-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("look_shadow_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(shadow_cull_source(true).into()) });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("look_shadow_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(shadow_cull_source(true, false).into()) });
         self.cull_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("shadow_cull"), layout: Some(&layout), module: &module, entry_point: Some("shadow_cull"), compilation_options: Default::default(), cache: None });
         self.model_lods = Some(lods);
     }

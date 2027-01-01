@@ -2052,6 +2052,8 @@ impl Renderer {
             c.register("city", &counter_buf, l)
         });
         let cull_params_buf = buffer("cull-params", std::mem::size_of::<CullParams>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let cluster_views = clusters.as_ref()
+            .and_then(|c| cluster_geometry::shared::views::table(d, c, init.objects));
         let cluster_draw = clusters.map(|c| {
                 let arena = virtual_plan.map(|p| p.bind(&vertex_buf, &index_buf, &draw_buf));
                 let slots = if arena.is_some() { cluster_draw::arena::SLOTS } else { 32 };
@@ -2313,7 +2315,7 @@ impl Renderer {
         let authored_groups = init.groups.iter().take_while(|g| g.kind == 0).count() as u32;
         let facade_gpu = facade::FacadeGpu::new(d, &ctx.queue, groups.len() as u32, authored_groups);
         // the light rig, sky, shadows and post (bind group 1 of the city pipelines).
-        let mut look_gpu = look::LookGpu::new(
+        let mut look_gpu = look::LookGpu::new_with_views(
             d,
             look::LookInit {
                 object_buf: &object_buf,
@@ -2327,6 +2329,7 @@ impl Renderer {
                 debug_ids: init.debug_ids,
                 vertex_stride: std::mem::size_of::<Vertex>() as u64,
             },
+            cluster_views.as_ref().filter(|_| model_lods.is_none()),
         );
         if let Some(m) = &model_lods {
             look_gpu.attach_model_lods(d, &object_buf, &group_buf, m.clone());
@@ -2525,7 +2528,7 @@ impl Renderer {
             depth_format: DEPTH_FORMAT,
             bounded: ctx.bounded_draws,
         };
-        let mut probe_gpu = probe::ProbeGpu::new(d, &probe_init);
+        let mut probe_gpu = probe::ProbeGpu::new_with_views(d, &probe_init, cluster_views.as_ref());
         // (a lab) the other face shader too, for `quiet_probe_faces` to pick
         if lab::enabled() {
             let src = look::with_shader_features(city_features, || look::city_material_probe_variant(probe_flags, !quiet_probe_faces::on()));
@@ -2623,6 +2626,7 @@ impl Renderer {
             let s = c.stats();
             let index_bytes = s.pinned_index_bytes + u64::from(s.slots) * cluster_geometry::PAGE_INDICES as u64 * 4;
             bytes.index += index_bytes;
+            bytes.draws += cluster_views.as_ref().map_or(0, wgpu::Buffer::size);
             // The two shared arena extensions are already in vb_bytes/ib_bytes.
             bytes.draws += s.buffer_bytes - index_bytes - s.vertex_capacity_bytes - s.assembled_index_bytes;
         }

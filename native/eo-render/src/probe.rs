@@ -217,6 +217,7 @@ pub struct ProbeGpu {
     /// The bounded draws (bounds.rs): the face cull counts the guard.
     bounded: bool,
     cull_pipeline: wgpu::ComputePipeline,
+    cluster_views: bool,
     /// the bounded list's count pass (bounds.rs) and its faces' planes.
     count_pipeline: wgpu::ComputePipeline,
     faces_buf: wgpu::Buffer,
@@ -311,7 +312,7 @@ impl ProbeGpu {
     pub(crate) fn lab_pipes_build(&self, face: &LabFace, module: &wgpu::ShaderModule, other: &wgpu::ShaderModule) -> LabProbe {
         use crate::lab::compute_again as again;
         let d = &self.device;
-        let cull = crate::wgsl!("probe_cull.wgsl").to_string();
+        let cull = Self::cull_source(self.cluster_views);
         let fill = format!("{}\n{}", crate::look::look_common_source(), crate::wgsl!("probe_fill.wgsl"));
         LabProbe {
             computes: [
@@ -351,6 +352,15 @@ impl ProbeGpu {
     }
 
     pub fn new(d: &wgpu::Device, init: &ProbeInit) -> Self {
+        Self::new_with_views(d, init, None)
+    }
+
+    fn cull_source(views: bool) -> String {
+        let src = crate::wgsl!("probe_cull.wgsl").to_string();
+        if views { crate::cluster_geometry::shared::views::probe(src) } else { src }
+    }
+
+    pub(crate) fn new_with_views(d: &wgpu::Device, init: &ProbeInit, views: Option<&wgpu::Buffer>) -> Self {
         let c = constants();
         let size = c.face_size;
         let tex = |label: &str, mips: u32, usage: wgpu::TextureUsages, format: wgpu::TextureFormat| {
@@ -398,11 +408,14 @@ impl ProbeGpu {
             count: None,
         };
         let st = |ro: bool| wgpu::BufferBindingType::Storage { read_only: ro };
+        let mut cull_layout_entries = vec![be(0, wgpu::BufferBindingType::Uniform), be(1, st(true)), be(2, st(true)), be(3, st(false)), be(4, st(false)), be(5, wgpu::BufferBindingType::Uniform)];
+        if views.is_some() {
+            cull_layout_entries.push(be(6, st(true)));
+        }
         let cull_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("probe-cull-bgl"),
-            entries: &[be(0, wgpu::BufferBindingType::Uniform), be(1, st(true)), be(2, st(true)), be(3, st(false)), be(4, st(false)), be(5, wgpu::BufferBindingType::Uniform)],
+            label: Some("probe-cull-bgl"), entries: &cull_layout_entries,
         });
-        let cull_module = crate::pipeline_threads::module(d, Some("probe-cull"), crate::wgsl!("probe_cull.wgsl"));
+        let cull_module = crate::pipeline_threads::module(d, Some("probe-cull"), &Self::cull_source(views.is_some()));
         let cull_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("probe-cull-layout"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
         let cull_pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("probe_cull"),
@@ -420,17 +433,19 @@ impl ProbeGpu {
             compilation_options: Default::default(),
             cache: None,
         });
-        let cull_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("probe-cull-bg"),
-            layout: &cull_bgl,
-            entries: &[
+        let mut cull_entries = vec![
                 wgpu::BindGroupEntry { binding: 0, resource: cull_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: init.object_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: init.group_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: draws.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: counters.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: faces_buf.as_entire_binding() },
-            ],
+        ];
+        if let Some(table) = views {
+            cull_entries.push(wgpu::BindGroupEntry { binding: 6, resource: table.as_entire_binding() });
+        }
+        let cull_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("probe-cull-bg"), layout: &cull_bgl, entries: &cull_entries,
         });
 
         // Fill, levels and the lobe.
@@ -513,6 +528,7 @@ impl ProbeGpu {
             counted: std::sync::OnceLock::new(),
             bounded: init.bounded,
             cull_pipeline,
+            cluster_views: views.is_some(),
             count_pipeline,
             faces_buf,
             cull_bg,

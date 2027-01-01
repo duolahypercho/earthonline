@@ -4,6 +4,8 @@
 use super::{Cluster, Cooked, MISSING, Part, hierarchy};
 use anyhow::{Result, ensure};
 
+pub(crate) mod views;
+
 /// Called after hierarchy validation, while page addresses are still local.
 pub(crate) fn faces<'a>(mesh: &'a Cooked, c: &Cluster) -> &'a [u32] {
     debug_assert!(mesh.shared && c.children == 0);
