@@ -318,7 +318,10 @@ fn local_shadow_atlas_follows_the_current_vehicle_and_lamp_gpu() {
     let options = LookOptions { lighting, virtual_shadow_maps: true, ao: false, ..Default::default() };
     with_shader_features(ShaderFeatures::of(&options, false, false, false), || {
         let mut r = renderer(&ctx, lighting, &[BOX], eo_sky::Kind::Clear);
-        let on = LookOptions { virtual_shadow_maps: true, ..r.look.options };
+        // renderer() applies its night sky directly, independently of the
+        // construction options (which start with every sky stage off).
+        let on = LookOptions { virtual_shadow_maps: true, sky: r.look.sky.options(), ..r.look.options };
+        assert!(on.sky.lights);
         r.look.set_options(&ctx.device, on);
         let paths = eo_data::DataPaths::discover().unwrap();
         let lib = eo_agents::library::Library::load(&paths.repo_root, Some(&eo_assets::default_cache_dir())).unwrap();
