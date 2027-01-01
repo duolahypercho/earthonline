@@ -9,6 +9,7 @@ import errno
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -431,7 +432,11 @@ def renderer_error(line):
 def inspect_editor(live, report):
     from . import editor_proof
     try:
-        if release.load_json(report / "inputs.json", {}).get("breakaway_check") is True:
+        inputs = release.load_json(report / "inputs.json", {})
+        if "lamp_series" in inputs:
+            from . import lamp_series
+            lamp_series.inspect(live, report)
+        elif inputs.get("breakaway_check") is True:
             from . import breakaway_proof
             breakaway_proof.inspect(live, report)
         else:
@@ -593,22 +598,35 @@ def path_trace_plan(task, args, frames, fixed_lighting):
 
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False,
             editor_check=False, light_check=False, light_reference=False, pt_frames=None, atlas_check=False, region_crossing=False,
-            breakaway_check=False, lights_out=False, clip_light_grid=False):
+            breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     with ExitStack() as lifetime:
         return _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
                         wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing,
-                        breakaway_check, lights_out, clip_light_grid)
+                        breakaway_check, lights_out, clip_light_grid, lamp_series)
 
 
 def _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
              wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing=False,
-             breakaway_check=False, lights_out=False, clip_light_grid=False):
+             breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None):
     task = mode(args)
     if lights_out and (task != "--shots" or not {"--true-sources", "--scene-light-capture"} <= set(args)
                        or {"--no-true-sources", "--no-scene-light-capture"}.intersection(args)
                        or light_check or light_reference or pt_frames is not None):
         raise ValueError("--lights-out requires --shots with --true-sources and --scene-light-capture")
+    if lamp_series is not None:
+        needs = {"--devlogs", "--scene-light-capture", "--light-samples", "--restir-di",
+                 "--restir-ordered-proposals", "--restir-final-visibility", "--restir-split-direct",
+                 "--lamp-pick-fresh"}
+        history = {"--lamp-shadow-history", "--no-lamp-shadow-history"}
+        if (task != "--play" or not editor_check or breakaway_check or atlas_check or clip_light_grid
+                or not needs.issubset(args) or any("--no-" + key[2:] in args for key in needs)
+                or len(history.intersection(args)) != 1):
+            raise ValueError("--lamp-series requires private --editor-check -- --play with sampled "
+                             "fresh split direct lighting and an explicit history mode")
+        from .lamp_series import validate
+        plan = json.loads(Path(lamp_series).read_bytes())
+        validate(plan)
     if breakaway_check:
         from . import breakaway_proof
         breakaway_proof.plan(args, editor_check, atlas_check)
@@ -633,6 +651,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
     inputs = dict(commits=commits, args=args, against=against)
     if lights_out:
         inputs["lights_out"] = True
+    if lamp_series is not None:
+        inputs["lamp_series"] = plan
     if breakaway_check:
         inputs["breakaway_check"] = True
     if editor_check:
@@ -660,11 +680,12 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                 raise ValueError("Capture needs a single settings layer")
             args, layer, layer_hash = capture_plan("--settings-layer", args, root, report)
             inputs["layer"] = dict(path=str(layer.relative_to(report)), sha256=layer_hash)
-    if clip_light_grid:
-        if (not inputs.get("lumen_clip_evidence") or "--light-samples" not in args
+    if clip_light_grid or lamp_series is not None:
+        if clip_light_grid and (not inputs.get("lumen_clip_evidence") or "--light-samples" not in args
                 or "--no-light-samples" in args):
             raise ValueError("--clip-light-grid needs a diagnostic play-look clip with --light-samples")
         points = report / "capture" / "light-grid.json"
+        points.parent.mkdir(exist_ok=True)
         release.save_json(points, CLIP_LIGHT_GRID)
         grid_hash = hashlib.sha256(points.read_bytes()).hexdigest()
         inputs["clip_light_grid"] = dict(path=str(points.relative_to(report)), sha256=grid_hash)
@@ -695,7 +716,7 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             raise ValueError("Release inputs changed during proof")
         if "camera" in inputs and hashlib.sha256(camera.read_bytes()).hexdigest() != digest:
             raise ValueError("Recorded camera plan changed during proof")
-        if clip_light_grid and hashlib.sha256(points.read_bytes()).hexdigest() != grid_hash:
+        if "clip_light_grid" in inputs and hashlib.sha256(points.read_bytes()).hexdigest() != grid_hash:
             raise ValueError("Recorded light grid changed during proof")
         if "layer" in inputs and hashlib.sha256(layer.read_bytes()).hexdigest() != layer_hash:
             raise ValueError("Recorded settings layer changed during proof")
@@ -718,6 +739,9 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             env["EO_UI_SETTINGS"] = str(report / "settings.json")
             if lights_out:
                 env["EO_LAB_LIGHTS_OUT"] = "1"
+            env.pop("EO_LAMP_SERIES", None)
+            if lamp_series is not None:
+                env.update(EO_LAMP_SERIES="1", EO_LIGHT_SAMPLES=str(points.resolve()))
             if inputs.get("lumen_clip_evidence"):
                 env["EO_LUMEN_EVIDENCE"] = "1"
                 if clip_light_grid:
@@ -805,6 +829,8 @@ def run(argv):
                         help="wait for the current release to finish, without polling or stopping a game")
     parser.add_argument("--editor-check", action="store_true",
                         help="capture and validate local edits in a private play session")
+    parser.add_argument("--lamp-series", type=Path,
+                        help="replay an editor light and receiver plan, recording native samples")
     parser.add_argument("--breakaway-check", action="store_true",
                         help="drive into a registered prop in private play and check its parts")
     parser.add_argument("--region-crossing", action="store_true",
@@ -840,6 +866,6 @@ def run(argv):
                        light_check=opts.light_check, light_reference=opts.light_reference, pt_frames=opts.pt_frames,
                        atlas_check=opts.atlas_check, region_crossing=opts.region_crossing,
                        breakaway_check=opts.breakaway_check, lights_out=opts.lights_out,
-                       clip_light_grid=opts.clip_light_grid)
+                       clip_light_grid=opts.clip_light_grid, lamp_series=opts.lamp_series)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))

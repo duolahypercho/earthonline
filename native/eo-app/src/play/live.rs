@@ -1150,6 +1150,12 @@ impl Session {
                 && p.data["revision"] == self.scene.revision())
     }
 
+    pub(super) fn lamp_series_requested(&self) -> bool {
+        self.driver_frame_requested() && self.enabled && self.timed_test()
+            && std::env::var("EO_EDITOR_CHECK").as_deref() == Ok("1")
+            && std::env::var("EO_LAMP_SERIES").as_deref() == Ok("1")
+    }
+
     pub(super) fn grass_observation_requested(&self) -> bool {
         self.offscreen && (self.city_return.parked || self.pending.iter().any(|p| {
             matches!(p.request.command, Command::Status { .. } | Command::Frame { .. })
@@ -1282,6 +1288,7 @@ impl Session {
         renderer: &eo_render::Renderer,
         planet: Option<(&crate::planet::Flight, &crate::fly::FlyMode)>,
         region_readback: Option<Result<region_clusters::Readback>>,
+        lamp_readback: Option<Result<Value>>,
         city_sources: (&crate::models::ModelRuntime, &crate::props::PropsRuntime),
         agents: &crate::agents::AgentRuntime,
         context_hud: bool,
@@ -1374,6 +1381,22 @@ impl Session {
             readback.and_then(|r| r.finish(renderer, frame, &self.scene.revision(), cam, viewport, planet))
                 .unwrap_or_else(|error| region_clusters::Reports::unavailable(region_clusters::requests(),error))
         });
+        // Only the single native image request that encoded the samples
+        // can receive them. The graph and presentation have different clocks.
+        let mut lamp_series = lamp_readback.filter(|_| self.lamp_series_requested()).map(|result| {
+            let values: editor::Patch = self.scene.values.iter()
+                .filter(|(k, _)| k.starts_with("object.") || k.starts_with("light."))
+                .map(|(k, v)| (k.clone(), v.clone())).collect();
+            let samples = match result {
+                Ok(v) => json!({
+                    "frame":v["frame"], "uv":v["uv"], "di_clip":v["di_clip"],
+                    "layers":{"restir_diffuse":v["layers"]["restir_diffuse"]},
+                }),
+                Err(err) => json!({"state":"unavailable","reason":err.to_string()}),
+            };
+            json!({"frame":frame,"revision":self.scene.revision(),"values":values,"samples":samples,
+                "player":{"feet":self.player["feet"],"first_person":self.player["first_person"]}})
+        });
         let written = self.materials.take().map(materials::Upload::finish);
         let mut city_sample = None;
         for mut p in self.pending.drain(..) {
@@ -1383,6 +1406,9 @@ impl Session {
             match &p.request.command {
                 Command::Status { .. } | Command::Frame { .. } => {
                     p.data["rendering"] = rendering(self.grove_frames.as_ref(), &self.coverage.sample, &self.diagnostics.query_device);
+                    if let Some(receipt) = lamp_series.take() {
+                        p.data["rendering"]["lamp_series"] = receipt;
+                    }
                     if let Some(receipt) = &ground {
                         p.data["rendering"]["vehicle_ground"] = receipt.clone();
                     }

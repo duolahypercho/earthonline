@@ -511,6 +511,49 @@ class Release(unittest.TestCase):
                 proof.execute(self.home, wrapper, self.repo, self.root / f"bad-grid-{i}", invalid,
                               clip_light_grid=True)
 
+    def test_native_lamp_series_requires_a_private_fresh_history_choice_and_a_pinned_grid(self):
+        from contextlib import nullcontext
+        from earth_perf import lumen_receipts, task_feed
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        folder = self.root / "series"
+        route = self.root / "lamps.json"
+        lamp = dict(position=[2, 2, 1], candela=500, kelvin=3200, range=6)
+        person = dict(position=[1, 0, 1], yaw=45, phase=0)
+        moved = dict(position=[1.5, 0, 1], yaw=45, phase=.25)
+        plan = dict(id="interior_lamp", lamp=lamp, steps=[
+            dict(action="before", **person), dict(action="on", **person),
+            dict(action="move", lamp_position=[3, 2, 1], **moved),
+            dict(action="off", **moved), dict(action="remove", **moved), dict(action="restore")])
+        route.write_text(json.dumps(plan))
+        args = ["--play", "--no-smooth-time", "--devlogs", "--scene-light-capture", "--light-samples",
+                "--restir-di", "--restir-ordered-proposals", "--restir-final-visibility",
+                "--restir-split-direct", "--lamp-pick-fresh", "--lamp-shadow-history"]
+        def run(args, **kwargs):
+            return proof.execute(self.home, wrapper, self.repo, folder, args, lamp_series=route, **kwargs)
+        for flags, settings in ((args, {}), (args[:-1], dict(editor_check=True)),
+                                (args + ["--no-light-samples"], dict(editor_check=True)),
+                                (args, dict(editor_check=True, atlas_check=True))):
+            with self.assertRaisesRegex(ValueError, "lamp-series"):
+                run(flags, **settings)
+        def capture(cmd, cwd, env, out, report):
+            self.assertEqual(env["EO_EDITOR_CHECK"], "1")
+            self.assertEqual(env["EO_LAMP_SERIES"], "1")
+            self.assertEqual(Path(env["EO_LIGHT_SAMPLES"]), (report / "capture/light-grid.json").resolve())
+            meta = json.loads((report / "inputs.json").read_bytes())
+            self.assertEqual(meta["lamp_series"], plan)
+            self.assertEqual(lumen_receipts.clip_grid(report, meta), proof.CLIP_LIGHT_GRID)
+            out.write("Earth live READY\n")
+            return 0
+        with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                patch.object(proof, "editor_launch"), patch.object(proof, "editor_home", return_value=self.home), \
+                patch.object(task_feed, "active", return_value=nullcontext()), \
+                patch.object(proof, "play_report", side_effect=capture) as launch:
+            self.assertEqual(run(args, editor_check=True), 0)
+            launch.assert_called_once()
+
     def test_private_editor_keeps_the_preflight_binary_through_relink(self):
         import contextlib
         import errno
@@ -783,7 +826,7 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "clean worktree"):
                 proof.execute(self.home, wrapper, self.repo, self.root / "dirty", ["--bench"])
             self.git("restore", "native/input")
-            build.side_effect = lambda r: (r / "native/input").write_text("changed during build")
+            build.side_effect = lambda r, lifetime: (r / "native/input").write_text("changed during build")
             with self.assertRaisesRegex(ValueError, "clean worktree"):
                 proof.execute(self.home, wrapper, self.repo, self.root / "changed", ["--bench"])
             game.assert_not_called()

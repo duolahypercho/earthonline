@@ -142,6 +142,23 @@ or use Enter for an action. The center of the game stays playable.
   stale samples cannot verify a shadow. Track moving lights across frames
   by owner kind and key. Slots can change. A submitted vehicle and depth
   in the same tile do not identify the caster at an individual pixel.
+- To replay point light edits in the game, pass `--editor-check --lamp-series plan.json`
+  before the separator. Use `--play --no-smooth-time --devlogs --scene-light-capture
+  --light-samples --restir-di --restir-ordered-proposals --restir-final-visibility
+  --restir-split-direct --lamp-pick-fresh --rt-people-receivers`. Choose
+  `--lamp-shadow-history` or `--no-lamp-shadow-history` explicitly.
+  The JSON plan has a light `id`, a `lamp` with `position`, `candela`,
+  `kelvin` and `range`, and a list of `steps`. Set `asset` to a registered
+  person key to pin the actor. With `relative_height` true, all Y coordinates
+  start at the player's floor. Use metre coordinates and yaw in degrees.
+  Steps use `action` in order `before`, `on`, one or more `move` steps,
+  `off`, `remove`, then `restore`. Each step except restore supplies a
+  person `position`, `yaw` and walk `phase` (0 to 1). Keep the first two
+  poses identical. Each move includes `lamp_position`. Change the lamp,
+  walk position and phase over the sequence. See the [driver](lamp_series.py).
+  Review `lamp-series.json` beside the native images. The 32 sampled points
+  share the requested image's presentation. A matching light position alone
+  cannot establish which object received the light.
 - For a fixed path tracer comparison, pass `--pt-frames 1024` before
   the separator and use `--shots` with the same camera file,
   `--scene-light-capture` and either `--pt-reference` or `--path-trace`.

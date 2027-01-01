@@ -1,4 +1,4 @@
-//! Sampled clip frames only. Append the current ordered prefix and sparse
+//! Saved clips and requested private editor frames. Append the current ordered prefix and sparse
 //! shadow cells to the existing light-sample map. Only ranks actually used
 //! by these cells leave the renderer. No second scene, map or dispatch.
 use super::*;
@@ -23,7 +23,11 @@ pub(crate) fn bytes(points: usize) -> u64 {
 }
 
 fn requested(args: &[String]) -> bool {
-    args.iter().any(|a| a == "--clip")
+    requested_for(args, false)
+}
+
+fn requested_for(args: &[String], private_series: bool) -> bool {
+    args.iter().any(|a| a == "--clip" || (private_series && a == "--play"))
         && crate::scene_light::in_args(args)
         && ["light-samples", "restir-di", "lamp-pick-fresh"].iter().all(|key| {
             let on = format!("--{key}");
@@ -34,7 +38,12 @@ fn requested(args: &[String]) -> bool {
 
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| requested(crate::rt_gi::process_args()))
+    *ON.get_or_init(|| {
+        let args = crate::rt_gi::process_args();
+        requested(args) || (std::env::var("EO_EDITOR_CHECK").as_deref() == Ok("1")
+            && std::env::var("EO_LAMP_SERIES").as_deref() == Ok("1")
+            && requested_for(args, true))
+    })
 }
 
 pub(crate) enum Capture {
@@ -286,6 +295,12 @@ mod tests {
         }
         args[0] = "--shots".into();
         assert!(!requested(&args));
+        assert!(!requested_for(&args, true));
+        args[0] = "--play".into();
+        assert!(!requested(&args));
+        assert!(requested_for(&args, true));
+        args[4] = "--no-lamp-pick-fresh".into();
+        assert!(!requested_for(&args, true));
     }
 
     #[test]

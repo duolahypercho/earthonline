@@ -7496,6 +7496,15 @@ mod window {
             #[cfg(unix)]
             if let Some(live) = &mut self.live { live.capture(&g.ctx.device, &mut enc, frame_texture); }
             #[cfg(unix)]
+            let lamp_sample = g.renderer.light_samples.get()
+                .filter(|_| self.live.as_ref().is_some_and(|live| live.lamp_series_requested()));
+            #[cfg(unix)]
+            let lamp_requested = lamp_sample.is_some();
+            #[cfg(unix)]
+            if let Some(samples) = lamp_sample {
+                samples.capture_clip_di(&mut enc, &g.renderer);
+            }
+            #[cfg(unix)]
             let region_readback = self.live.as_ref().filter(|_| region_requested).map(|live| {
                 live.capture_region(&g.ctx.device, &mut enc, &g.renderer,
                     self.counters.presented_frames, &cam, [g.config.width, g.config.height],
@@ -7590,6 +7599,7 @@ mod window {
                 self.counters.presented_frames, &cam, &g.config, &g.perf, &g.renderer,
                 self.planet.as_ref().zip(self.fly.as_ref()),
                 region_readback,
+                lamp_sample.map(|s| s.read(&g.ctx)),
                 (&g.models, &g.props),
                 &g.agents,
                 self.context_hud,
@@ -7671,8 +7681,8 @@ mod window {
                 // A cadence proof uses only its exact submitted rows, never
                 // a periodic sample that may precede the requested image.
                 #[cfg(unix)]
-                let periodic_light_samples = !self.moving_gold.requested()
-                    || !g.renderer.light_samples.get().is_some_and(|s| s.moving_gold_configured());
+                let periodic_light_samples = !lamp_requested && (!self.moving_gold.requested()
+                    || !g.renderer.light_samples.get().is_some_and(|s| s.moving_gold_configured()));
                 #[cfg(not(unix))]
                 let periodic_light_samples = true;
                 if let Some(samples) = g.renderer.light_samples.get().filter(|_| periodic_light_samples) {
