@@ -11,6 +11,7 @@ struct Bindings {
     limits: [u32; 16],
     pixels: Buffer,
     diagnostics: bool,
+    audit: Option<Buffer>,
     hardware: Option<Buffer>,
     vertices: Option<Buffer>,
     compute: [wgpu::BindGroup; 4],
@@ -21,6 +22,7 @@ use wgpu::{Buffer, BufferUsages as Usage, util::DeviceExt};
 pub(in crate::cluster_draw) struct Shading {
     pub(in crate::cluster_draw) ownership: Ownership,
     bindings: Mutex<Option<Bindings>>,
+    audit: Mutex<Option<Buffer>>,
     check: wgpu::ComputePipeline,
     mark: wgpu::ComputePipeline,
     start: wgpu::ComputePipeline,
@@ -42,7 +44,10 @@ impl Raster {
         let guard = self.frame.lock().unwrap();
         let f = guard.as_ref()?;
         let hardware = if diagnostics {
-            f.hybrid.get().and_then(Option::as_ref).map(|h| h.indirect.clone())
+            f.hybrid
+                .get()
+                .and_then(Option::as_ref)
+                .map(|h| h.indirect.clone())
         } else {
             None
         };
@@ -147,6 +152,7 @@ impl Shading {
         Some(Self {
             ownership,
             bindings: Mutex::new(None),
+            audit: Mutex::new(None),
             check: make("check_issued"),
             mark: make("mark_faces"),
             start: make("start_ranges"),
@@ -177,6 +183,63 @@ impl Shading {
         }
     }
 
+    // Only the original, instrumented camera needs a winner stamp. Retain
+    // the same stamps across early and late lists, even if their bounds
+    // force a bind group rebuild. The CPU sees only the fixed counters.
+    pub(in crate::cluster_draw) fn prepare_audit(
+        &self,
+        d: &wgpu::Device,
+        view: &VisibilityView,
+        diagnostics: bool,
+    ) {
+        if !diagnostics {
+            return;
+        }
+        let mut audit = self.audit.lock().unwrap();
+        let bytes = (16 + u64::from(view.width) * u64::from(view.height)) * 4;
+        let limits = d.limits();
+        if bytes
+            > limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size)
+            || self.records.size() / 16 >= (1 << 23)
+        {
+            *audit = None;
+        } else if audit.as_ref().is_none_or(|buf| buf.size() != bytes) {
+            *audit = Some(d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Nanite diagnostic kit winner stamps"),
+                size: bytes,
+                usage: Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+    }
+
+    pub(in crate::cluster_draw) fn clear_audit(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        diagnostics: bool,
+    ) {
+        let mut audit = self.audit.lock().unwrap();
+        if !diagnostics {
+            *audit = None;
+        } else if let Some(buf) = audit.as_ref() {
+            enc.clear_buffer(buf, 0, None);
+        }
+    }
+
+    pub(in crate::cluster_draw) fn copy_audit(&self, enc: &mut wgpu::CommandEncoder, dst: &Buffer) {
+        let audit = self.audit.lock().unwrap();
+        let Some(src) = audit.as_ref() else { return };
+        // Keep the pre-depth count (word 8) in the existing compute
+        // readback. Only the original camera updates the fragment counts.
+        let start = u64::from(self.info[2]);
+        for (from, to, n) in [(1, 7, 1), (3, 9, 3), (0, 16, 1), (6, 17, 10)] {
+            enc.copy_buffer_to_buffer(src, 4 * from, dst, 4 * (start + to), 4 * n);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn bindings(
         &self,
         d: &wgpu::Device,
@@ -185,6 +248,7 @@ impl Shading {
         vertices: Option<&Buffer>,
         diagnostics: bool,
         hardware: Option<&Buffer>,
+        audit: Option<&Buffer>,
     ) -> Bindings {
         let [offset, delta, word] = self.info;
         let mut words = [0u32; 24];
@@ -194,7 +258,7 @@ impl Shading {
         words[21] = u32::from(vertices.is_some());
         if diagnostics {
             words[22] = word + 7;
-            words[23] = u32::from(hardware.is_some());
+            words[23] = u32::from(hardware.is_some()) | (u32::from(audit.is_some()) << 1);
         }
         let info = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Nanite material input ranges"),
@@ -214,6 +278,7 @@ impl Shading {
                         12 => vertices.unwrap_or(&self.material_words),
                         13 => &self.records,
                         14 => hardware.unwrap_or(&self.records),
+                        15 => audit.unwrap_or(&self.ownership.disabled),
                         i => &self.refs[(i - 4) as usize],
                     };
                     wgpu::BindGroupEntry {
@@ -229,19 +294,22 @@ impl Shading {
             })
         };
         let check = group(&self.check, &[0, 2, 10]);
-        let mark = group(&self.mark, &[0, 1, 2, 3, 4, 5, 6, 9, 13, 14]);
+        let mark = group(&self.mark, &[0, 1, 2, 3, 4, 5, 6, 9, 13, 14, 15]);
         let start = group(&self.start, &[0, 2, 5, 6, 7, 9, 10, 11]);
         let emit = group(&self.emit, &[0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         Bindings {
             pixels: view.pixels.clone(),
             diagnostics,
             hardware: hardware.cloned(),
+            audit: audit.cloned(),
             vertices: vertices.cloned(),
             limits: bounds,
             compute: [check, mark, start, emit],
-            camera: self
-                .ownership
-                .bind(d, &view.pixels, diagnostics.then_some(&self.refs[5])),
+            camera: self.ownership.bind(
+                d,
+                &view.pixels,
+                audit.or(diagnostics.then_some(&self.refs[5])),
+            ),
         }
     }
 
@@ -285,6 +353,9 @@ impl Shading {
                 && v.size() <= d.limits().max_storage_buffer_binding_size
         });
         let active = view.slots.len() as u32;
+        let audit = diagnostics
+            .then(|| self.audit.lock().unwrap().clone())
+            .flatten();
         let mut cached = self.bindings.lock().unwrap();
         if cached.as_ref().is_none_or(|b| {
             b.limits != bounds
@@ -292,8 +363,17 @@ impl Shading {
                 || b.vertices.as_ref() != vertices
                 || b.hardware.as_ref() != hardware
                 || b.diagnostics != diagnostics
+                || b.audit != audit
         }) {
-            *cached = Some(self.bindings(d, view, bounds, vertices, diagnostics, hardware));
+            *cached = Some(self.bindings(
+                d,
+                view,
+                bounds,
+                vertices,
+                diagnostics,
+                hardware,
+                audit.as_ref(),
+            ));
         }
         let [check, mark, start, emit] = &cached.as_ref().unwrap().compute;
         self.ownership.clear(enc);

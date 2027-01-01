@@ -1259,6 +1259,7 @@ impl ClusterDraw {
         if let (Some(shading), Some(bounds)) = (&self.shading, issued)
             && let Some((view, hardware)) = raster.material_inputs(diagnostics)
         {
+            shading.prepare_audit(d, &view, diagnostics);
             shading.encode_materials(d, enc, &view, bounds, Some(&renderer.vertex_buf),
                 diagnostics, hardware.as_ref());
             return true;
@@ -1290,6 +1291,7 @@ impl ClusterDraw {
         }
         enc.clear_buffer(&self.feedback, 0, None);
         if let Some(r) = &self.raster { r.clear(enc); }
+        if let Some(s) = &self.shading { s.clear_audit(enc, self.diagnostics.load(Ordering::Relaxed)); }
         // Count emulation clears each registered list to its draw bound.
         // Only fixed-count draws require clearing the entire command slab.
         if self.arena.is_none() && !self.indirect_count && self.lists.is_none() {
@@ -1384,6 +1386,11 @@ impl ClusterDraw {
             ((HEADER_WORDS + self.page_count + self.counter_words) * 4) as u64
         };
         enc.copy_buffer_to_buffer(&self.feedback, 0, &r.buf, 0, r.bytes);
+        if origin.shading_active && self.diagnostics.load(Ordering::Relaxed)
+            && let Some(s) = &self.shading
+        {
+            s.copy_audit(enc, &r.buf);
+        }
         let bytes = self.camera_bytes();
         if bytes != 0 {
             enc.copy_buffer_to_buffer(&self.routes, self.object_count * 8, &r.buf, r.bytes, bytes);

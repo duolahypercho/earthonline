@@ -8,7 +8,7 @@ pub(in crate::cluster_draw) struct Ownership {
     pub(in crate::cluster_draw) object_count: u32,
     pub(in crate::cluster_draw) layout: BindGroupLayout,
     pub(in crate::cluster_draw) empty: BindGroup,
-    disabled: Buffer,
+    pub(super) disabled: Buffer,
 }
 
 impl Ownership {
@@ -193,5 +193,34 @@ fn owned_source(mut src: String, paint_counts: bool) -> String {
         .split_once("// END PAINT FEEDBACK")
         .expect("paint accounting");
     let account = if paint_counts { account } else { "" };
-    format!("enable primitive_index;\n{src}\n{head}nanite_paint_slot = hit.x >> 8u;{tail}{begin}{account}{end}")
+    // Wrap the single shared entry to cover every material return, including
+    // specialized early returns and the RT G-buffer. Replays stay read-only.
+    let signature = "fn shade(in: VOut) -> vec4<f32> {";
+    let src = if paint_counts && src.contains(signature) {
+        let mut original = src.replacen(
+            signature,
+            "fn nanite_shade_original(in: VOut) -> vec4<f32> {",
+            1,
+        );
+        original = original.replace(
+            "vcol = resolved_kit_paint.rgb;",
+            "vcol = resolved_kit_paint.rgb; nanite_compare_paint(in.color, resolved_kit_paint);",
+        );
+        original.push_str(
+            r#"
+fn shade(in: VOut) -> vec4<f32> {
+    nanite_begin_kit(in.clip.xy);
+    let result = nanite_shade_original(in);
+    nanite_finish_kit();
+    return result;
+}
+"#,
+        );
+        original
+    } else {
+        src
+    };
+    format!(
+        "enable primitive_index;\n{src}\n{head}nanite_paint_slot = hit.x >> 8u;{tail}{begin}{account}{end}"
+    )
 }

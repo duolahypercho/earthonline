@@ -25,11 +25,58 @@ var<private> nanite_paint_slot: u32;
 fn nanite_record_paint(offset: u32) {
 // BEGIN PAINT FEEDBACK
     if (arrayLength(&nanite_feedback) <= 1u || nanite_owners[0] == 0u) { return; }
-    let start = nanite_owners[arrayLength(&nanite_owners) - 1u];
+    let start = nanite_owners[arrayLength(&nanite_owners) - 1u] & 0x7fffffffu;
     if (start != 0u) {
         atomicStore(&nanite_feedback[start], 1u);
         atomicAdd(&nanite_feedback[start + offset], 1u);
     }
+}
+
+// A camera draw has at most 128 faces per slot. Diagnostic buffers are
+// restricted to fewer than 2^23 slots. The two spare bits mark material
+// entry and return without truncating any part of the winning identity.
+var<private> nanite_stamp: u32;
+var<private> nanite_paint_seen: bool;
+fn nanite_begin_kit(point: vec2f) {
+    if (nanite_paint_slot == 0u || arrayLength(&nanite_feedback) <= 16u ||
+        nanite_owners[arrayLength(&nanite_owners)-1u] != 0x80000001u) { return; }
+    let at = u32(point.y) * nanite_owners[1] + u32(point.x);
+    let index = 16u + at;
+    if (index >= arrayLength(&nanite_feedback)) { return; }
+    let marked = atomicLoad(&nanite_feedback[index]);
+    if (marked == 0u) { return; }
+    atomicStore(&nanite_feedback[0], 1u);
+    if ((marked & 0x7fffff7fu) != nanite_pixels[at].x) {
+        atomicAdd(&nanite_feedback[14], 1u);
+        return;
+    }
+    nanite_stamp = index;
+    let old = atomicOr(&nanite_feedback[index], 128u);
+    atomicAdd(&nanite_feedback[select(6u, 8u, (old & 128u) != 0u)], 1u);
+}
+
+fn nanite_compare_paint(color: vec3f, resolved: vec4f) {
+    if (nanite_stamp == 0u) { return; }
+    nanite_paint_seen = true;
+    if (resolved.a == 0.) { return; }
+    // --cluster-view alone checks the ordinary expression. The actual
+    // surface, textures, gradients and lighting still execute just once.
+    let ordinary = pow(color, vec3f(2.2));
+    atomicAdd(&nanite_feedback[12], 1u);
+    if (any(bitcast<vec3u>(resolved.rgb) != bitcast<vec3u>(ordinary))) {
+        atomicAdd(&nanite_feedback[13], 1u);
+    }
+}
+
+fn nanite_finish_kit() {
+    if (nanite_stamp == 0u) { return; }
+    let old = atomicOr(&nanite_feedback[nanite_stamp], 0x80000000u);
+    if ((old & 0x80000000u) != 0u) {
+        atomicAdd(&nanite_feedback[15], 1u);
+        return;
+    }
+    atomicAdd(&nanite_feedback[7], 1u);
+    if (!nanite_paint_seen) { atomicAdd(&nanite_feedback[11], 1u); }
 // END PAINT FEEDBACK
 }
 

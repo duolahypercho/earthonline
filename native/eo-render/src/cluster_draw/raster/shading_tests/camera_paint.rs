@@ -259,6 +259,19 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
                     n.kit_visible_samples
                 );
                 assert_eq!(n.kit_ordinary_decodes, pixels[3]);
+                assert_eq!(n.kit_audit_measured, 1);
+                assert_eq!(n.kit_entered, n.kit_visible_samples);
+                assert_eq!(n.kit_completed, n.kit_entered);
+                assert_eq!(n.kit_duplicate_entries, 0);
+                assert_eq!(n.kit_duplicate_returns, 0);
+                assert_eq!(n.kit_wrong_owner, 0);
+                assert_eq!(n.kit_no_paint, 0);
+                assert_eq!((n.kit_replaced_before, n.kit_replaced_after), (0, 0));
+                assert_eq!(n.kit_compared, n.kit_compute_reads);
+                assert_eq!(n.kit_mismatches, 0);
+                let material = &runtime["kit_paint_samples"]["material"];
+                assert_eq!(material["never_entered"], 0);
+                assert_eq!(material["no_return"], 0);
                 assert_eq!(
                     runtime["kit_paint_samples"]["compute_reads"],
                     n.kit_compute_reads
@@ -269,6 +282,8 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
                 );
             } else {
                 assert_eq!(n.kit_paint_measured, 0);
+                assert_eq!(n.kit_audit_measured, 0);
+                assert_eq!((n.kit_entered, n.kit_completed, n.kit_compared), (0, 0, 0));
                 assert!(runtime["kit_paint_samples"].is_null());
             }
         }

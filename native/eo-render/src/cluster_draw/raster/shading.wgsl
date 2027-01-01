@@ -24,6 +24,7 @@ struct Info {
 @group(0) @binding(12) var<storage, read> vertices: array<u32>;
 @group(0) @binding(13) var<storage, read> records: array<vec4u>;
 @group(0) @binding(14) var<storage, read> hardware: array<u32>;
+@group(0) @binding(15) var<storage, read_write> kit_audit: array<atomic<u32>>;
 
 // Hybrid slots keep every hardware primitive through the last unsafe
 // triangle. A winning ID in the removed suffix can only come from compute.
@@ -99,7 +100,21 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
     if (info.scene.z != 0u && atomicLoad(&masks[overflow_word()]) == 0u) {
         let owner = eligible[hit.x];
         if (routes[owner.x] >= 2u) {
-            if ((owner.y & 255u) == 7u) {
+            let kit = (owner.y & 255u) == 7u;
+            if ((info.scene.w & 2u) != 0u && 16u + at < arrayLength(&kit_audit)) {
+                // One lane per camera pixel. The late list may replace a
+                // winner from the early pass even with a non-kit object.
+                let key = select(0u, hits[at].x, kit);
+                let old = atomicLoad(&kit_audit[16u + at]);
+                if ((old & 0x7fffff7fu) != key) {
+                    if (old != 0u) {
+                        let entered = (old & 128u) != 0u;
+                        atomicAdd(&kit_audit[select(9u, 10u, entered)], 1u);
+                    }
+                    atomicStore(&kit_audit[16u + at], key);
+                }
+            }
+            if (kit) {
                 atomicAdd(&feedback[info.scene.z + 1u], 1u);
             }
             // Only accepted rigid UV0 masks have this bit in raster records.
@@ -109,7 +124,7 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
             if (record.x == owner.x) {
                 if ((record.w & 0x80000000u) != 0u) {
                     atomicAdd(&feedback[info.scene.z + 6u], 1u);
-                } else if (info.scene.w != 0u && tiny_winner(hit.x, hit.y, cmd)) {
+                } else if ((info.scene.w & 1u) != 0u && tiny_winner(hit.x, hit.y, cmd)) {
                     atomicAdd(&feedback[info.scene.z + 8u], 1u);
                 }
             }
@@ -126,13 +141,15 @@ fn start_ranges(@builtin(global_invocation_id) id: vec3u) {
     if (id.x == 0u) {
         if (info.scene.z != 0u) {
             atomicStore(&feedback[info.scene.z + 5u], 1u);
-            if (info.scene.w != 0u) {
+            if ((info.scene.w & 1u) != 0u) {
                 atomicStore(&feedback[info.scene.z + 7u], 1u);
             }
         }
         ownership[0] = info.scene.x;
         ownership[1] = info.width;
-        ownership[arrayLength(&ownership) - 1u] = info.scene.z;
+        // The sentinel selects the separate diagnostic camera binding.
+        ownership[arrayLength(&ownership) - 1u] =
+            select(info.scene.z, 0x80000001u, (info.scene.w & 2u) != 0u);
     }
     let item = eligible[id.x];
     if ((item.y & 0x100u) == 0u) { return; }

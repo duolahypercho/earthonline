@@ -175,9 +175,10 @@ fn nanite_pool_split_residency_distinguishes_reinstallation_in_the_same_slot() {
 
 // Two material counts, four hybrid raster counts, one slot decode count,
 // five optional kit paint diagnostics, two UV0 cutout and two tiny winner diagnostics,
-// five static assembly counts, two tessellation counts, two split-group
+// eleven camera material counters, five static assembly counts,
+// two tessellation counts, two split-group
 // counts and four traversal counts. The last thirteen are end-relative.
-pub(super) const FEEDBACK: usize = 29;
+pub(super) const FEEDBACK: usize = 40;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NaniteStats {
@@ -212,6 +213,17 @@ pub struct NaniteStats {
     pub cutout_samples: u32,
     pub tiny_measured: u32,
     pub tiny_visible_samples: u32,
+    pub kit_audit_measured: u32,
+    pub kit_entered: u32,
+    pub kit_completed: u32,
+    pub kit_duplicate_entries: u32,
+    pub kit_replaced_before: u32,
+    pub kit_replaced_after: u32,
+    pub kit_no_paint: u32,
+    pub kit_compared: u32,
+    pub kit_mismatches: u32,
+    pub kit_wrong_owner: u32,
+    pub kit_duplicate_returns: u32,
     pub static_pinned_triangles: u32,
     pub static_child_triangles: u32,
     pub static_fine_triangles: u32,
@@ -236,7 +248,24 @@ impl NaniteStats {
     }
 
     pub(super) fn kit_paint_samples(&self) -> Option<serde_json::Value> {
-        (self.kit_paint_measured != 0).then(|| serde_json::json!({
+        let material = (self.kit_audit_measured != 0).then(|| serde_json::json!({
+            "entered": self.kit_entered,
+            "completed": self.kit_completed,
+            "duplicate_entries": self.kit_duplicate_entries,
+            "duplicate_returns": self.kit_duplicate_returns,
+            "replaced_before_entry": self.kit_replaced_before,
+            "replaced_after_entry": self.kit_replaced_after,
+            "never_entered": self.kit_visible_samples.checked_sub(self.kit_entered)
+                .and_then(|n| n.checked_sub(self.kit_replaced_before)),
+            "no_return": self.kit_entered.checked_sub(self.kit_completed),
+            "returned_without_paint": self.kit_no_paint,
+            "compute_compared": self.kit_compared,
+            "paint_bit_mismatches": self.kit_mismatches,
+            "wrong_owner": self.kit_wrong_owner,
+            "scope": "Original opaque camera shade entries and returns per pixel and winning face. Never entered includes depth occlusion and culling. Replacement is a later visibility winner. Only compute paint is compared bitwise with the ordinary expression. No final framebuffer comparison."
+        }));
+        (self.kit_paint_measured != 0 || material.is_some()).then(|| serde_json::json!({
+            "material": material,
             "visible": self.kit_visible_samples,
             "compute_reads": self.kit_compute_reads,
             "fragment_decodes": self.kit_fragment_decodes,
@@ -294,6 +323,9 @@ impl NaniteStats {
             self.kit_paint_decodes, self.kit_paint_measured, self.kit_visible_samples,
             self.kit_compute_reads, self.kit_fragment_decodes, self.kit_ordinary_decodes,
             self.cutout_measured, self.cutout_samples, self.tiny_measured, self.tiny_visible_samples,
+            self.kit_audit_measured, self.kit_entered, self.kit_completed, self.kit_duplicate_entries,
+            self.kit_replaced_before, self.kit_replaced_after, self.kit_no_paint,
+            self.kit_compared, self.kit_mismatches, self.kit_wrong_owner, self.kit_duplicate_returns,
             self.static_pinned_triangles, self.static_child_triangles, self.static_fine_triangles,
             self.static_fallback_triangles, self.static_packed_resident_triangles,
             self.tessellated_patches, self.tessellated_triangles,

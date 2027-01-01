@@ -120,7 +120,8 @@ impl super::ClusterDraw {
             let view = r.buf.slice(..r.bytes).get_mapped_range().ok()?;
             let start = (HEADER_WORDS + self.page_count) * 4;
             let bytes = view.get(start..start + FEEDBACK * 4)?;
-            let counts = bytemuck::pod_read_unaligned::<[u32; FEEDBACK]>(bytes);
+            let mut counts = [0u32; FEEDBACK];
+            bytemuck::cast_slice_mut(&mut counts).copy_from_slice(bytes);
             (serial, stream.stats.consumed_serial, stream.stats.retired_through, slot, r.origin, counts)
         };
 
@@ -432,6 +433,33 @@ mod tests {
         }
         s.submit_feedback(frame(5), true);
         assert!(s.nanite_runtime()["cutout_visible_samples"].is_null());
+    }
+
+    #[test]
+    fn nanite_feedback_material_returns_keep_occlusion_replacement_and_bypass_separate() {
+        let mut n = super::super::NaniteStats::default();
+        let mut counts = [0; super::super::traversal::FEEDBACK];
+        counts[7..12].copy_from_slice(&[1, 40, 18, 9, 13]);
+        n.read(&counts);
+        assert!(n.kit_paint_samples().unwrap()["material"].is_null());
+        counts[16..27].copy_from_slice(&[1, 30, 29, 2, 3, 4, 6, 18, 1, 2, 1]);
+        n.read(&counts);
+        let m = &n.kit_paint_samples().unwrap()["material"];
+        assert_eq!(m["never_entered"], 7);
+        assert_eq!(m["no_return"], 1);
+        assert_eq!(m["replaced_before_entry"], 3);
+        assert_eq!(m["replaced_after_entry"], 4);
+        assert_eq!(m["duplicate_entries"], 2);
+        assert_eq!(m["duplicate_returns"], 1);
+        assert_eq!(m["returned_without_paint"], 6);
+        assert_eq!(m["compute_compared"], 18);
+        assert_eq!(m["paint_bit_mismatches"], 1);
+        assert_eq!(m["wrong_owner"], 2);
+        counts[8] = 20;
+        n.read(&counts);
+        assert!(n.kit_paint_samples().unwrap()["material"]["never_entered"].is_null());
+        n.read(&[0; super::super::traversal::FEEDBACK]);
+        assert!(n.kit_paint_samples().is_none());
     }
 
     #[test]
