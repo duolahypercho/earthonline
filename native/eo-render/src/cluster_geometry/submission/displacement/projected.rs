@@ -166,7 +166,7 @@ impl Scans {
 mod tests {
     use super::*;
     use crate::{
-        cluster_geometry::{cook_camera_scene, shared::views},
+        cluster_geometry::{Cooked, cook_camera_scene, shared::views},
         landmarks,
         scene::Scene,
     };
@@ -328,18 +328,21 @@ mod tests {
             }
         }
         assert!(moved > 0 && borders > 0 && steep > 0);
-        let mut mesh = cook_camera_scene(
-            &scene.vertices,
-            &scene.indices,
-            &scene.objects,
-            &ids,
-            None,
-            &[],
-            true,
-            &materials,
-            true,
-        )
-        .unwrap();
+        let cook = || {
+            cook_camera_scene(
+                &scene.vertices,
+                &scene.indices,
+                &scene.objects,
+                &ids,
+                None,
+                &[],
+                true,
+                &materials,
+                true,
+            )
+            .unwrap()
+        };
+        let mut mesh = cook();
         assert_eq!(mesh.object_ids.len(), ids.len());
         let mut all = Vec::new();
         let mut rays = crate::rt_scene::nanite::Sources::default();
@@ -374,19 +377,51 @@ mod tests {
             all.into_iter()
                 .eq((0..scene.indices.len() as u32).step_by(3))
         );
-        super::super::install_camera(
-            &mut mesh,
-            &scene.vertices,
-            &scene.indices,
-            &scene.objects,
-            &materials.gpu,
-        );
-        assert_eq!(mesh.displacement.adaptive_charts, ids.len() as u32);
+        let install = |mesh: &mut Cooked| {
+            super::super::install_camera(
+                mesh,
+                &scene.vertices,
+                &scene.indices,
+                &scene.objects,
+                &materials.gpu,
+            );
+            assert_eq!(mesh.displacement.adaptive_charts, ids.len() as u32);
+        };
+        install(&mut mesh);
+        let (near, far, _) = check_cuts(&scene, &mesh);
 
+        // Each authored quad owns four distinct vertices. With two dicing
+        // steps four complete quads fill a 128-face draw. Also exercise a
+        // leaf break *inside* the last quad, without changing the original
+        // draw above or any source, order, midpoint, or material.
+        let mut split = cook();
+        let slot = split
+            .clusters
+            .iter()
+            .position(|c| c.coarse_count == 128 * 3)
+            .unwrap();
+        let mut last = split.clusters[slot];
+        split.clusters[slot].coarse_count = 124 * 3;
+        last.coarse_first += 124;
+        last.coarse_count = 4 * 3;
+        split.clusters.insert(slot + 1, last);
+        install(&mut split);
+        assert_eq!(split.coarse_indices, mesh.coarse_indices);
+        let (split_near, split_far, indexed) = check_cuts(&scene, &split);
+        assert!(indexed > 0, "no shared interior patch crossed a draw");
+        assert_eq!((split_near, split_far), (near, far));
+        eprintln!(
+            "verified cobble scan: {} charts, {} adaptive patches, {moved} displaced vertices, {borders} border vertices, {steep} steep or downward vertices",
+            report.projected_charts, mesh.displacement.adaptive_patches
+        );
+    }
+
+    fn check_cuts(scene: &Scene, mesh: &Cooked) -> (usize, usize, usize) {
         // Walk the installed camera packets, including shared edges split
         // across leaf draws. At one pixel tolerance both sides must use
         // the same midpoint and transition threshold for every projection.
         let mut paired_leaves = 0usize;
+        let mut hard_seams = HashMap::new();
         let mut near = 0usize;
         let mut far = 0usize;
         for (id, o) in scene.objects.iter().enumerate() {
@@ -424,15 +459,50 @@ mod tests {
                     .values()
                     .all(|&(_, bits, _)| f32::from_bits(bits) < 0.)
             );
+
+            // Hard normals, colour breaks and cell borders have separate
+            // indices. All incidents must retain the exact same locked
+            // midpoint. Only count opposite windings on different draws.
+            let position = |i: u32| {
+                scene.vertices[o.base_vertex as usize + i as usize]
+                    .pos
+                    .map(f32::to_bits)
+            };
+            for ((u, v), (mid, bits, leaf)) in edges {
+                let (a, b) = (position(u), position(v));
+                assert_ne!(a, b);
+                hard_seams
+                    .entry((a.min(b), a.max(b)))
+                    .or_insert_with(Vec::new)
+                    .push((a < b, leaf, position(mid), bits));
+            }
         }
+        let indexed = paired_leaves;
+        for incidents in hard_seams.values() {
+            let (_, _, mid, bits) = incidents[0];
+            for &(_, _, p, threshold) in incidents {
+                assert_eq!((p, threshold), (mid, bits), "cracked hard seam");
+            }
+            if incidents
+                .iter()
+                .any(|a| incidents.iter().any(|b| a.0 != b.0 && a.1 != b.1))
+            {
+                paired_leaves += 1;
+            }
+        }
+        eprintln!(
+            "adaptive cuts at 180 and 1.03 pixels/metre: {near} and {far}, {paired_leaves} shared edges across draws ({indexed} indexed)"
+        );
+        assert!(
+            near > far,
+            "installed scan did not coarsen: {near} vs {far}"
+        );
+        assert!(
+            paired_leaves > indexed,
+            "no matching hard seams across draws"
+        );
         assert!(paired_leaves > 0 && near > far);
         assert!(near <= scene.indices.len() / 3);
-        eprintln!(
-            "adaptive cuts at 180 and 1.03 pixels/metre: {near} and {far}, {paired_leaves} shared edges across draws"
-        );
-        eprintln!(
-            "verified cobble scan: {} charts, {} adaptive patches, {moved} displaced vertices, {borders} border vertices, {steep} steep or downward vertices",
-            report.projected_charts, mesh.displacement.adaptive_patches
-        );
+        (near, far, indexed)
     }
 }
