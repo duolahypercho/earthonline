@@ -3,6 +3,7 @@
 //! thing reads its settings through the same store; nothing here knows what they are for.
 use super::*;
 use crate::park_aaa_assets::motion;
+use crate::window_screen;
 use eo_render::veg_family::catalog::plant_settings::PLACED_MOVES;
 use crate::scoped_settings::{self, CITY, in_city, is_climate, store};
 use eo_assets::material_live::{self, LiveRecords, Store};
@@ -84,6 +85,18 @@ pub(super) fn check(values: &Patch, patch: &Patch, catalog: &editor::Catalog) ->
     for (scope, edits) in next.at.iter().filter(|(scope, _)| patch.contains_key(&format!("{KEY}{scope}"))) {
         known(catalog, scope)?;
         let target = Scope::parse(scope)?;
+        if edits.values.contains_key(window_screen::SETTING)
+            || target.of.is_some_and(|(_, id)| id.starts_with(window_screen::PREFIX))
+        {
+            let p = screen_at(scope, catalog)?;
+            ensure!(edits.values.keys().all(|k| k == window_screen::SETTING),
+                    "{scope}: only the screen attachment can be set on this pane");
+            if edits.values.get(window_screen::SETTING) == Some(&Held::Flag(true))
+                && let Some(reason) = p.unavailable
+            {
+                bail!("{scope}: {reason}");
+            }
+        }
         if target.of.is_some_and(|(_, id)| id.starts_with(motion::PREFIX)) {
             ensure!(edits.values.keys().all(|k| k == PLACED_MOVES),
                 "{scope}: imported plants support only {PLACED_MOVES}");
@@ -168,7 +181,8 @@ pub(super) fn page_under(s: &LiveRecords, prefix: &str, offset: usize, scene: Op
         let known = scope.strip_prefix("object/").and_then(|id| {
             scene.filter(|view| view.objects.get(&format!("object.{id}"))
                 .is_some_and(|o| o.asset.starts_with("plant/") && view.catalog.plants.contains_key(&o.asset))
-                || view.catalog.imported.iter().any(|p| p.object == id))
+                || view.catalog.imported.iter().any(|p| p.object == id)
+                || view.catalog.window_screens.iter().any(|p| p.object == id))
         });
         return read(s, name, scope, known);
     }
@@ -176,6 +190,12 @@ pub(super) fn page_under(s: &LiveRecords, prefix: &str, offset: usize, scene: Op
     let start = offset.min(all.len());
     let end = (start + PAGE).min(all.len());
     Ok(json!({"settings": &all[start..end], "total": all.len(), "next": (end < all.len()).then_some(end)}))
+}
+
+fn screen_at<'a>(scope: &str, catalog: &'a editor::Catalog) -> Result<&'a window_screen::Pane> {
+    let id = scope.strip_prefix("object/").context("Screen installation needs an opening object")?;
+    catalog.window_screens.iter().find(|p| p.object == id)
+        .context("No matching fixed pane. List screen/perforated-metal/ in earth_assets.")
 }
 
 /// The dock and live API share the selected plant's resolved world position.
@@ -211,6 +231,16 @@ pub(super) fn read(s: &LiveRecords, name: &str, text: &str, scene: Option<&Scene
     {
         let city = in_city(s);
         (here.city, here.climate) = (city.city, city.climate);
+    }
+    if name == window_screen::SETTING || here.object.is_some_and(|id| id.starts_with(window_screen::PREFIX)) {
+        ensure!(name == window_screen::SETTING, "Select the screen installation setting");
+        let p = screen_at(text, &scene.context("No matching screen opening")?.catalog)?;
+        let got = s.resolve(name, &here, &Held::Flag(false))?;
+        return Ok(json!({
+            "setting": name, "at": text, "value": got.value, "blended": false,
+            "from": got.from.as_deref().unwrap_or("table"), "apply":"restart",
+            "installed": p.row.is_some(), "screen_row": p.row, "locked": p.unavailable,
+        }));
     }
     if let Some((kind, id)) = scope.of && id.starts_with(motion::PREFIX) {
         ensure!(name == PLACED_MOVES, "{text}: imported plants support only {PLACED_MOVES}");

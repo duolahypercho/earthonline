@@ -1265,6 +1265,10 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         traced_models.push(a..b);
         traced_models = merge_non_empty_ranges(traced_models);
     }
+    if features.trace_authored && world.window_screens.iter().any(|p| p.row.is_some()) {
+        traced_models.extend(world.window_screens.iter().filter_map(|p| p.row).map(|i| i..i + 1));
+        traced_models = merge_non_empty_ranges(traced_models);
+    }
     if features.trace_authored && let Some(lm) = &world.landmarks {
         // Keep moving landmark parts out of the large, immutable city cells.
         let spans = lm.lift_parts.iter().map(|(_, first, count)| (*first, *count)).chain(lm.ferry_clock_hands);
@@ -2337,6 +2341,7 @@ impl ShopLightRegistration {
 
 pub struct ModelRuntime {
     pub(crate) plant_motion: crate::park_aaa_assets::motion::Motion,
+    pub(crate) window_screens: std::sync::Arc<[crate::window_screen::Pane]>,
     /// every Blender building's model state (both modes), and
     /// whether the view gates them (else all load at start, as before).
     pub model_state: Vec<ModelState>,
@@ -2661,6 +2666,7 @@ impl ModelRuntime {
         let items = world.house_items.clone().filter(|_| kit.is_some()).zip(bases.items).map(|(i, base)| crate::house_items::ItemStream::new(i, base));
         Self {
             plant_motion: crate::park_aaa_assets::motion::Motion::new(world.imported_plants.clone()),
+            window_screens: world.window_screens.clone(),
             items,
             fit_light_generation: 0,
             open_lamps_for: (vec![], 0),

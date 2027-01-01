@@ -137,8 +137,13 @@ fn components(d: &Value) -> usize {
     }
 }
 
+fn editable(d: &Value) -> bool {
+    d["apply"] == "live"
+        || (d["apply"] == "restart" && d["name"] == crate::window_screen::SETTING)
+}
+
 fn step(d: &Value, now: &Value, diff: i32, component: usize) -> Result<Value> {
-    ensure!(d["apply"] == "live", "This setting requires a restart");
+    ensure!(editable(d), "This setting requires a restart");
     ensure!(
         d["read_in_this_run"] == true,
         "No active consumer for this setting"
@@ -218,6 +223,14 @@ impl Properties {
             return false;
         }
         let name = d["name"].as_str().unwrap_or_default();
+        if self.record.strip_prefix("object/")
+            .is_some_and(|id| id.starts_with(crate::window_screen::PREFIX))
+        {
+            return name == crate::window_screen::SETTING;
+        }
+        if name == crate::window_screen::SETTING {
+            return false;
+        }
         if let Some(interior) = self.interiors.get(&self.record) {
             return interior.defaults.contains_key(name);
         }
@@ -355,6 +368,7 @@ impl Properties {
             })
             .collect();
         records.extend(self.plants.keys().cloned());
+        records.extend(scene.catalog.window_screens.iter().map(|p| format!("object/{}", p.object)));
         for p in scene.catalog.imported.iter() {
             records.insert(format!("asset/{}", p.asset));
             records.insert(format!("object/{}", p.object));
@@ -458,7 +472,7 @@ impl Properties {
                 let d = self.descriptor()?;
                 let key = format!("{}{}", settings::KEY, self.record);
                 let next = if field == "Inherit" {
-                    ensure!(d["apply"] == "live", "This setting requires a restart");
+                    ensure!(editable(d), "This setting requires a restart");
                     ensure!(
                         scene
                             .values
@@ -486,6 +500,12 @@ impl Properties {
         let d = self.descriptor().unwrap_or(&Value::Null);
         let status = if self.current["locked"].is_string() {
             "Locked"
+        } else if d["name"] == crate::window_screen::SETTING {
+            if self.current["installed"] == true {
+                "Installed · save layer and restart for changes"
+            } else {
+                "Absent · save layer and restart for changes"
+            }
         } else if d["apply"] == "restart" {
             "Restart required"
         } else if d["read_in_this_run"] != true {
@@ -808,6 +828,71 @@ fn engine_dock_inherited_vehicle_city_preserves_explicit_place() -> Result<()> {
         settings::read(&s, "car/wear.dirt", "object/car/player", None)?["value"],
         1.75
     );
+    Ok(())
+}
+
+#[test]
+fn window_screen_editor_stages_one_requested_pane_until_restart() -> Result<()> {
+    use crate::window_screen::{Pane, PREFIX, SETTING};
+    let pane = |x| Pane {
+        object: format!("{PREFIX}host/{x}-150-20"),
+        center: glam::Vec3::new(x as f32 * 0.01, 1.5, 0.2),
+        normal: glam::Vec3::Z,
+        glass: 12,
+        size: [1., 2.],
+        row: None,
+        unavailable: None,
+    };
+    let a = pane(100);
+    let b = pane(300);
+    let mut scene = Scene::new("screen".into());
+    scene.catalog.window_screens = vec![a.clone(), b.clone()].into();
+    let page = scene.catalog.page(PREFIX, 0);
+    let object = format!("object/{}", a.object);
+    let details = &page["details"][a.object.as_str()];
+    assert_eq!(details["scope"], object);
+    assert_eq!(details["spawnable"], false);
+    assert_eq!(details["installed"], false);
+    let mut s = LiveRecords::default();
+    s.add_settings()?;
+    s.set_drawn("window/screen");
+    let mut panel = Properties {
+        kind: "object".into(),
+        record: object.clone(),
+        name: SETTING.into(),
+        scopes: BTreeMap::from([("object".into(), vec![object.clone()])]),
+        descriptors: settings::list(&s),
+        updated: Some(Instant::now()),
+        revision: Some(scene.settings_revision),
+        ..Default::default()
+    };
+    assert_eq!(panel.names(), [SETTING]);
+    panel.inspect(&scene, &s);
+    assert_eq!(panel.current["value"], false);
+    let (key, patch) = panel.edit_under(&scene, &s, "Value", 1)?.unwrap();
+    assert_eq!(key, format!("at.{object}"));
+    scene.values.insert(key, patch);
+    let layer = settings::layer(&scene.values, &Patch::new())?;
+    assert_eq!(crate::window_screen::selected(Some(&layer)), BTreeSet::from([a.object.clone()]));
+    s.set_layer(layer)?;
+    let query = format!("setting.{SETTING}@{object}");
+    let requested = settings::page_under(&s, &query, 0, Some(&scene))?;
+    assert_eq!(requested["apply"], "restart");
+    assert_eq!(requested["value"], true);
+    assert_eq!(requested["from"], object);
+    assert_eq!(requested["installed"], false);
+    let neighbor = format!("object/{}", b.object);
+    assert_eq!(settings::read(&s, SETTING, &neighbor, Some(&scene))?["value"], false);
+    assert!(settings::read(&s, SETTING, "world", Some(&scene)).is_err());
+    scene.catalog.window_screens = vec![Pane { row: Some(17), ..a }].into();
+    panel.inspect(&scene, &s);
+    assert_eq!(panel.current["installed"], true);
+    assert_eq!(panel.current["screen_row"], 17);
+    let (_, reset) = panel.edit_under(&scene, &s, "Inherit", 1)?.unwrap();
+    assert!(reset[SETTING].is_null());
+    scene.catalog.window_screens = Default::default();
+    assert!(panel.edit_under(&scene, &s, "Value", 1).is_err());
+    assert!(settings::page_under(&s, &query, 0, Some(&scene)).is_err());
     Ok(())
 }
 

@@ -139,6 +139,68 @@ impl KitLibrary {
     }
 }
 
+/// A separate, two-sided window attachment. The ordinary kit finish stays
+/// intact on cladding and louvers. The unit quad's UVs span one tile. Its
+/// caller scales those UVs in metres along with the fitted geometry.
+pub fn perforated_screen(lib: &KitLibrary) -> Result<(crate::park_models::ParkAssetMesh, f32)> {
+    use crate::park_models::{DecodedImage, ParkAssetMaterial, ParkAssetMesh, ParkAssetPart};
+    const NAME: &str = "perforated-metal";
+    const HOLES: usize = 16;
+    let spec = lib.specs.get(NAME).context("missing perforated metal finish")?;
+    let pitch = spec.p["holePitchM"].as_f64().context("screen pitch")?;
+    // holePitchM is in metres. Interpret the unitless radius in pitches.
+    let radius = spec.p["holeRadius"].as_f64().context("screen radius")?;
+    let tile = (pitch * HOLES as f64) as f32;
+    if !(tile.is_normal() && tile >= 12. / 65504. && radius > 0. && radius < 0.5) {
+        bail!("invalid screen aperture");
+    }
+    let mut maps = bake(NAME, spec, RUNTIME_SEED, HIGH_RES);
+    let offset = |i: usize| ((i as f64 + 0.5) * HOLES as f64 / HIGH_RES as f64).fract() - 0.5;
+    for (i, pixel) in maps.albedo.chunks_exact_mut(4).enumerate() {
+        let x = offset(i % HIGH_RES);
+        let y = offset(i / HIGH_RES);
+        pixel[3] = if x * x + y * y < radius * radius { 0 } else { 255 };
+    }
+    let image = |rgba| Some(DecodedImage { width: HIGH_RES as u32, height: HIGH_RES as u32, rgba });
+    let min = [-0.5, -0.5, 0.];
+    let max = [0.5, 0.5, 0.];
+    Ok((ParkAssetMesh {
+        positions: vec![min, [0.5, -0.5, 0.], max, [-0.5, 0.5, 0.]],
+        normals: vec![[0., 0., 1.]; 4],
+        uvs: vec![[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        parts: vec![ParkAssetPart { material: 0, first_index: 0, index_count: 6, min, max }],
+        materials: vec![ParkAssetMaterial {
+            name: NAME.into(), base_color: [1.; 4], metallic: spec.metal as f32,
+            roughness: spec.rough as f32, emissive: [0.; 3], emissive_strength: 1.,
+            alpha_mode: crate::glb::AlphaMode::Mask, alpha_cutoff: 0.5, double_sided: true,
+            albedo: image(maps.albedo), normal: image(maps.normal), orm: image(maps.orm),
+        }],
+        min, max, missing_uv_primitives: 0,
+    }, tile))
+}
+
+#[test]
+fn perforated_screen_cooks_the_kit_pitch_and_real_holes() -> Result<()> {
+    let mut lib = KitLibrary::load()?;
+    let (mesh, tile) = perforated_screen(&lib)?;
+    let m = &mesh.materials[0];
+    let image = m.albedo.as_ref().unwrap();
+    let alpha = |x: usize, y: usize| image.rgba[4 * (y * HIGH_RES + x) + 3];
+    let holes = image.rgba.chunks_exact(4).filter(|p| p[3] == 0).count();
+    let share = holes as f64 / (HIGH_RES * HIGH_RES) as f64;
+    assert!((share - std::f64::consts::PI * 0.3f64.powi(2)).abs() < 0.01);
+    assert_eq!(alpha(0, 0), 255);
+    let centre = HIGH_RES / 32;
+    assert_eq!(alpha(centre, centre), 0);
+    assert_eq!(alpha(3 * centre, centre), 0);
+    assert!((2. * centre as f32 * tile / HIGH_RES as f32 - 0.012).abs() < 1e-6);
+    assert_eq!(m.alpha_mode, crate::glb::AlphaMode::Mask);
+    lib.specs.get_mut("perforated-metal").unwrap().p["holeRadius"] = serde_json::json!(0.6);
+    assert!(perforated_screen(&lib).is_err());
+    Ok(())
+}
+
 /// `#rrggbb` (sRGB) to linear, as THREE.Color does under colour management.
 pub fn hex_to_linear(hex: &str) -> Option<[f64; 3]> {
     let n = u32::from_str_radix(hex.trim_start_matches('#'), 16).ok()?;

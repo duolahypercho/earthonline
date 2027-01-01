@@ -126,6 +126,7 @@ pub(super) struct Catalog {
     pub plants: BTreeMap<String, PlantModel>,
     /// Registered scene placements, distinct from spawnable prop models.
     pub imported: std::sync::Arc<[crate::park_aaa_assets::motion::Plant]>,
+    pub window_screens: std::sync::Arc<[crate::window_screen::Pane]>,
     /// Whether this run draws planted areas (`--planted-areas`).
     pub planted_areas: bool,
     /// By vehicle asset: what each of its roles is finished in as detected; empty for a
@@ -170,6 +171,7 @@ impl Catalog {
     pub fn page(&self, prefix: &str, offset: usize) -> Value {
         let mut keys: Vec<&String> = self.models.keys().chain(self.plants.keys())
             .chain(self.imported.iter().map(|p| &p.asset))
+            .chain(self.window_screens.iter().map(|p| &p.object))
             .filter(|k| k.starts_with(prefix)).collect();
         keys.sort_unstable();
         keys.dedup();
@@ -205,6 +207,18 @@ impl Catalog {
                 (p.asset.clone(), d)
             })
             .collect();
+        for pane in self.window_screens.iter() {
+            if keys[start..end].binary_search(&&pane.object).is_ok() {
+                details.insert(pane.object.clone(), json!({
+                    "scope": format!("object/{}", pane.object),
+                    "setting": crate::window_screen::SETTING, "apply":"restart",
+                    "spawnable":false, "installed":pane.row.is_some(),
+                    "position_m":pane.center.to_array(), "outward":pane.normal.to_array(),
+                    "size_m":pane.size, "glass_row":pane.glass, "screen_row":pane.row,
+                    "unavailable":pane.unavailable,
+                }));
+            }
+        }
         for key in &keys[start..end] {
             let plants = self.imported.iter().filter(|p| &p.asset == *key).map(|p| json!({
                 "scope": format!("object/{}", p.object),

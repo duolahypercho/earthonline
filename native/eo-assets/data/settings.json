@@ -77,6 +77,15 @@
       }
     },
     {
+      "id": "window/screen",
+      "master": "setting",
+      "source": "derived: kit-material-specs.json perforated-metal",
+      "note": "A separate exterior sheet on a measured fixed pane. The existing pane and its optics stay in place.",
+      "params": {
+        "install": {"value": false, "kind": "flag", "scopes": ["object"], "apply": "restart", "note": "Choose a screen/perforated-metal/ opening in earth_assets. Save settings and reload the scene with UV0 maps to install or remove its screen."}
+      }
+    },
+    {
       "id": "window/glass",
       "master": "setting",
       "source": "derived: the shared records glass/<kind> (eo-assets materials.json), each with its product's data sheet",

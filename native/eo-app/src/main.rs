@@ -98,6 +98,7 @@ mod shader_lab;
 mod flags;
 mod display;
 mod window;
+mod window_screen;
 mod game_lane; // the game lane's switches (GA): one table, read by every parser into `Args::game`
 mod audio; // the sound (eo-audio), see audio.rs
 mod block_at; // the city block around a point, from the road map (scoped live settings)
@@ -3206,6 +3207,7 @@ pub struct World {
     /// kit texture array, after the market's and before the Phase 3 heroes', the gas station's and the house's (0 without it).
     pub park_aaa_layer_count: u32,
     pub(crate) imported_plants: Arc<[park_aaa_assets::motion::Plant]>,
+    pub(crate) window_screens: Arc<[window_screen::Pane]>,
     /// (`--uv0-maps`) Phase 3 hero GLB (`station_modular`, `ggb_heroes`, `city_heroes`) UV0
     /// texture layers in the kit texture array, after park AAA and before the house's (0 when empty).
     pub hero_uv0_layer_count: u32,
@@ -4159,6 +4161,16 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let mut house_items = (uv0_maps_enabled() && kit_lib.is_some() && eo_render::kit::enterable_houses() && eo_render::enterable::house_plans())
         .then(|| house_items::HouseItems::load(&paths.repo_root, eo_kit::house_plans::all(), eo_kit::house_plans::asked_plan().as_deref(), &mut authored.materials))
         .flatten();
+    let selected_screens = window_screen::selected(scoped_settings::start());
+    let screens_supported = uv0_maps_enabled() && kit_lib.is_some();
+    let screen_mesh = if !selected_screens.is_empty() && (supermarket.is_some() || house.is_some())
+        && uv0_maps_enabled() && let Some(kit) = kit_lib.as_ref()
+    {
+        match window_screen::cook(kit, &mut authored.materials) {
+            Ok((lib, tile)) => Some((hero_uv0.register(lib), tile)),
+            Err(e) => { eprintln!("window screen omitted: {e:#}"); None }
+        }
+    } else { None };
     let mut hero_uv0_maps = hero_uv0.take_all_maps();
     // the items' maps after the heroes', in the same span of layers
     let item_maps_at = hero_uv0_maps.len();
@@ -4789,6 +4801,20 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         stucco_house_dynamic = Some(dyn_handles);
     }
     let supermarket_handles = supermarket.as_ref().map(|sm| sm.append(&mut scene, &authored.materials)); // (`--supermarket`)
+    // Only fixed shell ranges supply measured openings. Movable doors and
+    // the contents of the buildings have their own separate registrations.
+    let mut window_screens = Vec::new();
+    if let (Some(sm), Some(h)) = (&supermarket, supermarket_handles) {
+        window_screens.extend(window_screen::market(&sm.layout, h, &scene, &authored.materials));
+    }
+    if let (Some(home), Some((first, end))) = (&house, house_objects) {
+        window_screens.extend(window_screen::house(home, first..end, house_vertex_base, &scene, &authored.materials));
+    }
+    if !window_screens.is_empty() && screens_supported {
+        house_settings::drawn("window/screen");
+    }
+    let sheet = screen_mesh.and_then(|(i, tile)| hero_uv0.get(i).map(|lib| (lib, tile)));
+    window_screen::install(&mut scene, &authored.materials, &mut window_screens, selected_screens, sheet, screens_supported);
     let gas_station_objects = gas_station.as_ref().map(|gs| gs.append(&mut scene, &authored.materials)); // (`--gas-station`)
     if let Some((first, last)) = gas_station_objects {
         eprintln!("gas station: {} objects drawn ({first}..{last})", last - first);
@@ -5380,7 +5406,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
         shader_lab::append(&mut scene, &mut authored.materials, shader_lab::center());
     }
     let house_items = house_items.map(Arc::new);
-    let mut world = World { imported_plants, fittings_uv4k, house_items, landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, house_door_rest: Vec::new(), marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), corridor_palms: Arc::new(corridor_palms), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
+    let mut world = World { window_screens: window_screens.into(), imported_plants, fittings_uv4k, house_items, landmark_solids, landmark_claims, kit_city_shared, farshore, park, places, terrain_grid: None, scene_released: false, house_door_rest: Vec::new(), marine_floor: None, house_layer_count, supermarket_layer_count, park_aaa_layer_count, hero_uv0_layer_count, supermarket, supermarket_handles, gas_station_objects, station_objects, house_objects, stucco_house_dynamic, stucco_house, stucco_house_objects, station_vertex_base, station, station_zone, station_textures, hero_faregate_leaves, hero_faregate_beacons, lift_defs, lift_cars, ferry_clock, house_vertex_base, house, paths, city, elevation, scene, authored: Arc::new(authored), kit_rx, kit: kit_set, kit_city_rx, shop_lights, street, load_ms, street_maps, facade_detail, water, dive_sites, landmarks, inland_water, hlod, hlod_trees, structures, structures_drawn, berths: Arc::new(berths), pier_piles, fleet, fleet_bodies, beach_picnics: beach_picnics.into(), boat_interiors, dock_walls, footway_decks: Arc::new(footway_decks), garage_cuts, bridge_walk, promenades, russian_hill_plants: Arc::new(russian_hill_plants), corridor_palms: Arc::new(corridor_palms), fillmore_geary_plants: Arc::new(fillmore_geary_plants), gas_station_layer_count, gas_station }; // hlod
     let marine = args.look.ocean_life && args.look.water;
     // the vegetation's (props.rs) and the ocean floor's ground, copied before the scene's vertices are freed.
     if marine || eo_landmarks::vegetation::switches().any() {
