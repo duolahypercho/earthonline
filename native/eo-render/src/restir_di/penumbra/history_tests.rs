@@ -185,7 +185,12 @@ fn check_support(with_history: bool) {
             prev_vp: vp,
             cam_pos_valid: [list.len() as f32, z[0], z[1], if i > 0 { 1. } else { 0. }],
             size: [WH.0, WH.1, 2 * WH.0, 2 * WH.1],
-            params: [i as u32, M_INIT, MAX_TEMPORAL_M, spatial_input(mode, i > 0)],
+            params: [
+                i as u32,
+                M_INIT | u32::from(mode.top) << 16,
+                MAX_TEMPORAL_M,
+                if mode.history { u32::from(i > 0) } else { SPATIAL_NEIGHBORS },
+            ],
             tuning: [SPATIAL_RADIUS_PX, DEPTH_REL_TOL, NORMAL_DOT_MIN, NORMAL_BIAS_M],
         };
         let u = init(bytemuck::bytes_of(&params), B::UNIFORM);
