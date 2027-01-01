@@ -454,6 +454,8 @@ pub struct AmbientStats {
     pub vehicle_models: u32,
     pub vehicle_frames: u64,
     pub vehicle_active: bool,
+    pub vehicle_window_valid: Option<bool>,
+    pub plane_ready: bool,
 }
 
 struct State {
@@ -569,6 +571,25 @@ impl AmbientGpu {
         }
     }
 
+    /// The software path remains separate from the hardware GI pipeline.
+    /// This snapshot reports encoding, without a GPU readback or a claim
+    /// about the number of vehicle proxies that covered a receiver.
+    pub fn software_status(&self, renderer: &crate::Renderer) -> serde_json::Value {
+        let agents = renderer.agents.get().map(|set| set.sky_buffers());
+        let feed = self.vehicles.get();
+        vehicles::Status {
+            requested: renderer.look.options.lighting.rt_gi,
+            hardware: renderer.gpu_device().features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+            regional: renderer.planet_scene().is_some(),
+            level: renderer.look.options.lighting.ambient_volume,
+            allocated: self.res.get().map_or(0, |r| r.levels.len()),
+            agents: agents.map(|(_, _, n)| n),
+            compatible: agents.zip(feed).is_some_and(|((actors, _, _), v)| v.matches(actors)),
+            pending: feed.is_some_and(vehicles::Vehicles::pending),
+            stats: self.stats(),
+        }.json()
+    }
+
     /// Whether `attach` made the volume (with `ambient_volume` on and a city).
     pub fn attached(&self) -> bool {
         self.res.get().is_some()
@@ -581,7 +602,10 @@ impl AmbientGpu {
 
     /// Bakes and uploads so far.
     pub fn stats(&self) -> AmbientStats {
-        let mut stats = self.res.get().map(|r| r.state.lock().unwrap().stats).unwrap_or_default();
+        let mut stats = self.res.get().map(|r| {
+            let st = r.state.lock().unwrap();
+            AmbientStats { plane_ready: st.plane_ready, ..st.stats }
+        }).unwrap_or_default();
         if let Some(v) = self.vehicles.get() {
             stats.vehicle_models = v.registered;
             stats.vehicle_buffer_bytes = v.bytes();
@@ -836,7 +860,9 @@ impl AmbientGpu {
             // Zero while the plane is loading. An active software pass encodes its window above the ordinary cell value.
             let vehicle = self.vehicles.get().filter(|_| st.plane_ready)
                 .and_then(|v| v.prepare(renderer, queue, r, cam.eye));
-            st.stats.vehicle_active = vehicle.is_some();
+            // Preparation alone does not imply a submitted compute pass.
+            st.stats.vehicle_active = false;
+            st.stats.vehicle_window_valid = self.vehicles.get().map(|_| vehicles::window(cam.eye).is_some());
             let plane_cell = vehicle.unwrap_or(if st.plane_ready { bake::PLANE_CELL_M as f32 } else { 0.0 });
             let inv_depth = 1.0 / (r.levels.len() * bake::LAYERS * if r.ground { 2 } else { 1 }) as f32;
             renderer.look.set_lighting_params(LX_AMBIENT, &[[far[0], far[1], near[0], near[1]], [r.map.min[0] as f32, r.map.min[1] as f32, plane_cell, inv_depth]]);
@@ -1148,6 +1174,7 @@ impl AmbientGpu {
         if let Some(v) = vehicles && v.encode(enc, &r.volume) {
             let mut state = r.state.lock().unwrap();
             state.stats.vehicle_frames += 1;
+            state.stats.vehicle_active = true;
             if state.stats.vehicle_frames == 1 {
                 eprintln!("ambient: non-query vehicle sky visibility active, {} models, {} bytes of overlay and proxy buffers",
                     v.registered, state.stats.vehicle_overlay_bytes + v.bytes());

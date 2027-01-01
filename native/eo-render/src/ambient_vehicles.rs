@@ -51,7 +51,7 @@ fn bounds(lib: &Library, model: &eo_agents::GpuModel) -> Option<[f32; 8]> {
 // The volume's existing resident flag holds a packed 32 m tile only
 // when this frame had an active actor feed. Keep the window centred on
 // that tile even when a secondary camera shades the scene.
-fn window(eye: Vec3) -> Option<([f32; 2], f32)> {
+pub(super) fn window(eye: Vec3) -> Option<([f32; 2], f32)> {
     let tile = (eye.xz() / 32.).floor();
     if !tile.is_finite() || tile.min_element() < -512. || tile.max_element() >= 512. {
         return None;
@@ -102,6 +102,10 @@ impl Vehicles {
             }
     }
 
+    pub(super) fn matches(&self, actors: &wgpu::Buffer) -> bool {
+        *actors == self.actors
+    }
+
     pub(super) fn pending(&self) -> bool {
         self.pending.load(Ordering::Relaxed) > 0
     }
@@ -117,7 +121,7 @@ impl Vehicles {
         eye: Vec3,
     ) -> Option<f32> {
         let (actors, _, count) = renderer.agents.get()?.sky_buffers();
-        if *actors != self.actors
+        if !self.matches(actors)
             || count == 0
             || !renderer.look.options.lighting.rt_gi
             || r.volume.mip_level_count() < 2
@@ -273,6 +277,71 @@ impl Pass {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Status {
+    pub(super) requested: bool,
+    pub(super) hardware: bool,
+    pub(super) regional: bool,
+    pub(super) level: u8,
+    pub(super) allocated: usize,
+    pub(super) agents: Option<u32>,
+    pub(super) compatible: bool,
+    pub(super) pending: bool,
+    pub(super) stats: super::AmbientStats,
+}
+
+impl Status {
+    pub(super) fn json(&self) -> serde_json::Value {
+        let s = &self.stats;
+        let unavailable = if self.hardware {
+            Some("hardware_queries_enabled")
+        } else if self.regional {
+            Some("regional_view")
+        } else if self.level == 0 {
+            Some("ambient_volume_off")
+        } else if self.allocated == 0 {
+            Some("ambient_not_attached")
+        } else if s.vehicle_overlay_bytes == 0 {
+            Some("software_overlay_not_allocated")
+        } else if self.agents.is_none() {
+            Some("agents_not_attached")
+        } else if s.vehicle_models == 0 {
+            Some("no_road_vehicle_models")
+        } else if !self.compatible {
+            Some("agent_library_changed")
+        } else {
+            None
+        };
+        let fallback = if !self.requested {
+            Some("rt_gi_off")
+        } else if unavailable.is_some() {
+            unavailable
+        } else if !s.plane_ready {
+            Some("ambient_plane_loading")
+        } else if self.agents == Some(0) {
+            Some("no_live_agents")
+        } else if s.vehicle_window_valid == Some(false) {
+            Some("outside_vehicle_window_range")
+        } else if self.pending {
+            Some("awaiting_encode")
+        } else if !s.vehicle_active || s.vehicle_frames == 0 {
+            Some("no_current_dispatch")
+        } else {
+            None
+        };
+        serde_json::json!({
+            "requested":self.requested,"available":unavailable.is_none(),"active":fallback.is_none(),
+            "fallback":fallback,"hardware_queries":self.hardware,
+            "registered_models":s.vehicle_models,"agent_instances":self.agents.unwrap_or(0),
+            "frames":s.vehicle_frames,"overlay_bytes":s.vehicle_overlay_bytes,"buffer_bytes":s.vehicle_buffer_bytes,
+            "volume":{"level":self.level,"attached":self.allocated>0,"allocated_levels":self.allocated,
+                "plane_ready":s.plane_ready,"resident_tiles":s.tiles_resident,
+                "volume_bytes":s.volume_bytes,"plane_bytes":s.plane_bytes},
+            "scope":"Road vehicle box proxies in the city ambient sky pass. Active means encoded. Agent instances include all input classes. Volume bytes include the overlay."
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,6 +374,54 @@ mod tests {
             ..lib.models[0]
         });
         lib
+    }
+
+    #[test]
+    fn lumen_software_vehicle_status_requires_available_volume_and_current_dispatch() {
+        let mut status = Status::default();
+        assert_eq!(status.json()["fallback"], "rt_gi_off");
+        status.requested = true;
+        assert_eq!(status.json()["fallback"], "ambient_volume_off");
+        status.level = 1;
+        assert_eq!(status.json()["fallback"], "ambient_not_attached");
+        status.allocated = 1;
+        assert_eq!(status.json()["fallback"], "software_overlay_not_allocated");
+        status.stats.vehicle_overlay_bytes = 786432;
+        assert_eq!(status.json()["fallback"], "agents_not_attached");
+        status.agents = Some(0);
+        assert_eq!(status.json()["fallback"], "no_road_vehicle_models");
+        status.stats.vehicle_models = 4;
+        assert_eq!(status.json()["fallback"], "agent_library_changed");
+        status.compatible = true;
+        assert_eq!(status.json()["available"], true);
+        assert_eq!(status.json()["fallback"], "ambient_plane_loading");
+        status.stats.plane_ready = true;
+        assert_eq!(status.json()["fallback"], "no_live_agents");
+        status.agents = Some(9);
+        status.stats.vehicle_window_valid = Some(false);
+        assert_eq!(status.json()["fallback"], "outside_vehicle_window_range");
+        status.stats.vehicle_window_valid = Some(true);
+        status.pending = true;
+        assert_eq!(status.json()["fallback"], "awaiting_encode");
+        status.pending = false;
+        status.stats.vehicle_frames = 17;
+        assert_eq!(status.json()["active"], false);
+        status.stats.vehicle_active = true;
+        status.stats.tiles_resident = 23;
+        let active = status.json();
+        assert_eq!(active["active"], true);
+        assert!(active["fallback"].is_null());
+        assert_eq!(active["volume"]["resident_tiles"], 23);
+        assert_eq!(active["frames"], 17);
+        assert_eq!(active["registered_models"], 4);
+        assert_eq!(active["agent_instances"], 9);
+        status.regional = true;
+        assert_eq!(status.json()["fallback"], "regional_view");
+        status.hardware = true;
+        assert_eq!(status.json()["available"], false);
+        assert_eq!(status.json()["fallback"], "hardware_queries_enabled");
+        status.requested = false;
+        assert_eq!(status.json()["active"], false);
     }
 
     #[test]
