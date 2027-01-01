@@ -135,6 +135,27 @@ def refinement(r):
                     r, attempted > accepted), updates
 
 
+def groom(c, probes):
+    if c is None:
+        return evidence(False, MISSING["P-L05"], None)
+    queries = changed = attenuated = 0
+    for name in ("screen", "traced"):
+        lane = c[name]
+        q, a, delta = counts(lane, "queries attenuated radiance_changed")
+        loss = lane["max_loss"]
+        check(q >= a >= delta and (probes or not q), f"Unpaired groom rays in {name}")
+        # A positive, sub-quantum loss can round to zero. No rays means no maximum.
+        check((loss is None if not q else number(loss) and 0 <= loss <= 55050 / 65535
+               and (a > 0 or loss == 0)), f"Invalid groom transmission in {name}")
+        queries += q
+        attenuated += a
+        changed += delta
+    result = evidence(changed, "Incoming probe RGB before filtering and composition", c, queries)
+    if attenuated and not changed:
+        result["state"] = "partial"
+    return result
+
+
 def far_field(c, directional, passes, regional):
     if c is None:
         return evidence(False, MISSING["P-L03"], None)
@@ -222,6 +243,7 @@ def cards(out, sample, cache, draw, c, radio, directional, gather):
     tasks["P-L12"] = evidence(restir, "Supported ReSTIR stencils", dict(receivers=restir, fallback=rf), rf)
     tasks["P-L13"], updates = refinement(directional)
     tasks["P-L03"] = far_field(c.get("far_field"), directional, passes, sample["regional"])
+    tasks["P-L05"] = groom(c.get("groom"), probes)
     tasks["P-L15"] = contact(c.get("gi_contact"), gather)
     gi, = counts(sample, "gi_card_matches")
     check(gi + updates == hits, "GI card matches include updater hits")

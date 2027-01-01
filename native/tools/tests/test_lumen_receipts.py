@@ -166,6 +166,35 @@ class LumenReceipts(unittest.TestCase):
         with self.assertRaises(ValueError):
             light(shot)
 
+    def test_hair_needs_current_probe_light_before_reporting_a_change(self):
+        s = observation()
+        self.assertEqual(light(still(s))["tasks"]["P-L05"]["state"], "unmeasured")
+        lanes = s["counters"]["groom"] = {
+            lane: dict(queries=0, attenuated=0, radiance_changed=0, max_loss=None)
+            for lane in ("screen", "traced")}
+
+        def state():
+            frame = light(still(s))["tasks"]["P-L05"]
+            self.assertEqual(frame, verify.editor(editor(s))["tasks"]["P-L05"])
+            return frame["state"]
+
+        self.assertEqual(state(), "unmeasured")
+        lanes["traced"].update(queries=6, max_loss=0.)
+        self.assertEqual(state(), "fallback")
+        lanes["traced"].update(attenuated=4, max_loss=55050 / 65535)
+        self.assertEqual(state(), "partial")
+        lanes["screen"].update(queries=2, attenuated=1, radiance_changed=1, max_loss=.1)
+        self.assertEqual(state(), "measured")
+        with self.assertRaises(ValueError):
+            verify.groom(lanes, False)
+        for path, wrong in (("traced.queries", 3), ("screen.radiance_changed", 2),
+                            ("traced.max_loss", float("nan")), ("screen.max_loss", None),
+                            ("screen.max_loss", .99), ("traced.queries", True)):
+            bad = deepcopy(lanes)
+            mutate(bad, path, wrong)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                verify.groom(bad, True)
+
     def test_far_field_requires_both_lanes_and_actual_rgb_changes(self):
         s = observation()
         passes = s["submissions"]["passes"]
