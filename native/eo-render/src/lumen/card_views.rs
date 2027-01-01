@@ -187,8 +187,10 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
     q.submit([enc.finish()]);
     let count = &scene.lumen_surface_cache_stats()["lifecycle"]["visibility"]["recaptured_pages"];
     assert_eq!(count, SIDES);
-    let values = |buffer| bytemuck::pod_collect_to_vec::<u8, [f32; 4]>(&read_buffer(ctx, buffer));
-    let (ray, raster) = (values(&rays), values(&raster));
+    fn values(ctx: &crate::GpuContext, buffer: &wgpu::Buffer) -> Vec<[f32; 4]> {
+        bytemuck::pod_collect_to_vec(&read_buffer(ctx, buffer))
+    }
+    let (ray, raster) = (values(ctx, &rays), values(ctx, &raster));
     assert_eq!(ray.len(), (RES * RES * SIDES) as usize);
     assert_eq!(ray.len(), raster.len());
     // Exercise the runtime source handoff with identical BLAS, materials,
@@ -243,7 +245,7 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
             .unwrap();
         assert_eq!(direct + retraced + reused, u64::from(RES * RES * SIDES));
         eprintln!("native multiview {phase} raster={direct} ray={retraced} reused={reused}");
-        for (i, (a, b)) in ray.iter().zip(values(&actual)).enumerate() {
+        for (i, (a, b)) in ray.iter().zip(values(ctx, &actual)).enumerate() {
             assert_eq!(a[3] >= 0., b[3] >= 0., "{phase} coverage {i}");
             assert!((a[3] - b[3]).abs() < 1e-5, "{phase} depth {i} {a:?} {b:?}");
             for k in 0..3 {
