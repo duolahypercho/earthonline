@@ -8,6 +8,55 @@ from earth_perf import editor_proof, proof
 
 
 class EditorProofTests(unittest.TestCase):
+    def test_light_check_requires_the_selected_pass_and_fixed_shots(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            camera = Path(root) / "camera.json"
+            camera.write_text('[{"name":"room"}]')
+            flags = ["--play-look", "--restir-di", "--scene-light-capture", "--light-samples"]
+            self.assertEqual(proof.light_plan("--shots", flags, camera), ["room"])
+            for mode in ("--play", "--bench", "--clip"):
+                with self.assertRaises(ValueError):
+                    proof.light_plan(mode, flags, camera)
+            for flag in flags:
+                with self.assertRaises(ValueError):
+                    proof.light_plan("--shots", flags + ["--no-" + flag[2:]], camera)
+            for invalid in ('[]', '[{"name":"../room"}]', '[{"name":"a"},{"name":"a"}]'):
+                camera.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    proof.light_plan("--shots", flags, camera)
+
+    def test_light_sidecar_must_match_the_last_saved_scene_and_all_probes(self):
+        import hashlib
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            (folder / "room.png").write_bytes(b"image")
+            data = folder / "room.restir.bin"
+            data.write_bytes(b"probe")
+            frames = proof.LIGHT_FRAMES
+            di = dict(source="standalone_restir_di", file=data.name, bytes=5,
+                      scene_frame=frames + 1, frames=frames, counts=[8] * frames,
+                      views=[{}] * frames, half_xy=[[1, 2]] * 4,
+                      sha256=hashlib.sha256(data.read_bytes()).hexdigest())
+
+            def check(**overrides):
+                sample = dict(taa=dict(frames=frames, fixed_frames=frames, restir_inputs={**di, **overrides},
+                                       scene_light=dict(frames_noted=frames + 1)))
+                (folder / "room.json").write_text(json.dumps(sample))
+                proof.verify_light_shots(folder, ["room"])
+
+            check()
+            self.assertEqual(json.loads((folder / "light-check.json").read_text())[0]["max_lights"], 8)
+            for change in (dict(scene_frame=frames), dict(views=[]), dict(half_xy=[]),
+                           dict(counts=[1]), dict(file="other.restir.bin"), dict(source="inactive")):
+                with self.assertRaises(ValueError):
+                    check(**change)
+            data.write_bytes(b"stale")
+            with self.assertRaises(ValueError):
+                check()
+
     def test_feed_comes_from_the_scene_store_not_the_release_coordinator(self):
         from unittest.mock import patch
         with patch.dict("os.environ", {"EO_PERF_HOME": "shared-scene", "BENCH_BOT_HOME": "proof"}):

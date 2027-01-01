@@ -317,7 +317,62 @@ def play_report(cmd, cwd, env, out, report):
         return rc
 
 
-def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False, editor_check=False):
+LIGHT_FRAMES = 72  # First complete exposure sequence in shots::converge_and_write.
+
+
+def light_plan(task, args, camera):
+    """Use the renderer's standard four probes and a fixed number of complete frames."""
+    import json
+    if task != "--shots":
+        raise ValueError("--light-check needs a fixed camera shot")
+    for flag in ("restir-di", "scene-light-capture", "light-samples", "play-look"):
+        selected = [a for a in args if a in ("--" + flag, "--no-" + flag)]
+        if not selected or selected[-1] != "--" + flag:
+            raise ValueError(f"--light-check needs --{flag}")
+    spec = json.loads(camera.read_text())
+    if not isinstance(spec, list) or not spec:
+        raise ValueError("--light-check needs a nonempty shot list")
+    names = []
+    for shot in spec:
+        name = shot.get("name") if isinstance(shot, dict) else None
+        if (not isinstance(name, str) or not name.strip() or Path(name).name != name
+                or name in (".", "..", "inputs", "settings", "light-check")
+                or name in names):
+            raise ValueError("Expected unique local camera names")
+        names.append(name)
+    return names
+
+
+def verify_light_shots(report, names):
+    """Each selected pose must supply the DI records for its saved linear-light frame."""
+    import json
+    checked = []
+    for name in names:
+        png = report / (name + ".png")
+        data = report / (name + ".restir.bin")
+        shot = json.loads((report / (name + ".json")).read_text())
+        taa = shot.get("taa") or {}
+        di = taa.get("restir_inputs") or {}
+        scene = (taa.get("scene_light") or {}).get("frames_noted")
+        counts = di.get("counts") or []
+        points = di.get("half_xy") or []
+        if (not png.is_file() or not png.stat().st_size
+                or not data.is_file() or not data.stat().st_size
+                or di.get("source") != "standalone_restir_di"
+                or di.get("file") != data.name or di.get("bytes") != data.stat().st_size
+                or type(scene) is not int or scene < LIGHT_FRAMES or di.get("scene_frame") != scene
+                or any(n != LIGHT_FRAMES for n in (taa.get("frames"), taa.get("fixed_frames"),
+                                                   di.get("frames"), len(counts), len(di.get("views") or [])))
+                or len(points) != 4 or not all(type(c) is int and c >= 0 for c in counts)
+                or di.get("sha256") != hashlib.sha256(data.read_bytes()).hexdigest()):
+            raise ValueError(f"Incomplete or mismatched direct-light capture for {name}")
+        checked.append(dict(name=name, frame=scene, schema=di.get("schema"), probes=points,
+                            min_lights=min(counts), max_lights=max(counts), sha256=di["sha256"]))
+    release.save_json(report / "light-check.json", checked)
+
+
+def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False,
+            editor_check=False, light_check=False):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     task = mode(args)
     if editor_check and (task != "--play" or "--switch-report" in args or "--no-live-editor" in args
@@ -341,6 +396,11 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
     if task in ("--shots", "--clip"):
         args, camera, digest = capture_plan(task, args, root, report)
         inputs["camera"] = dict(path=str(camera.relative_to(report)), sha256=digest)
+    if light_check:
+        if task != "--shots":
+            raise ValueError("--light-check requires --shots")
+        names = light_plan(task, args, camera)
+        inputs["light_check"] = dict(frames=LIGHT_FRAMES, poses=names, probes="renderer defaults")
     release.save_json(report / "inputs.json", inputs)
     if settings:
         shutil.copyfile(settings, report / "settings.json")
@@ -366,6 +426,9 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             env = release.release_env(home, root)
             env["EO_UI_SETTINGS"] = str(report / "settings.json")
+            if light_check:
+                env.pop("EO_LIGHT_SAMPLES", None)
+                env.update(EO_RESTIR_EVIDENCE="1", EO_SHOT_FRAMES=str(LIGHT_FRAMES))
             if against is not None:
                 def side(tree, switches):
                     return shlex.join(["env", f"EO_REPO_ROOT={tree}", str(wrapper),
@@ -405,6 +468,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
                 else:
                     rc = subprocess.call(cmd, env=env, cwd=root / "native", stdout=out, stderr=subprocess.STDOUT)
             verify()
+            if light_check and not rc:
+                verify_light_shots(report, names)
             if task == PLAYER_BENCH and not rc:
                 check_player_routes(args, report)
             if task == NET_BENCH and not rc:
@@ -424,6 +489,8 @@ def run(argv):
                         help="wait for the current release to finish, without polling or stopping a game")
     parser.add_argument("--editor-check", action="store_true",
                         help="capture and validate local edits in a private play session")
+    parser.add_argument("--light-check", action="store_true",
+                        help="verify fixed play-look --shots with --restir-di --light-samples --scene-light-capture")
     parser.add_argument("--against", help="base bench arguments, for example '--bench --no-fog'")
     parser.add_argument("--base-root", type=Path, help="optional clean worktree for the base")
     parser.add_argument("args", nargs=argparse.REMAINDER)
@@ -438,6 +505,6 @@ def run(argv):
                        opts.args[1:] if opts.args[:1] == ["--"] else opts.args, opts.settings,
                        shlex.split(opts.against) if opts.against else None,
                        opts.base_root.resolve() if opts.base_root else None,
-                       wait_for_worker=opts.wait_for_worker, editor_check=opts.editor_check)
+                       wait_for_worker=opts.wait_for_worker, editor_check=opts.editor_check, light_check=opts.light_check)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))
