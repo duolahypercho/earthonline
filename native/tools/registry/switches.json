@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1650,
-  "names": 2817,
+  "features": 1651,
+  "names": 2819,
   "kill_only": 320,
   "opt_in_only": 163,
-  "both_forms": 1167,
+  "both_forms": 1168,
   "play_look_on": 289,
   "refused": 31,
   "other_program": 24,
@@ -34,7 +34,7 @@
   "ST": 68,
   "SU": 24,
   "TE": 54,
-  "VG": 141,
+  "VG": 142,
   "VH": 90,
   "WA": 80
  },
@@ -24346,6 +24346,46 @@
      "ui": "unknown"
     },
     "--no-lawn-detail": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "lawn-fine",
+   "on": "--lawn-fine",
+   "off": "--no-lawn-fine",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/switches.rs",
+    "native/eo-render/src/one_lawn/detail.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2027-01-01",
+   "added_commit": "4aa058bf",
+   "parser": {
+    "--lawn-fine": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-lawn-fine": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
