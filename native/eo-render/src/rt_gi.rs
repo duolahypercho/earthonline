@@ -58,6 +58,7 @@ pub use lumen::motion_guard::SWITCHES as MOTION_GUARD_SWITCHES;
 pub use lumen::jitter::SWITCHES as PROBE_DIRECTION_JITTER_SWITCHES;
 pub use lumen::jitter::R2_SWITCHES as PROBE_DIRECTION_R2_SWITCHES;
 pub use lumen::probe_filter::SWITCHES as PROBE_SPATIAL_FILTER_SWITCHES;
+pub use lumen::probe_filter::lumen_probe_sampling_status;
 pub use lumen::aim::SWITCHES as PROBE_AIM_RAYS_SWITCHES;
 pub use lumen::aim::status as probe_aim_status;
 pub use lumen::speed::{hit_cache_in, FALLBACK_LIST_SWITCHES, HIT_CACHE_SWITCHES, HIT_REGIONS_SWITCHES, LIST_ONCE_SWITCHES, PROBE_CULL_SWITCHES,
@@ -430,6 +431,7 @@ struct State {
     stats: RtGiStats,
     // Capture and availability at the most recently submitted guarded pass.
     last_history: Option<(bool, bool)>,
+    last_probes: Option<lumen::probe_filter::Submission>,
 }
 
 impl State {
@@ -438,6 +440,7 @@ impl State {
         self.made = None;
         self.temporal_resp = TemporalResponsiveness::default();
         self.last_history = None;
+        self.last_probes = None;
         self.stats.gi_contact_last = false;
     }
 }
@@ -782,6 +785,7 @@ impl RtGi {
                 active_size: None,
                 stats: RtGiStats::default(),
                 last_history: None,
+                last_probes: None,
             }),
             bytes: 512,
         }
@@ -791,9 +795,14 @@ impl RtGi {
     /// Targets stay allocated at the full depth size (zero reallocation).
     pub fn set_active_size(&self, active: Option<(u32, u32)>) {
         let mut st = self.state.lock().unwrap();
-        if self.probe_visibility && st.active_size != active {
-            // Packed donor rows are only comparable within one extent.
-            st.made = None;
+        if st.active_size != active {
+            // Even unguarded guided plans address one active viewport.
+            st.last_probes = None;
+            st.stats.gi_contact_last = false;
+            if self.probe_visibility {
+                // Packed donor rows are only comparable within one extent.
+                st.made = None;
+            }
         }
         st.active_size = active;
     }
@@ -1075,6 +1084,7 @@ impl RtGi {
         st.stats.frames += 1;
         st.stats.gi_contact_last = false;
         st.last_history = None;
+        let last_probes = st.last_probes.take();
         let dt = depth.texture();
         let alloc_full = (dt.width(), dt.height());
         let usable = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT && gb_n.texture().width() == alloc_full.0 && gb_n.texture().height() == alloc_full.1;
@@ -1159,6 +1169,13 @@ impl RtGi {
             crate::cache_log::history("gi_history", st.made.is_some(), u64::from(size.0) * u64::from(size.1));
         }
         let max_frames = st.temporal_resp.step(cfg.max_frames, LightingSnapshot::from_frame(&look.frame()));
+        // Decide from the real list and this target allocation. An ignored
+        // adaptive request must not suppress the uniform grid's filter.
+        let list = self.fallback_list.as_ref().filter(|f| {
+            f.experiment.active() && st.targets.as_ref().is_some_and(|t| t.fallback_list.is_some())
+        });
+        let adaptive = list.and_then(|f| f.adaptive.as_ref()).is_some_and(|a| a.experiment.active());
+        let filter_mode = if self.probe_filter_built() { lumen::probe_filter::for_list(adaptive) } else { 0. };
         let tr = RtTrace {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],
             fwd: [fwd.x, fwd.y, fwd.z, cfg.reach_m],
@@ -1179,10 +1196,10 @@ impl RtGi {
                 let mut j = lumen::jitter::uniform(st.frame as u64);
                 j[2] = crate::probe_rest::code();
                 // (whole numbers on top of the point: its `fract` drops them exactly)
-                j[0] += 2.0 * lumen::probe_filter::code();
+                j[0] += 2.0 * filter_mode;
                 j[1] += crate::even_classes::code();
                 j[1] += crate::class_turns::code();
-                j[1] += crate::room_shared_weights::code();
+                j[1] += crate::room_shared_weights::for_filter(filter_mode);
                 j
             },
         };
@@ -1261,7 +1278,8 @@ impl RtGi {
                 }
             }
             st.stats.lit_rays[0] = match aimed {
-                Some((a, targets)) => a.observe(enc, targets),
+                Some((a, targets)) if trace_probes => a.observe(enc, targets, st.stats.frames),
+                Some(_) => None,
                 None => waves.and_then(|(w, targets)| w.observe(enc, targets)),
             };
             if let Some((filter, (_, group))) = pipeline.filter.as_ref().zip(lp.filtered.as_ref()) {
@@ -1282,8 +1300,7 @@ impl RtGi {
                 pass.set_bind_group(2, group, &[]);
                 pass.dispatch_workgroups(size_full.0.div_ceil(16).div_ceil(8), size_full.1.div_ceil(16).div_ceil(8), 1);
             }
-            let split = self.fallback_list.as_ref().zip(t.fallback_list.as_ref())
-                .filter(|(f, _)| f.experiment.active());
+            let split = list.zip(t.fallback_list.as_ref());
             if let Some((f, targets)) = split {
                 f.reset(enc, targets);
             }
@@ -1312,8 +1329,16 @@ impl RtGi {
             st.stats.fallback_receivers = split.and_then(|(f, targets)| f.observe(enc, targets, size));
             st.stats.adaptive = split.and_then(|(f, targets)| f.observe_adaptive(enc, targets));
             st.stats.lit_rays[1] = split.and_then(|(f, targets)| f.observe_hits(enc, targets));
-            st.stats.gi_contact_last = self.contact_compiled && trace_probes && integrate
-                && tr.jitter[0] >= 1. && pipeline.filter.is_some() && lp.filtered.is_some();
+            if trace_probes && integrate {
+                let filtered = if lp.filtered.is_some() { filter_mode as u32 } else { 0 };
+                let guided_since = aimed.map(|_| {
+                    prev.and(last_probes).and_then(|s| s.guided_since).unwrap_or(st.stats.frames)
+                });
+                st.last_probes = Some(lumen::probe_filter::Submission {
+                    waves: waves.is_some(), guided_since, adaptive, filtered, split: split.is_some(),
+                });
+                st.stats.gi_contact_last = self.contact_compiled && filtered != 0;
+            }
             st.stats.gi_contact_frames += u64::from(st.stats.gi_contact_last);
             st.stats.screen_probe_frames += 1;
             st.stats.probe_visibility_frames += u64::from(self.probe_visibility);

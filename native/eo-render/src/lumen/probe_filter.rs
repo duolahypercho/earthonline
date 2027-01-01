@@ -8,8 +8,8 @@
 //! hit's distance in the atlas alpha for it. The pass and the second atlas are
 //! made when the switch is on, or in a lab (toggle `probe_spatial_filter`, a
 //! uniform: off, the pass copies). Otherwise every shader text is as before.
-//! Not together with `--lumen-adaptive-probes`, which read the traced atlas:
-//! with both, the filter is left out and the log says so.
+//! Child probes need the raw atlas. Only an available, active child gather
+//! takes priority over filtering. An ignored launch switch cannot take it.
 
 use crate::rt_waves::swap;
 
@@ -55,19 +55,48 @@ pub(crate) fn build() -> bool {
     if let Some(on) = FORCED.with(std::cell::Cell::get) {
         return on;
     }
-    (asked() || crate::lab::enabled()) && !super::speed::Experiment::adaptive_probes().launched()
+    crate::lab::enabled() || (asked() && !(child_path()
+        && super::speed::Experiment::fallback_list().launched()
+        && super::speed::Experiment::adaptive_probes().launched()))
+}
+
+/// The light-field and ReSTIR routes do not use a split fallback list.
+/// During encode the actual list, target size and device limits decide.
+fn child_path() -> bool {
+    super::super::lumen_screen_probes_enabled()
+        && super::super::lumen_probe_visibility_enabled()
+        && super::isolated::enabled()
+        && !super::super::restir_gather::selected()
+}
+
+pub(crate) fn startup_code() -> f32 {
+    if !build() { return 0.; }
+    if child_path() && super::speed::Experiment::fallback_list().active() {
+        code()
+    } else {
+        for_list(false)
+    }
+}
+
+fn requested_mode() -> u32 {
+    crate::lab::toggle_u32(TOGGLE, if asked() { 2 } else { 0 }).min(2)
 }
 
 /// 0 off, 1 the cross, 2 the 3x3 (the launch switch's). The shader reads
 /// `u32(rt.jitter.x) / 2u` (rt_gi.rs adds twice this to the point, under 1).
-pub(crate) fn code() -> f32 {
-    let mode = crate::lab::toggle_u32(TOGGLE, if asked() { 2 } else { 0 }).min(2);
+fn code() -> f32 {
+    for_list(super::speed::Experiment::adaptive_probes().active())
+}
+
+/// The pass is already attached. With no list, no child can read the atlas.
+pub(crate) fn for_list(adaptive: bool) -> f32 {
+    let mode = requested_mode();
     if mode == 0 {
         return 0.0;
     }
     // The adaptive probes' gather reads the traced atlas: the two are not on
     // together, and the filter is the one that yields.
-    if !build() || super::speed::Experiment::adaptive_probes().active() {
+    if adaptive {
         static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
             eprintln!("{}: ignored, the adaptive probes are on", SWITCHES[0]);
@@ -75,6 +104,66 @@ pub(crate) fn code() -> f32 {
         return 0.0;
     }
     mode as f32
+}
+
+/// One completed trace and gather in this RT GI pass.
+#[derive(Clone, Copy)]
+pub(crate) struct Submission {
+    pub waves: bool,
+    pub guided_since: Option<u64>,
+    pub adaptive: bool,
+    pub filtered: u32,
+    pub split: bool,
+}
+
+pub fn lumen_probe_sampling_status(gi: Option<&super::super::RtGi>, current_view: bool) -> serde_json::Value {
+    use serde_json::json;
+    let (last, plan, placements) = gi.filter(|_| current_view).and_then(|g| {
+        let state = g.state.lock().unwrap();
+        let last = state.last_probes?;
+        let plan = last.guided_since.and_then(|first| {
+            let atlas = state.targets.as_ref()?.probes.as_ref()?;
+            atlas.aim.get()?.as_ref()?.recent.since(first)
+        });
+        Some((Some(last), plan, state.stats.adaptive.filter(|_| last.adaptive)))
+    }).unwrap_or_default();
+    let unavailable = if gi.is_some_and(|g| g.lumen_lite_active()) {
+        Some("Lumen Lite owns diffuse GI")
+    } else if !gi.is_some_and(|g| g.lumen_screen_probes_active()) {
+        Some("screen probes unavailable")
+    } else if last.is_none() {
+        Some("no completed trace and gather for this view")
+    } else {
+        None
+    };
+    let route = |requested: bool, active: bool, why: &str| json!({
+        "requested":requested, "active":active,
+        "reason": if active { None } else if !requested { Some("not requested") }
+            else { unavailable.or(Some(why)) }
+    });
+    let guided = last.is_some_and(|s| s.guided_since.is_some());
+    let waves = last.is_some_and(|s| s.waves);
+    let adaptive = last.is_some_and(|s| s.adaptive);
+    let mode = last.map_or(0, |s| s.filtered);
+    let adaptive_reason = if gi.is_some_and(|g| g.lumen_restir_gather_active()) {
+        "ReSTIR owns the guarded gather"
+    } else if !last.is_some_and(|s| s.split) {
+        "requires probe visibility, isolated gather and an active fallback list"
+    } else {
+        "child probes unavailable"
+    };
+    json!({
+        "scope":"Latest encoded trace and gather. Ray and placement counts are asynchronous GPU samples.",
+        "waves":waves,
+        "guided":route(super::aim::requested(), guided,
+            if waves { "guided atlas unavailable" } else { "requires ray waves" }),
+        "guided_plan":plan,
+        "adaptive":route(super::speed::Experiment::adaptive_probes().active(), adaptive, adaptive_reason),
+        "placements":placements.map(|[refused, children]| json!({"refused":refused,"children":children})),
+        "filter":route(requested_mode()>0, mode>0,
+            if adaptive { "child probes require the raw atlas" } else { "filter pipeline unavailable" }),
+        "filter_mode":mode
+    })
 }
 
 const STORE: &str = "textureStore(rt_out_a, hp, vec4f(irr / LK_PI, open));";

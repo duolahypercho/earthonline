@@ -70,12 +70,16 @@ fn built() -> bool {
 
 /// Whether the rooms are weighed so this frame.
 pub fn on() -> bool {
-    built() && crate::lab::toggle_bool(TOGGLE, asked()) && crate::even_classes::code() > 0. && crate::rt_gi::lumen::probe_filter::code() == 2.
+    enabled_for(crate::rt_gi::lumen::probe_filter::startup_code())
+}
+
+fn enabled_for(filter: f32) -> bool {
+    filter == 2. && built() && crate::lab::toggle_bool(TOGGLE, asked()) && crate::even_classes::code() > 0.
 }
 
 /// What the frame adds to the point's second coordinate: a whole number, which its `fract` drops.
-pub(crate) fn code() -> f32 {
-    if on() { BIT as f32 } else { 0. }
+pub(crate) fn for_filter(filter: f32) -> f32 {
+    if enabled_for(filter) { BIT as f32 } else { 0. }
 }
 
 const TURN: &str = "    let mode = u32(rt.jitter.y) >> 2u;\n";

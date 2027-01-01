@@ -64,10 +64,14 @@ pub(crate) fn build() -> bool {
     asked() || crate::lab::enabled()
 }
 
+pub(crate) fn requested() -> bool {
+    crate::lab::toggle_bool(TOGGLE, asked())
+}
+
 /// Whether this frame is to aim. `waves`: the probe trace runs in ray waves; without them the
 /// log says so, once, and the trace stays even.
 pub(crate) fn active(waves: bool) -> bool {
-    let on = crate::lab::toggle_bool(TOGGLE, asked());
+    let on = requested();
     if on && !waves {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Ordering::Relaxed) {
@@ -84,9 +88,26 @@ pub(crate) fn active(waves: bool) -> bool {
 /// `rendering.probe_aim`: null unless a recent frame aimed.
 pub fn status() -> serde_json::Value {
     let seen = *SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    match seen {
-        Some(counts) => serde_json::Value::Object(NAMES.iter().zip(counts).map(|(name, n)| (name.to_string(), n.into())).collect()),
-        None => serde_json::Value::Null,
+    seen.map_or(serde_json::Value::Null, counts_json)
+}
+
+fn counts_json(counts: [u32; 6]) -> serde_json::Value {
+    serde_json::Value::Object(NAMES.iter().zip(counts).map(|(name, n)| (name.to_string(), n.into())).collect())
+}
+
+/// Readbacks can complete after a cut, a resize or a return from even
+/// sampling. Only report plans from this atlas and this run of guided frames.
+#[derive(Default)]
+pub(crate) struct Recent(Mutex<Option<(u64, [u32; 6])>>);
+
+impl Recent {
+    pub(crate) fn since(&self, first: u64) -> Option<serde_json::Value> {
+        let last = *self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (frame, counts) = last.filter(|(frame, _)| *frame >= first)?;
+        let mut report = counts_json(counts);
+        report["gi_frame"] = frame.into();
+        report["same_ray_count"] = (counts[0] == counts[1]).into();
+        Some(report)
     }
 }
 
@@ -144,6 +165,7 @@ pub(crate) struct Targets {
     counts: wgpu::Buffer,
     readback: wgpu::Buffer,
     pending: Arc<AtomicBool>,
+    pub(crate) recent: Arc<Recent>,
     /// The plan's and the resolve's group, per parity of the frame.
     groups: [wgpu::BindGroup; 2],
 }
@@ -209,7 +231,7 @@ impl Aim {
             d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("Lumen probe aim"), layout: &self.layout, entries: &entries })
         };
         let groups = [group(0), group(1)];
-        Some(Targets { waves, plan, counts, readback, pending: Default::default(), groups })
+        Some(Targets { waves, plan, counts, readback, pending: Default::default(), recent: Default::default(), groups })
     }
 
     /// Encode before the pass of `dispatch`.
@@ -233,9 +255,10 @@ impl Aim {
 
     /// Encode after the pass of `dispatch`: the hit cells' counts, and this frame's plan
     /// counts for `status` (read back without waiting).
-    pub(crate) fn observe(&self, enc: &mut wgpu::CommandEncoder, t: &Targets) -> Option<[u32; 2]> {
+    pub(crate) fn observe(&self, enc: &mut wgpu::CommandEncoder, t: &Targets, frame: u64) -> Option<[u32; 2]> {
         if !t.pending.swap(true, Ordering::AcqRel) {
             enc.copy_buffer_to_buffer(&t.counts, 0, &t.readback, 0, COUNT_BYTES);
+            let recent = t.recent.clone();
             let (buffer, pending) = (t.readback.clone(), t.pending.clone());
             enc.map_buffer_on_submit(&t.readback, wgpu::MapMode::Read, .., move |result| {
                 if result.is_ok() {
@@ -244,6 +267,7 @@ impl Aim {
                         for (n, b) in counts.iter_mut().zip(bytes.chunks_exact(4)) {
                             *n = u32::from_le_bytes(b.try_into().expect("four bytes"));
                         }
+                        *recent.0.lock().unwrap_or_else(|e| e.into_inner()) = Some((frame, counts));
                         *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(counts);
                     }
                     buffer.unmap();
@@ -253,6 +277,19 @@ impl Aim {
         }
         self.waves.observe(enc, &t.waves)
     }
+}
+
+#[test]
+fn lumen_probe_aim_does_not_report_a_plan_from_before_a_cut() {
+    let recent = Recent::default();
+    assert!(recent.since(1).is_none());
+    *recent.0.lock().unwrap() = Some((7, [252, 252, 0, 0, 7, 7]));
+    let plan = recent.since(5).unwrap();
+    assert_eq!(plan["gi_frame"], 7);
+    assert_eq!(plan["same_ray_count"], true);
+    assert!(recent.since(8).is_none());
+    *recent.0.lock().unwrap() = Some((8, [249, 252, 0, 0, 7, 7]));
+    assert_eq!(recent.since(8).unwrap()["same_ray_count"], false);
 }
 
 #[cfg(test)]

@@ -38,6 +38,44 @@ fn probe_spatial_filter_is_built_in_a_lab_process_and_its_passes_read_the_toggle
     });
 }
 
+#[test]
+fn probe_spatial_filter_yields_only_to_an_available_adaptive_gather() {
+    use super::super::{adaptive, isolated};
+    let _held = crate::lab::test_toggles();
+    let f = ShaderFeatures { rt_gi: true, light_field: true, ..ShaderFeatures::NONE };
+    with_shader_features(f, || rt_gi::with_lumen_screen_probes(true, || {
+        rt_gi::with_lumen_probe_visibility(true, || isolated::with_test_samples(true, || {
+            adaptive::with_adaptive(true, || {
+                let args = ["--probe-spatial-filter", "--gi-contact", "--lumen-fallback-list"];
+                rt_gi::with_process_args(&args[..2], || {
+                    assert!(build());
+                    assert_eq!(startup_code(), 2.);
+                    assert!(crate::gi_contact::active());
+                });
+                rt_gi::with_process_args(&args, || {
+                    assert_eq!(startup_code(), 0.);
+                    assert!(!crate::gi_contact::active());
+                });
+                let mut restir = args.to_vec();
+                restir.push("--lumen-restir-gather");
+                rt_gi::with_process_args(&restir, || {
+                    assert!(build());
+                    assert_eq!(startup_code(), 2.);
+                    assert_eq!(for_list(false), 2.);
+                    assert!(crate::gi_contact::active());
+                    // A device without the reservoir binding can still use
+                    // the split gather. Its children require the raw atlas.
+                    assert_eq!(for_list(true), 0.);
+                    let unavailable = lumen_probe_sampling_status(None, false);
+                    assert_eq!(unavailable["filter"]["requested"], true);
+                    assert_eq!(unavailable["filter"]["active"], false);
+                    assert!(unavailable["guided_plan"].is_null());
+                });
+            });
+        }));
+    }));
+}
+
 /// The corners count: with 1-2-1 weights every class of probe (its tile's
 /// parity) has the same share round any probe, the cross leaves one out.
 #[test]

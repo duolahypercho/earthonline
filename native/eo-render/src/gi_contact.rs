@@ -19,8 +19,7 @@ pub(crate) fn active() -> bool {
         && !f.path_trace
         && f.light_field
         && rt_gi::lumen_screen_probes_enabled()
-        && probe_filter::build()
-        && probe_filter::code() > 0.
+        && probe_filter::startup_code() > 0.
 }
 
 impl crate::Renderer {
