@@ -435,6 +435,10 @@ def load_roster(folder, c, history=None):
     return rows, pinned + banks*128*128*12, sizes
 
 
+def f32(value):
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
 def camera(doc, frame, height):
     pose = frame.get("resolved", frame)
     if "forward" in pose:
@@ -458,7 +462,10 @@ def camera(doc, frame, height):
         if nanite:
             # Project the far tangent of the enclosing sphere, clipped to
             # the near plane, as in nanite_pages/lod.wgsl.
-            center = [(a+b)*.5 - e for a,b,e in zip(lo, hi, eye)]
+            # The shader adds the world-space bounds in f32 *before*
+            # subtracting the eye. Half an ulp at 5 km can move a nearby
+            # tangent enough to look like a different camera.
+            center = [f32(f32(a+b)*.5 - e) for a, b, e in zip(lo, hi, eye)]
             radius = math.dist(lo, hi)*.5
             z = sum(x*f for x,f in zip(center, forward))
             if z + radius <= near:
@@ -584,9 +591,6 @@ def counters(c, mesh, previous, unsupported):
 def reported_peak(error):
     # ClusterStats multiplies in f32 before rounding to u32 millipixels.
     # A large projected error may span several millipixels per f32 step.
-    def f32(value):
-        return struct.unpack("<f", struct.pack("<f", value))[0]
-
     scaled = f32(min(f32(error) * 1000.0, 0xffffffff))
     return min(math.floor(scaled + 0.5), 0xffffffff) * 0.001
 

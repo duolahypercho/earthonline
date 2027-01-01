@@ -156,6 +156,19 @@ class Feedback(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown bank source"):
             replay.load_roster(self.folder, self.c)
 
+    def test_sphere_at_world_offset_matches_gpu_and_keeps_camera_sensitivity(self):
+        # A recorded near tangent whose x midpoint is between two f32 values.
+        frame = dict(eye=[-5019., 101.09161376953125, 1136.5277099609375],
+                     yaw_rad=.2214440256357193, pitch_rad=-.2691977918148041)
+        doc = dict(sequence=dict(fov_deg=65))
+        lo = [-5020.2216796875, 85.13549041748047, 1114.5828857421875]
+        hi = [-4992.53955078125, 85.62281036376953, 1134.6954345703125]
+        scale = replay.camera(doc, frame, 1080)(lo, hi, True)
+        self.assertAlmostEqual(scale, 15441.2, delta=.1)
+        frame["eye"][0] += .01
+        shifted = replay.camera(doc, frame, 1080)(lo, hi, True)
+        self.assertGreater(abs(shifted - scale), scale * 1e-4)
+
     def test_peak_replays_f32_millipixels_and_rejects_one_unit_drift(self):
         self.c["visible_samples"][0]["error_px"] = 127830.5
         self.c["max_error_px"] = 127830.496
