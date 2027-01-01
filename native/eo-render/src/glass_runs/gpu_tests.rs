@@ -76,6 +76,29 @@ fn commands(ctx: &GpuContext, r: &Renderer) -> (Vec<[u32; 5]>, Vec<[u32; 5]>, u3
     (split(&list)[..count as usize].to_vec(), own[1..].to_vec(), own[0][0])
 }
 
+// A cold asynchronous build can otherwise draw the ordinary cull list
+// for the entire short camera sequence. Only test code waits on the build.
+impl Renderer {
+    pub(crate) fn await_glass_runs(&self) {
+        let glass = self.glass_runs.as_ref().expect("ordered pane commands required");
+        let mut state = glass.plain.lock().unwrap();
+        if let Shader::Building(rx) = &*state {
+            let pipeline = rx.recv_timeout(Duration::from_secs(300)).unwrap().unwrap();
+            *state = Shader::Built(pipeline);
+        }
+        assert!(matches!(*state, Shader::Built(_)));
+    }
+
+    pub(crate) fn submitted_glass_order(&self, ctx: &GpuContext) -> Vec<u32> {
+        assert!(number(self, "frames") > 0);
+        let (list, ordered, lost) = commands(ctx, self);
+        assert_eq!(lost, 0, "unplaced pane commands");
+        let ids: Vec<_> = ordered.iter().filter(|c| c[0] != 0 && c[1] != 0).map(|c| c[4]).collect();
+        assert_eq!(list.len(), ids.len());
+        ids
+    }
+}
+
 /// How many colour values differ, and the farthest by the larger one's part.
 fn off(a: &[u8], b: &[u8]) -> (usize, f32) {
     let value = |c: &[u8]| crate::ambient_bake::f16_value(u16::from_le_bytes([c[0], c[1]]));

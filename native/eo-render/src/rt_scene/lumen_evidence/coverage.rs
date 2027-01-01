@@ -154,16 +154,80 @@ mod tests {
     #[test]
     #[ignore = "requires a ray-query adapter and full native lighting pipelines"]
     fn lumen_evidence_saved_draw_maps_actual_receivers_gpu() {
-        replay_camera(false);
+        assert!(replay_camera(CameraCase::Opaque).is_none());
     }
 
     #[test]
     #[ignore = "requires ray queries, native glass and R32Uint image atomics"]
     fn lumen_front_receiver_dry_camera_gpu() {
-        replay_camera(true);
+        assert!(replay_camera(CameraCase::Glass).is_none());
     }
 
-    fn replay_camera(glass: bool) {
+    #[derive(Clone, Copy)]
+    enum CameraCase {
+        Opaque,
+        Glass,
+        OrderedGlass { nanite: bool },
+    }
+
+    struct GlassReadback {
+        front: Value,
+        rgb: [[f64; 3]; 3],
+    }
+
+    #[test]
+    #[ignore = "requires hardware ray queries, image atomics and native clustered drawing"]
+    fn nanite_city_overlapping_glass_matches_renderer_gpu() {
+        let _toggles = crate::lab::test_toggles();
+        struct Restore(Option<bool>);
+        impl Drop for Restore {
+            fn drop(&mut self) { crate::glass_runs::ASKED.set(self.0); }
+        }
+        let _restore = Restore(crate::glass_runs::ASKED.replace(Some(true)));
+        let [ordinary, clustered] = [false, true].map(|nanite|
+            replay_camera(CameraCase::OrderedGlass { nanite }).unwrap());
+        assert_eq!(ordinary.front, clustered.front, "the nearest visible sheet changed");
+        let mut worst = 0f64;
+        for (a, b) in ordinary.rgb.into_iter().flatten().zip(clustered.rgb.into_iter().flatten()) {
+            assert!(a.is_finite() && a > 0. && b.is_finite() && b > 0.);
+            worst = worst.max((a-b).abs() / a);
+        }
+        eprintln!("overlap HDR means ordinary {:?} clustered {:?}, peak relative difference {worst}", ordinary.rgb, clustered.rgb);
+        assert!(worst < 0.002);
+    }
+
+    fn cook_wall(city: &crate::city_bins::gpu_tests::City, materials: &crate::authored::MaterialTable)
+        -> crate::cluster_geometry::Cooked
+    {
+        use crate::cluster_geometry::submission::{Key, Primitive, validate_and_cook};
+        let all: Vec<_> = city.objects.iter().enumerate().map(|(id, o)| Primitive {
+            key: Key { source: "layered glass".into(), object: id as u64, part: 0 },
+            revision: [id as u8; 32], scene_id: id as u32, rigid: true,
+            original_material: o.material, resolved_material: o.material,
+        }).collect();
+        let (batch, cooked) = validate_and_cook(&city.vertices, &city.indices, &city.objects,
+            materials, &all, None, true).unwrap();
+        assert_eq!(batch.object_ids, [1], "only the opaque wall can be replaced");
+        let pages = cooked.page_report;
+        assert!(pages.applied && pages.nanite_lod && pages.nanite_groups, "{pages:?}");
+        cooked
+    }
+
+    // This centre patch lies behind both sheets and in front of the wall.
+    fn overlap_rgb(hdr: &[u8]) -> [f64; 3] {
+        let (w, h) = crate::city_bins::gpu_tests::SIZE;
+        let mut sum = [0.; 3];
+        for y in h / 2 - 12..h / 2 + 12 {
+            for x in w / 2 - 32..w / 2 + 32 {
+                let i = 8 * (y * w + x) as usize;
+                let pixel = bytemuck::pod_read_unaligned::<[u16; 4]>(&hdr[i..i+8]);
+                for k in 0..3 { sum[k] += f64::from(crate::scene_light::f16_to_f32(pixel[k])); }
+            }
+        }
+        sum.map(|v| v / (64. * 24.))
+    }
+
+    fn replay_camera(case: CameraCase) -> Option<GlassReadback> {
         use super::super::{Candidate, TEST_OBSERVE};
         use crate::authored::{GpuMaterial, F_BLEND, F_GLASS, F_TEXTURED, F_THIN_GLASS};
         use crate::city_bins::gpu_tests::{City, SIZE, read as pixels};
@@ -176,9 +240,13 @@ mod tests {
             fn drop(&mut self) { TEST_OBSERVE.set(self.0); }
         }
         let _reset = Reset(TEST_OBSERVE.replace(true));
+        let glass = !matches!(case, CameraCase::Opaque);
+        let ordered = matches!(case, CameraCase::OrderedGlass { .. });
+        let clustered = matches!(case, CameraCase::OrderedGlass { nanite: true });
         let mut city = City::default();
         city.add(ObjectKind::Terrain, 0, &[([2., -1., 2.], [46., 0., 54.], 0xff80_8080)]);
-        city.add(ObjectKind::Building, 0, &[([12., 0., 13.], [23., 8., 17.], 0xffc0_c0c0)]);
+        let (wall, right) = if ordered { (3, 38.) } else { (0, 23.) };
+        city.add(ObjectKind::Building, wall, &[([12., 0., 13.], [right, 8., 17.], 0xffc0_c0c0)]);
         let blend_first_object = city.objects.len() as u32;
         if glass {
             // The high colour byte indexes the kit palette. Both sheets
@@ -204,12 +272,26 @@ mod tests {
                     flags: F_TEXTURED | F_BLEND | F_GLASS | F_THIN_GLASS, layer: 0,
                     params: [0.09, 0., -1.5, 1.], thin_absorption: 0.25, ..GpuMaterial::vertex_colour()
                 };
-                let r = Renderer::from_init(&ctx, &crate::RendererInit {
+                let mut materials = crate::authored::MaterialTable::new();
+                materials.gpu.push(pane);
+                if ordered {
+                    materials.gpu.push(GpuMaterial { thin_absorption: 0.95, ..pane });
+                    materials.gpu.push(GpuMaterial { emissive: [4., 3., 2., 0.], ..GpuMaterial::vertex_colour() });
+                }
+                let cooked = clustered.then(|| cook_wall(&city, &materials));
+                let r = Renderer::from_init_with_clusters(&ctx, &crate::RendererInit {
                     vertices: &city.vertices, indices: &city.indices, objects: &city.objects, extra_vertices: 0, extra_indices: 0,
-                    materials: &[GpuMaterial::vertex_colour(), pane], groups: &[], hlod_enter_m: 0., hlod_exit_m: 0.,
+                    materials: &materials.gpu, groups: &[], hlod_enter_m: 0., hlod_exit_m: 0.,
                     kit_layers: 1, kit_res: 1, color_format: format, sample_count: 1, multiplier: 1, debug_ids: false,
                     blend_first_object,
-                }).unwrap();
+                }, None, None, cooked).unwrap();
+                if ordered {
+                    r.set_occlusion(true);
+                    r.await_glass_runs();
+                }
+                if clustered {
+                    r.cluster_draw.as_ref().unwrap().set_diagnostics(true);
+                }
                 r.upload_kit(&ctx.queue, &crate::KitUpload {
                     res: 1, layers: vec![[vec![vec![180,210,230,255]], vec![vec![128,128,255,255]], vec![vec![255,23,0,255]]]],
                 }).unwrap();
@@ -266,12 +348,42 @@ mod tests {
             assert!(map["gi"]["valid"].as_u64().unwrap() > 0 && map["gi"]["no_result"].as_u64().unwrap() > 0, "{map}");
             assert!(before.iter().any(|&b| b != 0) && before == hdr(), "receiver read changed saved HDR");
             eprintln!("Lumen saved draw {map}");
+            let layers = ordered.then(|| {
+                if clustered {
+                    let clusters = r.cluster_draw.as_ref().unwrap();
+                    clusters.capture_feedback(&ctx);
+                    let stats = clusters.stats();
+                    assert!(stats.page_report.applied && stats.objects == 1 && stats.submitted_serial > 0);
+                    assert_eq!(stats.consumed_serial, stats.submitted_serial);
+                    assert!(stats.visible > 0 && stats.triangles > 0);
+                    eprintln!("clustered wall serial {} visible {} triangles {}", stats.consumed_serial, stats.visible, stats.triangles);
+                }
+                // The nearer pane is submitted first. Actual commands must reverse it.
+                let far = blend_first_object + 1;
+                let order = [far, blend_first_object];
+                assert_eq!(r.submitted_glass_order(&ctx), order);
+                let change = |material| {
+                    r.debug_set_object_material(&ctx.queue, far, material);
+                    draw();
+                    assert_eq!(r.submitted_glass_order(&ctx), order);
+                    overlap_rgb(&hdr())
+                };
+                let rgb = [overlap_rgb(&before), change(2), change(1)];
+                eprintln!("clustered={clustered} pane commands {order:?}, rear absorption 0.25/0.95/0.25 HDR {rgb:?}");
+                for k in 0..3 {
+                    let [clear, dark, restored] = rgb.map(|sample| sample[k]);
+                    assert!(dark < 0.9 * clear.min(restored), "rear absorption missing: {rgb:?}");
+                    assert!((clear-restored).abs() < 0.1 * (clear-dark), "rear absorption persisted: {rgb:?}");
+                }
+                GlassReadback { front: map["thin_sheet_front"].clone(), rgb }
+            });
             let stale = Candidate::sample(&r, 5, draw);
             draw();
             assert!(stale.read(&ctx, 5).is_err(), "a newer frame cannot supply this map");
+            layers
         };
         look::with_shader_features(features, || rt_gi::with_lumen_surface_cache(true, || {
             rt_gi::with_lumen_radiosity(false, || rt_reflect::with_lumen_reflections(true, replay))
-        }));
+        }))
     }
 }
