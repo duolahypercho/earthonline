@@ -2052,11 +2052,18 @@ impl Renderer {
             c.register("city", &counter_buf, l)
         });
         let cull_params_buf = buffer("cull-params", std::mem::size_of::<CullParams>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
-        let ray_sources = clusters.as_ref().filter(|_| rt_live).and_then(|mesh| {
-            rt_scene::nanite::Sources::export(mesh, init.objects, init.indices, &rt_scene::traced_model_ranges())
+        let ray_models = rt_live.then(rt_scene::traced_model_ranges);
+        let mut ray_sources = (rt_live && clusters.as_ref().is_some_and(|m| m.page_report.nanite_lod))
+            .then(rt_scene::nanite::Sources::default);
+        let cluster_views = clusters.as_ref().and_then(|mesh| {
+            let mut seen = Vec::new();
+            cluster_geometry::shared::views::table(d, mesh, init.objects, |id, object, leaves| {
+                if let (Some(rays), Some(models)) = (&mut ray_sources, &ray_models) {
+                    // Only a fully covered range overrides the ordinary ray source.
+                    let _ = rays.add(id, object, leaves, init.indices, models, &mut seen);
+                }
+            })
         });
-        let cluster_views = clusters.as_ref()
-            .and_then(|c| cluster_geometry::shared::views::table(d, c, init.objects));
         let cluster_draw = clusters.map(|c| {
                 let arena = virtual_plan.map(|p| p.bind(&vertex_buf, &index_buf, &draw_buf));
                 let slots = if arena.is_some() { cluster_draw::arena::SLOTS } else { 32 };
@@ -2638,7 +2645,7 @@ impl Renderer {
             let rt_objs = rt_static_objects(init.objects, init.materials);
             // (`--rt-near-streets`) each street tile's far strips their own source, hidden where its near pack is traced
             let near_streets = street_render::rt_near_streets();
-            let mut cells = rt_scene::static_cells_ranges_export(&rt_objs, init.indices, vertex_capacity, &rt_scene::traced_model_ranges(), near_streets, ray_sources.as_ref());
+            let mut cells = rt_scene::static_cells_ranges_export(&rt_objs, init.indices, vertex_capacity, ray_models.as_deref().unwrap_or_default(), near_streets, ray_sources.as_ref());
             s.register_authored_geometry(&mut cells, init.indices, init.materials);
             eprintln!("rt: scene on ({} static cells, {} triangles; near streets {}; {:?})", cells.len(), cells.iter().flat_map(|c| &c.1).map(|g| g.index_count as u64 / 3).sum::<u64>(), if near_streets { "traced" } else { "not traced (--no-rt-near-streets)" }, s.config);
             let owners = if rt_features.rt_gi && !rt_features.path_trace

@@ -2,7 +2,7 @@
 //! faces in nonresident leaves. Keep its vertex bounds and object identity,
 //! never GPU pool addresses. The ray scene remains the sole BLAS owner.
 use super::{GpuObject, RtGeom};
-use crate::cluster_geometry::{Cooked, hierarchy, shared};
+use crate::cluster_geometry::shared::views::Leaf;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
@@ -25,73 +25,60 @@ pub(super) fn bounds(indices: &[u32]) -> Option<(u32, u32)> {
 }
 
 impl Sources {
-    pub(crate) fn export(
-        mesh: &Cooked,
-        objects: &[GpuObject],
+    pub(crate) fn add(
+        &mut self,
+        id: usize,
+        object: &GpuObject,
+        leaves: &[Leaf<'_>],
         indices: &[u32],
         models: &[std::ops::Range<usize>],
-    ) -> Option<Self> {
-        if !mesh.shared
-            || !mesh.page_report.nanite_lod
-            || !mesh.page_report.applied
-            || !hierarchy::valid(&mesh.clusters, mesh.coarse_indices.len(), &mesh.pages, true)
+        seen: &mut Vec<bool>,
+    ) -> Option<()> {
+        if object.copy != 0
+            || object.base_vertex < 0
+            || object.index_count < 3
+            || !object.index_count.is_multiple_of(3)
+            || !(super::static_object_traced(object)
+                || models.iter().any(|range| range.contains(&id)))
         {
             return None;
         }
-        let mut groups: HashMap<usize, Vec<_>> = HashMap::new();
-        for c in mesh.clusters.iter().filter(|c| c.children == 0) {
-            groups.entry(c.object_id as usize).or_default().push(c);
-        }
-        let mut out = Self::default();
-        for (id, leaves) in groups {
-            let object = objects.get(id)?;
-            if object.copy != 0
-                || object.base_vertex < 0
-                || object.index_count < 3
-                || !object.index_count.is_multiple_of(3)
-                || !(super::static_object_traced(object)
-                    || models.iter().any(|range| range.contains(&id)))
-            {
-                continue;
-            }
-            let first = object.first_index as usize;
-            let source = indices.get(first..first.checked_add(object.index_count as usize)?)?;
-            let mut seen = vec![false; source.len() / 3];
-            let mut low = u32::MAX;
-            let mut count = 0;
-            for leaf in leaves {
-                for &offset in shared::faces(mesh, leaf) {
-                    let start = offset as usize;
-                    if !offset.is_multiple_of(3)
-                        || std::mem::replace(seen.get_mut(start / 3)?, true)
-                    {
-                        return None;
-                    }
-                    let (a, b) = bounds(source.get(start..start + 3)?)?;
-                    low = low.min(a);
-                    count = count.max(b);
+        let first = object.first_index as usize;
+        let source = indices.get(first..first.checked_add(object.index_count as usize)?)?;
+        seen.clear();
+        seen.resize(source.len() / 3, false);
+        let mut low = u32::MAX;
+        let mut count = 0;
+        for &(_, offsets) in leaves {
+            for &offset in offsets {
+                let start = offset as usize;
+                if !offset.is_multiple_of(3) || std::mem::replace(seen.get_mut(start / 3)?, true) {
+                    return None;
                 }
+                let (a, b) = bounds(source.get(start..start + 3)?)?;
+                low = low.min(a);
+                count = count.max(b);
             }
-            if seen.contains(&false) {
-                return None;
-            }
-            let geometry = RtGeom {
-                base_vertex: object.base_vertex as u32,
-                vertex_count: count,
-                first_index: object.first_index,
-                index_count: object.index_count,
-                material: object.material,
-                kind: object.kind & 255,
-            };
-            out.0.insert(
-                id,
-                Entry {
-                    geometry,
-                    lowest: low,
-                },
-            );
         }
-        Some(out)
+        if seen.contains(&false) {
+            return None;
+        }
+        let geometry = RtGeom {
+            base_vertex: object.base_vertex as u32,
+            vertex_count: count,
+            first_index: object.first_index,
+            index_count: object.index_count,
+            material: object.material,
+            kind: object.kind & 255,
+        };
+        self.0.insert(
+            id,
+            Entry {
+                geometry,
+                lowest: low,
+            },
+        );
+        Some(())
     }
 
     pub(super) fn range(&self, id: usize, object: &GpuObject) -> Option<(u32, u32)> {
@@ -109,6 +96,7 @@ impl Sources {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cluster_geometry::{Cooked, shared::views};
     use crate::{
         cluster_geometry::{Cluster, MISSING, Residency},
         scene::ObjectKind,
@@ -153,7 +141,19 @@ mod tests {
             });
         }
         let models = &[0..1];
-        let export = Sources::export(&mesh, &[object], &indices, models).unwrap();
+        let export_from = |mesh: &Cooked, want_views| {
+            let mut sources = Sources::default();
+            let mut scratch = Vec::new();
+            let rows = views::collect(mesh, &[object], want_views, |id, o, leaves| {
+                let _ = sources.add(id, o, leaves, &indices, models, &mut scratch);
+            });
+            (sources, rows)
+        };
+        let (export, rows) = export_from(&mesh, true);
+        assert!(rows.is_some());
+        let (ray_only, no_rows) = export_from(&mesh, false);
+        assert!(no_rows.is_none());
+        assert_eq!(ray_only.range(0, &object), Some((0, 6)));
         assert_eq!(export.range(0, &object), Some((0, 6)));
         let mut stale = object;
         stale.material += 1;
@@ -203,7 +203,9 @@ mod tests {
             assert_eq!(hits, [(1, 17, 1.)]);
         }
         mesh.pages[1][0] = 3;
-        assert!(Sources::export(&mesh, &[object], &indices, models).is_none());
+        let (discarded, _) = export_from(&mesh, true);
+        assert!(discarded.range(0, &object).is_none());
+
         assert!(bounds(&[0, u32::MAX]).is_none());
     }
 }

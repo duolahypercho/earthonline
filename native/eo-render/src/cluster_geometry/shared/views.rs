@@ -5,7 +5,16 @@ use super::{Cooked, faces, hierarchy};
 use crate::scene::GpuObject;
 use wgpu::util::DeviceExt;
 
-fn words(mesh: &Cooked, objects: &[GpuObject]) -> Option<Vec<[u32; 4]>> {
+pub(crate) type Leaf<'a> = (&'a super::Cluster, &'a [u32]);
+
+/// One validation and one object-ordered leaf walk for all secondary
+/// views. A device limit or table failure still permits ray export.
+pub(crate) fn collect(
+    mesh: &Cooked,
+    objects: &[GpuObject],
+    want_views: bool,
+    mut export: impl FnMut(usize, &GpuObject, &[Leaf<'_>]),
+) -> Option<Vec<[u32; 4]>> {
     if !mesh.shared
         || !mesh.page_report.applied
         || !mesh.page_report.nanite_lod
@@ -13,58 +22,81 @@ fn words(mesh: &Cooked, objects: &[GpuObject]) -> Option<Vec<[u32; 4]>> {
     {
         return None;
     }
-    let mut leaves: Vec<_> = mesh.clusters.iter().filter(|c| c.children == 0).collect();
-    leaves.sort_unstable_by_key(|c| c.object_id);
-    let size = leaves.last()?.object_id.checked_add(1)?;
+    let mut leaves: Vec<_> = mesh
+        .clusters
+        .iter()
+        .filter(|c| c.children == 0)
+        .map(|c| (c, faces(mesh, c)))
+        .collect();
+    leaves.sort_unstable_by_key(|(c, _)| c.object_id);
+    let size = leaves.last()?.0.object_id.checked_add(1)?;
     if size as usize > objects.len() {
         return None;
     }
-    let mut rows = vec![[0; 4]; size as usize + 1];
-    rows[0][0] = size;
-    for group in leaves.chunk_by(|a, b| a.object_id == b.object_id) {
-        if group.len() < 2 {
-            continue;
-        }
-        let id = group[0].object_id as usize;
+    let mut rows = want_views.then(|| {
+        let mut rows = vec![[0; 4]; size as usize + 1];
+        rows[0][0] = size;
+        rows
+    });
+    for group in leaves.chunk_by(|(a, _), (b, _)| a.object_id == b.object_id) {
+        let id = group[0].0.object_id as usize;
         let object = &objects[id];
-        let begin = u32::try_from(rows.len()).ok()?;
-        let mut total = 0;
-        for c in group {
-            let offsets = faces(mesh, c);
-            let first = *offsets.first()?;
-            let end = offsets.last()?.checked_add(3)?;
-            if end > object.index_count || first >= end {
-                return None;
-            }
-            total += offsets.len();
-            let [x, y, z] = c.min.map(f32::to_bits);
-            rows.push([x, y, z, first]);
-            let [x, y, z] = c.max.map(f32::to_bits);
-            rows.push([x, y, z, end]);
+        export(id, object, group);
+        if group.len() > 1
+            && let Some(buf) = rows.as_mut()
+            && append(buf, id, object, group).is_none()
+        {
+            rows = None;
         }
-        if total * 3 != object.index_count as usize {
+    }
+    rows.filter(|r| r.len() > size as usize + 1)
+}
+
+fn append(
+    rows: &mut Vec<[u32; 4]>,
+    id: usize,
+    object: &GpuObject,
+    group: &[Leaf<'_>],
+) -> Option<()> {
+    let begin = u32::try_from(rows.len()).ok()?;
+    let mut total = 0;
+    for &(c, offsets) in group {
+        let first = *offsets.first()?;
+        let end = offsets.last()?.checked_add(3)?;
+        if end > object.index_count || first >= end {
             return None;
         }
-        rows[id + 1] = [
-            begin,
-            group.len().try_into().ok()?,
-            object.first_index,
-            object.index_count,
-        ];
+        total += offsets.len();
+        let [x, y, z] = c.min.map(f32::to_bits);
+        rows.push([x, y, z, first]);
+        let [x, y, z] = c.max.map(f32::to_bits);
+        rows.push([x, y, z, end]);
     }
-    (rows.len() > size as usize + 1).then_some(rows)
+    if total * 3 != object.index_count as usize {
+        return None;
+    }
+    rows[id + 1] = [
+        begin,
+        group.len().try_into().ok()?,
+        object.first_index,
+        object.index_count,
+    ];
+    Some(())
 }
 
 pub(crate) fn table(
     d: &wgpu::Device,
     mesh: &Cooked,
     objects: &[GpuObject],
+    export: impl FnMut(usize, &GpuObject, &[Leaf<'_>]),
 ) -> Option<wgpu::Buffer> {
     let limits = d.limits();
-    if limits.max_storage_buffers_per_shader_stage < 5 {
-        return None;
-    }
-    let rows = words(mesh, objects)?;
+    let rows = collect(
+        mesh,
+        objects,
+        limits.max_storage_buffers_per_shader_stage >= 5,
+        export,
+    )?;
     let bytes = bytemuck::cast_slice(&rows);
     if bytes.len() as u64
         > limits

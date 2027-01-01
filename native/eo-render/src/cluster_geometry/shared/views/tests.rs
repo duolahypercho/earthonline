@@ -43,12 +43,12 @@ fn fixture() -> (Cooked, GpuObject) {
 #[test]
 fn nanite_aux_views_keep_legacy_interface_for_unusable_tables() {
     let (mut mesh, mut object) = fixture();
-    assert!(words(&mesh, &[object]).is_some());
+    assert!(collect(&mesh, &[object], true, |_, _, _| {}).is_some());
     object.index_count += 3;
-    assert!(words(&mesh, &[object]).is_none());
+    assert!(collect(&mesh, &[object], true, |_, _, _| {}).is_none());
     object.index_count -= 3;
     mesh.page_report.nanite_lod = false;
-    assert!(words(&mesh, &[object]).is_none());
+    assert!(collect(&mesh, &[object], true, |_, _, _| {}).is_none());
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn nanite_aux_views_gpu_culls_match_all_source_triangles() {
     };
     let d = &ctx.device;
     let (mesh, object) = fixture();
-    let leaves = table(d, &mesh, &[object]).unwrap();
+    let leaves = table(d, &mesh, &[object], |_, _, _| {}).unwrap();
     let init = |bytes: &[u8], usage| {
         d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
