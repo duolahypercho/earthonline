@@ -192,6 +192,25 @@ pub fn glows_by_mistake(name: &str) -> bool {
     name.starts_with("gas-chem-drum") || matches!(name, "portal_signage" | "ruby_bulb" | "strobe_lens")
 }
 
+/// Only explicit UV0 height charts can supply displacement in metres.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DisplacementStats {
+    pub requested: bool,
+    pub tagged_assets: u32,
+    pub diced_assets: u32,
+    pub placed: u32,
+    pub placed_triangles: u64,
+    pub clustered: u32,
+}
+
+#[derive(Default)]
+struct HeightCharts {
+    per_asset: u32,
+    remaining: u32,
+    tagged: u32,
+    rows: Vec<u32>,
+}
+
 /// Every material the static world and the models draw, and the kit map
 /// sources (texture array layers) they sample.
 pub struct MaterialTable {
@@ -211,6 +230,7 @@ pub struct MaterialTable {
     pub gltf_factors_only: bool,
     pub gltf_materials: bool,
     pub gltf_transmission: bool,
+    height_charts: HeightCharts,
     /// Kit materials the JS draws from a map set this port bakes differently
     /// (a borrowed interior bake, or the scanned facade atlas): name -> why.
     pub deviations: Vec<(String, String)>,
@@ -232,8 +252,36 @@ impl MaterialTable {
             gltf_factors_only: false,
             gltf_materials: false,
             gltf_transmission: false,
+            height_charts: HeightCharts::default(),
             deviations: vec![],
         }
+    }
+
+    /// Set the geometry limits before loading verified static libraries.
+    pub fn enable_height_charts(&mut self, per_asset: u32, total: u32) {
+        self.height_charts.per_asset = per_asset;
+        self.height_charts.remaining = total;
+    }
+
+    pub fn displacement_stats(&self, objects: &[GpuObject], clustered: &[u32]) -> DisplacementStats {
+        let h = &self.height_charts;
+        let mut stats = DisplacementStats {
+            requested: h.per_asset != 0,
+            tagged_assets: h.tagged,
+            diced_assets: h.rows.len() as u32,
+            ..Default::default()
+        };
+        if !h.rows.is_empty() {
+            let displaced = |o: &GpuObject| o.copy == 0 && o.index_count != 0
+                && (o.kind == ObjectKind::Model as u32 || o.kind == ObjectKind::Landmark as u32)
+                && h.rows.binary_search(&o.material).is_ok();
+            for object in objects.iter().filter(|o| displaced(o)) {
+                stats.placed += 1;
+                stats.placed_triangles += u64::from(object.index_count / 3);
+            }
+            stats.clustered = clustered.iter().filter(|&&i| objects.get(i as usize).is_some_and(displaced)).count() as u32;
+        }
+        stats
     }
 
     /// the street surface material, added once; its index.
@@ -1629,6 +1677,7 @@ pub struct QuarterPack {
 pub struct Uv0HeroLibrary {
     prefix: String,
     assets: HashMap<String, Uv0HeroAsset>,
+    displaced: HashMap<String, (u32, Uv0HeroAsset)>,
     texture_maps: Vec<eo_assets::kit::BakedMaps>,
     layer_cache: HashMap<String, usize>,
     /// `(material_table_index, relative_layer_index)` pairs owned by this library.
@@ -1640,6 +1689,7 @@ impl Uv0HeroLibrary {
         Self {
             prefix: prefix.into(),
             assets: HashMap::new(),
+            displaced: HashMap::new(),
             texture_maps: Vec::new(),
             layer_cache: HashMap::new(),
             uv0_materials: Vec::new(),
@@ -1690,6 +1740,7 @@ impl Uv0HeroLibrary {
             match eo_assets::park_models::load_glb_verified(&glb_path, len, sha) {
                 Ok(mesh) if !mesh.positions.is_empty() => {
                     lib.insert_mesh(key.clone(), mesh, thin_sheet, materials);
+                    lib.prepare_static_chart(key, materials);
                 }
                 Ok(_) => {
                     eprintln!("uv0 hero ({}): asset '{key}' is empty; skipping", lib.prefix);
@@ -1736,6 +1787,7 @@ impl Uv0HeroLibrary {
             materials: mat_ids,
             double_sided,
         };
+        self.displaced.remove(&key);
         self.assets.insert(key.clone(), asset);
         self.assets.get(&key).expect("inserted hero asset")
     }
@@ -2032,8 +2084,46 @@ impl Uv0HeroLibrary {
         materials: &mut MaterialTable,
         max_triangles: u32,
     ) -> Option<usize> {
-        use crate::cluster_geometry::submission::{displacement, opaque_material};
+        let (id, diced) = self.displaced_geometry(key, materials, max_triangles)?;
+        self.displaced.remove(key);
         let asset = self.assets.get_mut(key)?;
+        asset.materials[0] = id;
+        diced.install(&mut asset.mesh);
+        Some(asset.mesh.indices.len() / 3)
+    }
+
+    /// Keep the original material and geometry available for animated or
+    /// non-metric placements. Only one version is appended to the scene.
+    pub(crate) fn prepare_static_chart(&mut self, key: &str, materials: &mut MaterialTable) {
+        let h = &mut materials.height_charts;
+        let limit = h.per_asset.min(h.remaining);
+        if h.per_asset == 0 || self.displaced.contains_key(key) { return; }
+        let Some(asset) = self.assets.get(key) else { return };
+        if !asset.materials.iter().any(|&id| materials.gpu.get(id as usize)
+            .is_some_and(|g| g.flags & F_UV0_MAPS != 0 && g.params[3] < 0.))
+        {
+            return;
+        }
+        h.tagged += 1;
+        let original = asset.materials[0];
+        let Some((id, diced)) = self.displaced_geometry(key, materials, limit) else { return };
+        let mut mesh = eo_assets::park_models::ParkAssetMesh {
+            parts: self.assets[key].mesh.parts.clone(),
+            ..Default::default()
+        };
+        diced.install(&mut mesh);
+        materials.height_charts.remaining -= (mesh.indices.len() / 3) as u32;
+        materials.height_charts.rows.push(id);
+        self.displaced.insert(key.to_owned(), (original, Uv0HeroAsset {
+            mesh, materials: vec![id], double_sided: vec![false],
+        }));
+    }
+
+    fn displaced_geometry(
+        &mut self, key: &str, materials: &mut MaterialTable, max_triangles: u32,
+    ) -> Option<(u32, crate::cluster_geometry::submission::displacement::Diced)> {
+        use crate::cluster_geometry::submission::{displacement, opaque_material};
+        let asset = self.assets.get(key)?;
         let [original] = asset.materials.as_slice() else { return None };
         let original = *original;
         let mut gpu = *materials.gpu.get(original as usize)?;
@@ -2054,9 +2144,7 @@ impl Uv0HeroLibrary {
         materials.gpu.push(gpu);
         materials.names.push(name);
         self.uv0_materials.push((id, layer));
-        asset.materials[0] = id;
-        diced.install(&mut asset.mesh);
-        Some(asset.mesh.indices.len() / 3)
+        Some((id, diced))
     }
 
     /// Append one world-space instance of `key` into `scene`. Returns `false` if not loaded.
@@ -2088,7 +2176,7 @@ impl Uv0HeroLibrary {
         let lin = Mat3::from_rotation_y(placement.yaw_rad) * Mat3::from_diagonal(Vec3::from(placement.scale));
         let v_first = scene.vertices.len() as u32;
         let obj_first = scene.objects.len();
-        if !self.append_instance_transform(scene, materials, key, lin, Vec3::from(placement.pos), placement.kind, stats) {
+        if !self.append_placed(scene, materials, key, lin, Vec3::from(placement.pos), placement.kind, stats, extra_bounds.is_none()) {
             return None;
         }
         if let Some((eb_lo, eb_hi)) = extra_bounds {
@@ -2115,8 +2203,26 @@ impl Uv0HeroLibrary {
         kind: ObjectKind,
         stats: &mut Uv0HeroStats,
     ) -> bool {
-        let Some(asset) = self.assets.get(key) else {
+        self.append_placed(scene, materials, key, linear, translation, kind, stats, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append_placed(
+        &self, scene: &mut crate::scene::Scene, materials: &MaterialTable, key: &str, linear: Mat3,
+        translation: Vec3, kind: ObjectKind, stats: &mut Uv0HeroStats, still: bool,
+    ) -> bool {
+        let Some(original) = self.assets.get(key) else {
             return false;
+        };
+        let asset = if still && matches!(kind, ObjectKind::Model | ObjectKind::Landmark)
+            && let Some((source, chart)) = self.displaced.get(key)
+            && original.materials.as_slice() == [*source]
+            && linear.determinant() > 0.
+            && (linear.transpose() * linear).abs_diff_eq(Mat3::IDENTITY, 1e-5)
+        {
+            chart
+        } else {
+            original
         };
         let mesh = &asset.mesh;
         let n_verts = mesh.positions.len();

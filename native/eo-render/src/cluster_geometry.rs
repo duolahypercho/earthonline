@@ -124,6 +124,7 @@ impl GraphCook {
 #[derive(Default, Debug)]
 pub struct Cooked {
     pub(crate) graph: GraphCook,
+    pub displacement: crate::authored::DisplacementStats,
     /// Layout metadata. The shader choice is set at launch, outside the cache.
     pub page_report: PageReport,
     /// Pinned roots followed by the detail packets. Empty for index-only draws.
@@ -1147,6 +1148,7 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
     }
     let mut cooked = Cooked {
         graph: GraphCook::default(),
+        displacement: Default::default(),
         page_report: PageReport::default(),
         shared,
         packets,

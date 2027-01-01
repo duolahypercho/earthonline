@@ -80,6 +80,63 @@ fn nanite_displacement_budget_and_seams_retain_original_chart() {
     assert_eq!(lib.cook_displacement("whole", &mut materials, 8), None);
 }
 
+#[test]
+fn nanite_displacement_places_one_metric_surface_and_preserves_motion_and_scaled_instances() {
+    let mut library = Uv0HeroLibrary::new("loaded/");
+    let mut materials = MaterialTable::new();
+    let original = library.insert_mesh("step", chart(), false, &mut materials).materials[0];
+    library.prepare_static_chart("step", &mut materials);
+    assert!(!materials.displacement_stats(&[], &[]).requested);
+    materials.enable_height_charts(3125, 2048);
+    library.prepare_static_chart("step", &mut materials);
+    library.prepare_static_chart("step", &mut materials);
+    library.insert_mesh("exhausted", chart(), false, &mut materials);
+    library.prepare_static_chart("exhausted", &mut materials);
+    let mut untagged = chart();
+    untagged.materials[0].name = "stone".into();
+    library.insert_mesh("plain", untagged, false, &mut materials);
+    library.prepare_static_chart("plain", &mut materials);
+    let report = materials.displacement_stats(&[], &[]);
+    assert_eq!((report.tagged_assets, report.diced_assets), (2, 1));
+    assert_eq!(library.take_texture_maps().len(), 1);
+    library.bind_texture_layers(&mut materials, 8);
+    let mut scene = Scene {
+        vertices: vec![], indices: vec![], objects: vec![], stats: Default::default(),
+        world_min: [0.; 3], world_max: [0.; 3],
+    };
+    let mut stats = Uv0HeroStats::default();
+    let still = || Uv0HeroPlacement::new([0.; 3], 0.);
+    assert!(library.append_instance(&mut scene, &materials, "step", still(), &mut stats));
+    assert_eq!(scene.objects.len(), 1);
+    let o = scene.objects[0];
+    assert_ne!(o.material, original);
+    assert_eq!(materials.gpu[o.material as usize].layer, 8);
+    assert_eq!(materials.gpu[o.material as usize].params[3], 0.);
+    assert_eq!(o.index_count, 2048 * 3);
+    check_edges(&scene);
+    let at = Vec3::new(0.04, 0.3, 1.);
+    let point = trace(&scene, &scene.indices, at, -Vec3::Z).unwrap();
+    assert!((point.z + 0.032).abs() < 1e-5);
+    let mesh = crate::cluster_geometry::cook_camera_pages(
+        &scene.vertices, &scene.indices, &scene.objects, &[0], None, &[0], true,
+    ).unwrap();
+    assert!(mesh.page_report.nanite_lod && !mesh.pages.is_empty());
+    assert!(library.append_instance_with_bounds(
+        &mut scene, &materials, "step", still(), Some(([-1.; 3], [2.; 3])), &mut stats,
+    ).is_some());
+    assert!(library.append_instance(&mut scene, &materials, "step", still().with_scale([1., 2., 1.]), &mut stats));
+    for key in ["plain", "exhausted"] {
+        assert!(library.append_instance(&mut scene, &materials, key, still(), &mut stats));
+    }
+    assert_eq!(scene.objects.len(), 5);
+    assert!(scene.objects[1..].iter().all(|o| o.index_count == 6));
+    assert!(scene.objects[1..=2].iter().all(|o| o.material == original));
+    assert_eq!(materials.gpu[original as usize].layer, 8);
+    assert!(materials.gpu[original as usize].params[3] < 0.);
+    let stats = materials.displacement_stats(&scene.objects, &mesh.object_ids);
+    assert_eq!((stats.placed, stats.clustered, stats.placed_triangles), (1, 1, 2048));
+}
+
 // A true opaque ray hit. Optional shadow bounds restrict candidate triangles
 // to spans that can touch this projected point.
 fn trace(scene: &Scene, indices: &[u32], origin: Vec3, dir: Vec3) -> Option<Vec3> {

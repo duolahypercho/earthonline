@@ -3642,6 +3642,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     };
     authored.materials.gltf_materials = args.look.pbr.materials();
     authored.materials.gltf_factors_only = !args.look.pbr.maps();
+    cluster_scene::configure_height_charts(args, &launch, &mut authored.materials);
     authored.materials.gltf_transmission = args.look.pbr.has(eo_render::brdf::PbrFeatures::TRANSMISSION);
     laps.lap("load: city data, standards, authored prepare");
     let street_world = match street_job {

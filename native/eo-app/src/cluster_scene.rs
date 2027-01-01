@@ -50,6 +50,20 @@ const MAX_PARENTS: usize = 128;
 const MAX_INDICES: usize = 1_200_000;
 const CELL_M: f32 = 256.0;
 
+/// Match static camera ownership and keep the existing triangle reservation
+/// per selected parent. Untagged charts and ordinary views retain parallax.
+pub(crate) fn configure_height_charts(
+    args: &Args, raw: &[String], materials: &mut eo_render::authored::MaterialTable,
+) {
+    if args.multiply == 1 && args.geometry == Geometry::Virtual && crate::uv0_maps_enabled_in(raw)
+        && ["nanite-pages", "nanite-lod", "nanite-city"].iter().all(|k| crate::last_switch_in(raw, k) == Some(true))
+        && crate::last_switch_in(raw, "shared-geometry") != Some(false)
+        && crate::last_switch_in(raw, "virtual-geometry") != Some(false)
+    {
+        materials.enable_height_charts((MAX_INDICES / MAX_PARENTS / 3) as u32, (MAX_INDICES / 3) as u32);
+    }
+}
+
 fn cell_center(eye: [f32; 2]) -> [f32; 2] {
     eye.map(|v| ((v / CELL_M).floor() + 0.5) * CELL_M)
 }
@@ -330,6 +344,10 @@ pub(crate) fn prepare(
             cooked_parents: cooked.object_ids.clone(),
         });
     }
+    let active = cooked.page_report.nanite_lod && shared;
+    cooked.displacement = world.authored.materials.displacement_stats(
+        &s.objects, if active { &cooked.object_ids } else { &[] },
+    );
     cooked.stream_kit = Some(cluster_geometry::KitConfig {
         // Preserve the request through adapter selection. ClusterDraw
         // records any fallback before publishing the effective cook config.
@@ -348,7 +366,18 @@ pub(crate) fn prepare(
 
 pub(crate) fn page_status(s: &eo_render::cluster_draw::ClusterStats) -> Value {
     let p = s.page_report;
+    let d = s.displacement;
+    let displacement = if !d.requested { "disabled" }
+        else if d.tagged_assets == 0 { "no_height_charts" }
+        else if d.diced_assets == 0 { "unsupported_or_over_budget" }
+        else if d.placed == 0 { "no_static_placement" }
+        else if d.clustered == 0 { "ordinary_draw" }
+        else { "shared_hierarchy" };
     json!({
+        "displacement": {
+            "state": displacement, "tagged_assets": d.tagged_assets, "diced_assets": d.diced_assets,
+            "placed": d.placed, "triangles": d.placed_triangles, "clustered": d.clustered,
+        },
         "nanite_lod": p.nanite_lod, "nanite_groups":p.nanite_groups, "requested": p.requested, "applied": p.applied, "fallback": p.fallback,
         "original_pages": if p.requested { p.original_pages } else { s.pages as usize },
         "effective_pages": s.pages, "shared_pool_slots": s.slots,
@@ -423,6 +452,26 @@ pub fn stats(r: &eo_render::Renderer) -> Option<Value> {
 mod tests {
     use super::*;
     use scene::GpuObject;
+
+    #[test]
+    fn nanite_displacement_respects_camera_and_uv0_owner_gates() {
+        let status = |flags: &[&str]| {
+            let raw: Vec<_> = flags.iter().map(|s| s.to_string()).collect();
+            let mut table = eo_render::authored::MaterialTable::new();
+            configure_height_charts(&crate::parse_args_from(&raw).unwrap(), &raw, &mut table);
+            let mut stats = eo_render::cluster_draw::ClusterStats::default();
+            stats.displacement = table.displacement_stats(&[], &[]);
+            page_status(&stats)["displacement"]["state"].clone()
+        };
+        let mut raw = vec!["--bench", "--nanite-pages", "--nanite-lod", "--nanite-city"];
+        assert_eq!(status(&raw), "no_height_charts");
+        for flag in ["--no-nanite-city", "--no-nanite-pages", "--no-nanite-lod", "--no-shared-geometry",
+            "--no-virtual-geometry", "--cluster-geometry", "--no-uv0-maps"] {
+            raw.push(flag);
+            assert_eq!(status(&raw), "disabled", "{flag}");
+            raw.pop();
+        }
+    }
 
     #[test]
     fn nanite_foliage_respects_all_launch_gates() {
