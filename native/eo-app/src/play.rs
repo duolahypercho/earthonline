@@ -5606,7 +5606,7 @@ mod window {
             #[cfg(unix)]
             if state == ElementState::Pressed && !self.paused && !self.clipper_kiosk_open
                 && !self.photo.as_ref().is_some_and(|p| p.on)
-                && self.live.as_mut().is_some_and(|live| live.key(code, repeat))
+                && self.live.as_mut().is_some_and(|live| live.window_key(code, repeat, self.looking))
             {
                 self.set_looking(false);
                 return;
@@ -5980,7 +5980,8 @@ mod window {
         #[cfg(unix)]
         fn editor_pointer(&mut self, wheel: Option<f64>) -> bool {
             use eo_ui::photo::EditorProject;
-            if self.paused || self.clipper_kiosk_open || self.photo.as_ref().is_some_and(|p| p.on) {
+            // The last free cursor position may still be over a control while looking around.
+            if self.looking || self.paused || self.clipper_kiosk_open || self.photo.as_ref().is_some_and(|p| p.on) {
                 return false;
             }
             let (Some(live), Some(g)) = (self.live.as_mut(), self.gfx.as_ref()) else {
@@ -7725,6 +7726,12 @@ mod window {
                 self.player_ms_max = 0.0;
                 self.player_ms_sum = 0.0;
                 self.fps_t = Instant::now();
+            }
+            #[cfg(unix)]
+            if self.live.as_mut().is_some_and(live::Session::take_look_return)
+                && !self.paused && !self.clipper_kiosk_open && !photo_on && !self.looking
+            {
+                self.set_looking(true);
             }
             for ev in clipper_events.into_iter().flatten() {
                 match ev {

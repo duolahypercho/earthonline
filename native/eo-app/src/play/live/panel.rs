@@ -152,6 +152,7 @@ pub(super) struct Drawer {
     pointer: VecDeque<PointerAction>,
     displayed: Option<RowIntent>,
     check_step: usize,
+    look: LookReturn,
     pub(super) launch: launch::Launch,
     /// The `.glb` chosen for "Import car".
     pub car_file: Option<std::path::PathBuf>,
@@ -211,6 +212,16 @@ fn local_id(scene: &Scene, kind: &str) -> String {
     }
 }
 
+/// Only a local window gesture can give control back to the mouse.
+/// A remote close, a cancelled key or a lost window must never grab it.
+#[derive(Default, Copy, Clone, PartialEq, Eq)]
+enum LookReturn {
+    #[default]
+    None,
+    Editing,
+    LocalClose,
+}
+
 impl Drawer {
     pub(super) fn new() -> Self {
         Self { distance: 9, ..Default::default() }
@@ -231,7 +242,11 @@ impl Drawer {
             // A pending pointer belongs to the page that was actually drawn.
             self.pointer.clear();
             if closed {
+                let resume = self.look == LookReturn::Editing;
                 self.cancel_input();
+                if resume {
+                    self.look = LookReturn::LocalClose;
+                }
             }
             return;
         }
@@ -242,7 +257,24 @@ impl Drawer {
         }
     }
 
+    fn window_edit(&mut self, looking: bool) {
+        if looking {
+            self.look = LookReturn::Editing;
+        }
+    }
+
+    fn take_look_return(&mut self, open: bool) -> bool {
+        if open {
+            if self.look == LookReturn::LocalClose {
+                self.look = LookReturn::Editing;
+            }
+            return false;
+        }
+        std::mem::take(&mut self.look) == LookReturn::LocalClose
+    }
+
     pub(super) fn cancel_input(&mut self) {
+        self.look = LookReturn::None;
         self.keys.clear();
         self.pointer.clear();
     }
@@ -520,7 +552,19 @@ impl Session {
         self.drawer.cancel_input();
     }
 
-    pub(in crate::play) fn key(&mut self, key: KeyCode, repeat: bool) -> bool {
+    pub(in crate::play) fn window_key(&mut self, key: KeyCode, repeat: bool, looking: bool) -> bool {
+        if !self.key(key, repeat) {
+            return false;
+        }
+        self.drawer.window_edit(looking);
+        true
+    }
+
+    pub(in crate::play) fn take_look_return(&mut self) -> bool {
+        self.drawer.take_look_return(self.drawer.page(&self.scene).is_some())
+    }
+
+    fn key(&mut self, key: KeyCode, repeat: bool) -> bool {
         if key == KeyCode::Escape && !repeat && self.previews.as_mut().is_some_and(|p| p.hide()) {
             return true;
         }
@@ -1040,6 +1084,33 @@ mod tests {
         assert_eq!(stale.selection, None);
         assert_eq!(cycle_key(&scene.objects, drawer.object.as_deref(), 1).as_deref(), Some("object.earlier"));
         assert!(scene.objects.contains_key("object.earlier"));
+    }
+
+    #[test]
+    fn editor_only_returns_mouse_look_after_a_committed_local_close() {
+        let mut drawer = Drawer::new();
+        let close = |d: &mut Drawer| d.after_edit("", "panel".into(), true);
+        drawer.window_edit(true);
+        assert!(!drawer.take_look_return(true));
+        drawer.window_edit(false);
+        close(&mut drawer);
+        assert!(drawer.take_look_return(false));
+        assert!(!drawer.take_look_return(false));
+        // A cursor that was already free stays free.
+        drawer.window_edit(false);
+        close(&mut drawer);
+        assert!(!drawer.take_look_return(false));
+        drawer.window_edit(true);
+        drawer.cancel_input();
+        close(&mut drawer);
+        assert!(!drawer.take_look_return(false));
+        // Another session can close the panel or reopen it before presentation.
+        drawer.window_edit(true);
+        assert!(!drawer.take_look_return(false));
+        drawer.window_edit(true);
+        close(&mut drawer);
+        assert!(!drawer.take_look_return(true));
+        assert!(!drawer.take_look_return(false));
     }
 
     #[test]
