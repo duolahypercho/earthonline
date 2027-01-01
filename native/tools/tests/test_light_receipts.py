@@ -161,6 +161,28 @@ class LightingReceipts(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check.verify(self.on)
 
+    def test_active_di_needs_its_output_layer_even_if_the_saved_input_is_valid(self):
+        shot = json.loads(self.path.read_text())
+        layer = shot["light_samples"]["layers"].pop("restir_diffuse")
+        masks = shot["direct_lighting"]["receiver_probes"]
+        masks["nonzero_di_texel"] = None
+        save(self.path, shot)
+        with self.assertRaisesRegex(ValueError, "active DI missing restir_diffuse at frame 144"):
+            check.verify(self.on)
+        for patch in layer["patches"]:
+            patch["rgba"] = [0, 0, 0, 1]
+        shot["light_samples"]["layers"]["restir_diffuse"] = layer
+        save(self.path, shot)
+        with self.assertRaisesRegex(ValueError, "wrong receiver mask nonzero_di_texel"):
+            check.verify(self.on)
+        masks["nonzero_di_texel"] = 0
+        save(self.path, shot)
+        result = check.verify(self.on)["poses"][1]["shot"]
+        self.assertEqual(result["lights"]["receiver_masks"]["nonzero_di_texel"], 0)
+        replace(self.off / "shop.json", lambda r: r["light_samples"]["layers"].update(restir_diffuse=layer))
+        with self.assertRaisesRegex(ValueError, "stale restir_diffuse on inactive DI frame"):
+            check.verify(self.off)
+
     def test_corrupt_linear_payload_and_stale_di(self):
         path = self.on / "street.scene.pfm"
         old = path.read_bytes()

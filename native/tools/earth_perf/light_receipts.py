@@ -130,9 +130,12 @@ def probes(samples, masks, size, frame, active):
     require(samples["frame"] == masks["frame"] == frame, "light probe frame")
     layers = samples["layers"]
     require("resolved" in layers, "missing resolved probes")
-    require(("restir_diffuse" in layers) == active, "stale or missing DI layer")
     if active:
+        require("restir_diffuse" in layers,
+                f"active DI missing restir_diffuse at frame {frame}. Saved inputs cannot verify output.")
         require("normal" in layers and "diffuse_factor" in layers, "missing DI receiver layers")
+    else:
+        require("restir_diffuse" not in layers, f"stale restir_diffuse on inactive DI frame {frame}")
     for name in ("resolved", "normal", "diffuse_factor", "restir_diffuse"):
         if name not in layers:
             continue
