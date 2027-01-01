@@ -9823,6 +9823,7 @@ impl LookGpu {
                 bytes[col * 4..col * 4 + 4].copy_from_slice(&cas.view_proj[col]);
             }
             bytes[16] = copy_step;
+            bytes[19] = p.terrain as f32; // VSM caster coverage, also used by masked agent atlases
             queue.write_buffer(&self.view_buf, c as u64 * VIEW_STRIDE, bytemuck::cast_slice(&bytes));
         }
     }

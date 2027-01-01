@@ -1140,3 +1140,90 @@ fn standalone_direct_frame(ctx: &GpuContext, opts: LookOptions, hair: bool) {
     assert_eq!(outside["fallback_reason"], "unsupported_view");
     assert_eq!(draw(1.)["vehicles"]["owner"], "megalights");
 }
+
+#[test]
+#[ignore = "requires a GPU with depth texture copies"]
+fn virtual_shadow_actor_atlas_mask_uses_current_pose_and_rolls_back_gpu() {
+    let options = crate::GpuOptions::default();
+    let ctx = GpuContext::new(GpuContext::create_instance(&options), None, options).expect("GPU adapter");
+    let opts = LookOptions { virtual_shadow_maps: true, shadow_map: 2048, ao: false, ..Default::default() };
+    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+        with_hero_features(HeroPeopleFeatures::NONE, || actor_atlas_shadow(&ctx, opts))
+    });
+}
+
+fn actor_atlas_shadow(ctx: &GpuContext, opts: LookOptions) {
+    let d = &ctx.device;
+    let q = &ctx.queue;
+    let verts = [[-12., 0., -12.], [-12., 0., 12.], [12., 0., 12.], [12., 0., -12.]]
+        .map(|pos| Vertex { pos, normal: 0x00007f00, color: 0xff808080 });
+    let ground = GpuObject::new(ObjectKind::Terrain, [-12., -0.01, -12.], [12., 0., 12.], 0, 6, 0);
+    let mut r = Renderer::from_parts(ctx, &verts, &[0, 1, 2, 2, 3, 0], &[ground], wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+    let mut lib = people_receiver_library();
+    // Left half of the unit-wide skinned card is transparent.
+    for (i, pixel) in lib.atlases[0].maps[0].chunks_exact_mut(4).enumerate() {
+        if i % 4 < 2 { pixel[3] = 0; }
+    }
+    r.attach_agents(ctx, &lib).unwrap();
+    r.look.set_time_of_day(12.);
+    let gpu = r.agents.get().unwrap();
+    let cam = Camera::new(Vec3::new(0., 1., 2.), 0., 0., 1.);
+    let size = wgpu::Extent3d { width: 128, height: 128, depth_or_array_layers: 1 };
+    let shadow = d.create_texture(&wgpu::TextureDescriptor {
+        label: None, size, mip_level_count: 1, sample_count: 1,
+        dimension: wgpu::TextureDimension::D2, format: crate::look::SHADOW_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = shadow.create_view(&Default::default());
+    let read = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size: 256 * 128, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    for (pages, x) in [(false, 0.), (true, -0.25), (true, 0.25), (false, 0.)] {
+        r.look.set_options(d, LookOptions { virtual_shadow_maps: pages, sky: r.look.options.sky, ..opts });
+        let person = GpuAgent {
+            model: 1, flags: AGENT_PLAYER, scale: 1., pos: [x, 0., 0.], rot: [0., 0., 0., 1.],
+            color: u32::MAX, ..Default::default()
+        };
+        assert_eq!(gpu.upload(q, &[person]), 1);
+        assert_eq!(gpu.upload_hero_player(q, &lib.bones[3..]), 96);
+        r.update(q, &cam);
+        let mut enc = d.create_command_encoder(&Default::default());
+        r.look.encode_shadows(&mut enc, &r.vertex_buf, &r.index_buf, None);
+        gpu.encode(&mut enc, &r.look);
+        q.submit([enc.finish()]);
+        assert!(gpu.shadow_atlas_active());
+        // Use the real C0 list and its current feature bits. Replace only
+        // the projection to give each texel an exact world-space oracle.
+        let vp = [1f32, 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0., 0., -1., 0.5, 1.];
+        q.write_buffer(r.look.shadow_view_buffer(), 0, bytemuck::cast_slice(&vp));
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("actor mask"), color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &view, stencil_ops: None, depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.), store: wgpu::StoreOp::Store,
+                    }),
+                }),
+                timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
+            });
+            gpu.draw_page_shadow(&mut pass, None, 0, &r.look);
+        }
+        enc.copy_texture_to_buffer(wgpu::TexelCopyTextureInfo {
+            texture: &shadow, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::DepthOnly,
+        }, wgpu::TexelCopyBufferInfo { buffer: &read, layout: wgpu::TexelCopyBufferLayout {
+            offset: 0, bytes_per_row: Some(256), rows_per_image: Some(128),
+        }}, size);
+        q.submit([enc.finish()]);
+        let values: Vec<u16> = bytemuck::pod_collect_to_vec(&read_mapped(ctx, &read).unwrap());
+        let row = &values[64 * 128..65 * 128];
+        for (i, &value) in row.iter().enumerate() {
+            let u = (i as f32 + 0.5) / 64. - 1. - x + 0.5;
+            assert_eq!(value < u16::MAX, (0.0..1.0).contains(&u) && (!pages || u >= 0.5),
+                "pages={pages} x={x} column={i} u={u} depth={value}");
+        }
+        eprintln!("actor shadow pages={pages} x={x} covered={}", row.iter().filter(|&&d| d < u16::MAX).count());
+    }
+}

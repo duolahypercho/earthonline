@@ -2203,6 +2203,7 @@ pub struct AgentsGpu {
     cc0_run: AtomicU32,
     data_bg: wgpu::BindGroup,
     view_bg: wgpu::BindGroup,
+    shadow_atlas: Option<wgpu::BindGroup>,
     opaque: wgpu::RenderPipeline,
     /// Vehicle prefix, followed optionally by proven opaque person ranges.
     receiver: Option<wgpu::RenderPipeline>,
@@ -3678,6 +3679,24 @@ impl AgentsGpu {
             label: Some("agent-shadow-view-bgl"),
             entries: &[entry(0, wgpu::ShaderStages::VERTEX, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: None })],
         });
+        // Reuse the colour pass's material records, albedo array and
+        // sampler. The shadow pass has no use for its other bindings.
+        let shadow_atlas_layout = (sf.virtual_shadow_maps && !lib.atlases.is_empty() && atlas_side).then(|| {
+            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("agent-shadow-atlas-layout"),
+                entries: &[entry(0, fs, sbuf(true)), tex(1),
+                    entry(2, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering))],
+            })
+        });
+        let shadow_atlas = shadow_atlas_layout.as_ref().map(|layout| {
+            d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("agent-shadow-atlas"),
+                layout,
+                entries: &[bge(0, &materials),
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&draw_parts.kit[0]) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) }],
+            })
+        });
         // (`--car-contact`) the cars' occlusion of the street, appended only with the switch on.
         let cars_contact_on = look.options.car_contact > 0;
         // (`--people-depth-contact`) the people's ground contact in the same pass, on its depth
@@ -3979,7 +3998,7 @@ impl AgentsGpu {
                     let shadow_module = crate::pipeline_threads::module(&d, Some("agents_shadow.wgsl"), &shadow_src);
                     let shadow_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("agent-shadow-layout"),
-                        bind_group_layouts: &[Some(&view_bgl), None, Some(&data_bgl)],
+                        bind_group_layouts: &[Some(&view_bgl), shadow_atlas_layout.as_ref(), Some(&data_bgl)],
                         immediate_size: 0,
                     });
                     let shadow_with = |label: &str, bias: wgpu::DepthBiasState| {
@@ -3988,7 +4007,7 @@ impl AgentsGpu {
                             layout: Some(&shadow_layout),
                             vertex: wgpu::VertexState {
                                 module: &shadow_module,
-                                entry_point: Some("agent_shadow_vs"),
+                                entry_point: Some(if shadow_atlas_layout.is_some() { "agent_shadow_atlas_vs" } else { "agent_shadow_vs" }),
                                 compilation_options: Default::default(),
                                 buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })],
                             },
@@ -4001,7 +4020,12 @@ impl AgentsGpu {
                                 bias,
                             }),
                             multisample: Default::default(),
-                            fragment: None,
+                            fragment: shadow_atlas_layout.as_ref().map(|_| wgpu::FragmentState {
+                                module: &shadow_module,
+                                entry_point: Some("agent_shadow_atlas_fs"),
+                                compilation_options: Default::default(),
+                                targets: &[],
+                            }),
                             multiview_mask: None,
                             cache: None,
                         })
@@ -4279,6 +4303,7 @@ impl AgentsGpu {
             cc0_run: AtomicU32::new(0),
             data_bg,
             view_bg,
+            shadow_atlas,
             preview_variant: (people, !atlas_side),
             opaque,
             receiver,
@@ -5370,6 +5395,10 @@ impl AgentsGpu {
         }
     }
 
+    pub(crate) fn shadow_atlas_active(&self) -> bool {
+        self.shadow_atlas.is_some() && self.active.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn draw_shadow_view(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, view: usize, look: &LookGpu) {
         self.draw_shadow_list(pass, c, view, look, None);
     }
@@ -5398,6 +5427,7 @@ impl AgentsGpu {
         let shadow_pipe = if look.options.shadow_slope_bias || look.options.stable_car_shadows || look.options.z_stabilize { &self.shadow_sloped } else { &self.shadow };
         pass.set_pipeline(shadow_pipe);
         pass.set_bind_group(0, &self.view_bg, &[(view as u64 * 256) as u32]);
+        if let Some(atlas) = &self.shadow_atlas { pass.set_bind_group(1, atlas, &[]); }
         pass.set_bind_group(2, &self.data_bg, &[]);
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
         pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);

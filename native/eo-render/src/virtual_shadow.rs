@@ -547,6 +547,8 @@ impl Renderer {
         stats["overflow_receipt"] = pages.overflow_receipt(maps.owner)
             .unwrap_or(serde_json::Value::Null);
         drop(state);
+        stats["agent_atlas_mask"] = (stats["active"] == true
+            && self.agents.get().is_some_and(|a| a.shadow_atlas_active())).into();
         stats["allocated"] = true.into();
         stats["atlas_bytes"] = (2 * u64::from(self.look.options.shadow_map).pow(2)).into();
         stats["tile_px"] = maps.tile.into();
@@ -680,6 +682,7 @@ impl Renderer {
             views[i][..16].copy_from_slice(&view.as_flattened()[..]);
             views[i][16] = frame.copy_step;
             views[i][17] = u32::from(page.redraw) as f32;
+            views[i][19] = 1.; // posed atlas visibility applies even when the static half was kept
         }
         drop(held);
         views[0][18] = u32::from(self.compact) as f32;
