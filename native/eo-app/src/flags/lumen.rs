@@ -309,6 +309,7 @@ pub(super) fn state(r: &Renderer) -> Value {
         "history": r.lumen_history_report(),
         "gi_contact":eo_render::gi_contact::status(gi, compiled.light_field, current_probes),
         "probe_sampling":rt_gi::lumen_probe_sampling_status(gi, current_probes),
+        "world_cache":rt_gi::lumen_world_cache_status(gi, current_probes),
         "final_gather":rt_gi::lumen_final_gather_status(gi,cache.is_some_and(|c| c.lumen_radiance_cache_active()),
             compiled.light_field,gi.map(|g|g.stats().traced_frames)),
         "radiance_coverage": cache.filter(|c| c.lumen_radiance_cache_active()

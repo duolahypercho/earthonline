@@ -59,6 +59,7 @@ pub use lumen::jitter::SWITCHES as PROBE_DIRECTION_JITTER_SWITCHES;
 pub use lumen::jitter::R2_SWITCHES as PROBE_DIRECTION_R2_SWITCHES;
 pub use lumen::probe_filter::SWITCHES as PROBE_SPATIAL_FILTER_SWITCHES;
 pub use lumen::probe_filter::lumen_probe_sampling_status;
+pub use lumen::hit_cache::lumen_world_cache_status;
 pub use lumen::aim::SWITCHES as PROBE_AIM_RAYS_SWITCHES;
 pub use lumen::aim::status as probe_aim_status;
 pub use lumen::speed::{hit_cache_in, FALLBACK_LIST_SWITCHES, HIT_CACHE_SWITCHES, HIT_REGIONS_SWITCHES, LIST_ONCE_SWITCHES, PROBE_CULL_SWITCHES,
@@ -1227,7 +1228,10 @@ impl RtGi {
         // The native cache already read the freshly captured cards earlier in this encoder.
         if !self.native_cache || cache.is_none() { scene.refresh_lumen_surface_cache(enc, probe_ts); }
         if let Some(cells) = self.hit_cells.as_ref().filter(|c| c.active()) {
-            cells.begin(enc, st.frame);
+            // Only the native cache has a separate static identity. Its
+            // other generation words also change on ordinary actor motion.
+            let owner = self.native_cache.then(|| scene.lumen_generation().1.0);
+            cells.begin_world(enc, st.frame, owner);
             cells.bounce(&self.device, &self.queue, enc);
             if crate::light_by_cause::launched() {
                 let sun = crate::radiance_cache::LightingSnapshot::from_look(look, Vec3::ZERO, false).sun_dir;

@@ -433,3 +433,31 @@ fn lumen_world_cache_cold_warm_and_cut_gpu() {
         eprintln!("world cache cold {cold:?}, warm {warm}/{full} hits lit over 8 frames, reset {:?}", counts(&reset));
     });
 }
+
+#[test]
+fn lumen_world_cache_rejects_an_edited_static_owner_gpu() {
+    play(false, 0., |p| {
+        use wgpu::BufferUsages as U;
+        let gi = p.gather(Some(TestMode::Cells));
+        let cells = gi.hit_cells().unwrap();
+        let sample = p.ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hit cell witness"), size: 8,
+            usage: U::COPY_DST | U::COPY_SRC, mapped_at_creation: false,
+        });
+        let begin = |frame, owner| {
+            let mut enc = p.ctx.device.create_command_encoder(&Default::default());
+            cells.begin_world(&mut enc, frame, Some(owner));
+            for (i, table) in cells.table().iter().enumerate() {
+                enc.copy_buffer_to_buffer(table, 0, &sample, 4 * i as u64, 4);
+            }
+            p.ctx.queue.submit([enc.finish()]);
+            read_buffer(&p.ctx, &sample)
+        };
+        assert_eq!(begin(1, 7), [0; 8]);
+        for table in cells.table() {
+            p.ctx.queue.write_buffer(table, 0, &[1; 4]);
+        }
+        assert_eq!(begin(2, 7), [1; 8]);
+        assert_eq!(begin(3, 8), [0; 8]);
+    });
+}

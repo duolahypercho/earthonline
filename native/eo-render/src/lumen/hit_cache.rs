@@ -393,6 +393,66 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
 
 // ---- pipelines and buffers ----
 
+#[derive(Default)]
+struct World {
+    owner: Option<u64>,
+    reset: Option<&'static str>,
+    written: bool,
+    cold: u64,
+    warm: u64,
+}
+
+impl World {
+    fn begin(&mut self, previous: u32, frame: u32, owner: Option<u64>) -> Option<&'static str> {
+        self.reset = if frame == 1 { Some("first frame") }
+            else if previous.wrapping_add(1) != frame { Some("frame gap") }
+            else if owner != self.owner { Some("static scene changed") }
+            else { None };
+        self.owner = owner;
+        self.written = false;
+        self.reset
+    }
+
+    fn submitted(&mut self) {
+        if self.written { return; }
+        self.written = true;
+        if self.reset.is_some() { self.cold += 1; } else { self.warm += 1; }
+    }
+}
+
+/// Table continuity and actual probe kernel dispatch, separate from a
+/// hit rate. A retained table may contain no matching cells for this view.
+pub fn lumen_world_cache_status(gi: Option<&super::super::RtGi>, current_view: bool) -> serde_json::Value {
+    let cells = gi.and_then(|g| g.hit_cells());
+    let requested = cells.map_or_else(|| Experiment::hit_cache().active(), |c| c.active());
+    let record = gi.filter(|_| current_view).and_then(|g| {
+        let st = g.state.lock().unwrap();
+        let last = st.last_probes?;
+        Some((st.frame, last.waves, st.stats.lit_rays))
+    });
+    let state = cells.map(|c| c.world.lock().unwrap());
+    let written = cells.zip(state.as_ref()).is_some_and(|(c, w)| {
+        w.written && record.is_some_and(|(frame, _, _)| frame == c.last.load(Ordering::Relaxed))
+    });
+    let reason = if !requested && !written { Some("not requested") }
+        else if gi.is_some_and(|g| g.lumen_lite_active()) { Some("Lumen Lite owns diffuse GI") }
+        else if !gi.is_some_and(|g| g.lumen_screen_probes_active()) { Some("screen probes unavailable") }
+        else if cells.is_none() { Some("requires the radiance cache, light field and storable ray waves") }
+        else if record.is_none() { Some("no probe gather for this view") }
+        else if !record.is_some_and(|(_, waves, _)| waves) { Some("ray waves unavailable") }
+        else if !written { Some("probe hit lighting skipped") }
+        else { None };
+    serde_json::json!({
+        "requested":requested, "compiled":cells.is_some(), "active":written, "reason":reason,
+        "static_generation":state.as_ref().and_then(|w| w.owner),
+        "reset":state.as_ref().filter(|_| written).and_then(|w| w.reset),
+        "cold_frames":state.as_ref().map(|w| w.cold),
+        "warm_frames":state.as_ref().map(|w| w.warm),
+        "full_lighting":record.filter(|_| written).map(|(_,_,lit)|lit),
+        "scope":"Uniform hit-cell dispatches over the pass lifetime. Warm means retained table. Recent full lighting counts are [hits, misses] for probes then listed receivers."
+    })
+}
+
 /// The cells, which every set of rays fills and reads.
 pub(crate) struct Cells {
     experiment: Experiment,
@@ -403,6 +463,7 @@ pub(crate) struct Cells {
     regions: Option<Regions>,
     /// The last frame that used them.
     last: AtomicU32,
+    world: std::sync::Mutex<World>,
     /// Whether `begin` is encoded and no later pass asked yet.
     begun: AtomicBool,
 }
@@ -435,6 +496,7 @@ impl Cells {
             cells: words("Lumen hit cells", 32),
             regions: Some(Experiment::hit_regions()).filter(|e| e.build()).map(|e| Regions::new(d, e)),
             last: AtomicU32::new(0),
+            world: Default::default(),
             begun: AtomicBool::new(false),
         }))
     }
@@ -460,16 +522,22 @@ impl Cells {
 
     /// Encode once a frame, before the first pass that uses the cells. They
     /// start empty after a cut or a frame without them.
+    #[cfg(test)]
     pub(crate) fn begin(&self, enc: &mut wgpu::CommandEncoder, frame: u32) {
+        self.begin_world(enc, frame, None);
+    }
+
+    pub(crate) fn begin_world(&self, enc: &mut wgpu::CommandEncoder, frame: u32, owner: Option<u64>) {
         enc.clear_buffer(&self.claims, 0, None);
-        let emptied = self.last.swap(frame, Ordering::Relaxed).wrapping_add(1) != frame || frame == 1;
-        if emptied {
+        let previous = self.last.swap(frame, Ordering::Relaxed);
+        let reset = self.world.lock().unwrap().begin(previous, frame, owner);
+        if let Some(reason) = reset {
             enc.clear_buffer(&self.tags, 0, Some(4 * u64::from(CELL_COUNT)));
             enc.clear_buffer(&self.cells, 0, None);
-            crate::cache_log::note("hit_cells", if frame == 1 { "first frame" } else { "frame gap" }, u64::from(CELL_COUNT));
+            crate::cache_log::note("hit_cells", reason, u64::from(CELL_COUNT));
         }
         if let Some(regions) = &self.regions {
-            regions.begin(enc, emptied);
+            regions.begin(enc, reset.is_some());
         }
         self.begun.store(true, Ordering::Relaxed);
     }
@@ -674,6 +742,9 @@ impl Kernels {
     /// Every kernel after the one that traced the rays, with groups 0, 1 and 3
     /// already set. `rays` holds the groups that the set's rays take.
     pub(crate) fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, t: &Targets, parity: usize, rays: &wgpu::Buffer) {
+        if self.name == PROBES.name {
+            self.cells.world.lock().unwrap().submitted();
+        }
         const SWEEP: usize = 5;
         if self.pipelines.len() > SWEEP + 2 {
             // the verdicts on the last frames, before this frame's rays ask
@@ -756,4 +827,19 @@ pub(crate) fn with_test_mode<R>(mode: TestMode, body: impl FnOnce() -> R) -> R {
     }
     let _restore = Restore(MODE.with(|s| s.replace(Some(mode))));
     body()
+}
+
+#[test]
+fn lumen_world_cache_counts_only_dispatched_frames() {
+    let mut world = World::default();
+    assert!(world.begin(0, 1, Some(10)).is_some());
+    world.submitted();
+    world.submitted();
+    assert!(world.begin(1, 2, Some(10)).is_none());
+    world.submitted();
+    assert!(world.begin(2, 3, Some(11)).is_some());
+    world.submitted();
+    assert!(world.begin(3, 5, Some(11)).is_some());
+    assert!(!world.written);
+    assert_eq!((world.cold, world.warm), (2, 1));
 }
