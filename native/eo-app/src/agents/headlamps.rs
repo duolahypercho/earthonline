@@ -131,6 +131,16 @@ fn matches_body(car: Body, gpu: &GpuAgent) -> bool {
         && (yaw - car.heading).sin().abs() < 1e-4 && (yaw - car.heading).cos() > 0.
 }
 
+/// Match AgentsGpu's model upload. Only the car-lamps shader variant bakes
+/// lens coordinates into the wheels. Other variants use the original wheels.
+pub(super) fn uploaded_lamp_models(lib: &eo_agents::library::Library) -> std::borrow::Cow<'_, [GpuModel]> {
+    if eo_render::look::shader_features().car_lamps {
+        std::borrow::Cow::Owned(lib.models_with_rear_lamps())
+    } else {
+        std::borrow::Cow::Borrowed(&lib.models)
+    }
+}
+
 // Independently check the two origins of ls_headlamps and the undipped
 // atlas axis. All three must belong to this same resolved draw record.
 pub(super) fn matches_tile(agent: &GpuAgent, model: &GpuModel, heads: [[f32; 3]; 2], axis: [f32; 3]) -> bool {
@@ -188,7 +198,7 @@ impl AgentRuntime {
         let lens = self.on_foot_player.is_none() && self.driver_eye.is_none()
             && self.opts.crowd && !self.opts.npc.any_hero() && eo_landmarks::features::corridor_plaza_arch();
         let ordered = !self.hide_people && self.hide_near.is_empty() && !lens && self.stolen_sim_vehicles.is_empty();
-        let lit = self.lib.as_ref().map_or_else(Vec::new, |l| l.models_with_rear_lamps()); // as the GPU has them
+        let lit = self.lib.as_ref().map(|l| uploaded_lamp_models(l)).unwrap_or_default();
         let published = Published {
             feed: self.last.as_ref(), sequence: self.current_headlamp_sequence(), taken: self.feed_taken,
             step: self.last_steps, corridor_step: self.last_corridor_steps, time: self.sim_time,
@@ -284,6 +294,35 @@ pub(crate) fn finish_report(atlas: &mut Value) {
 mod tests {
     use super::*;
     use eo_sim::output::{AgentBuffer, AgentInstance, CorridorInstance};
+
+    #[test]
+    fn headlamp_owner_matches_only_the_uploaded_lens_variant() {
+        use eo_agents::{AgentMaterial, AgentVertex, GpuMesh, M_HEAD, library::Library};
+        use eo_render::look::{ShaderFeatures, with_shader_features};
+        let mut lib = Library::default();
+        let mut model = GpuModel { class: eo_agents::CLASS_VEHICLE, ..Default::default() };
+        model.wheel[0] = [1., 0.32, 1.2, 0.];
+        lib.models.push(model);
+        lib.meshes.push(GpuMesh { index_count: 6, ..Default::default() });
+        lib.materials.push(AgentMaterial { flags: M_HEAD, ..Default::default() });
+        for sign in [-1., 1.] {
+            for (x, y) in [(0.6, 0.7), (0.8, 0.7), (0.7, 1.)] {
+                lib.vertices.push(AgentVertex { pos: [sign * x, y, 2.5], ..Default::default() });
+            }
+        }
+        lib.indices.extend(0..6);
+        let agent = GpuAgent { scale: 1., rot: Quat::IDENTITY.to_array(), ..Default::default() };
+        let wheels = [[0.78, 0.6, 2.], [-0.78, 0.6, 2.]];
+        let lenses = [[0.7, 0.8, 2.5], [-0.7, 0.8, 2.5]];
+        for car_lamps in [false, true] {
+            with_shader_features(ShaderFeatures { car_lamps, ..ShaderFeatures::ALL }, || {
+                let uploaded = uploaded_lamp_models(&lib);
+                let matches = |heads| matches_tile(&agent, &uploaded[0], heads, Vec3::Z.to_array());
+                assert_eq!(matches(wheels), !car_lamps);
+                assert_eq!(matches(lenses), car_lamps);
+            });
+        }
+    }
 
     #[test]
     fn headlamp_report_keeps_associations_without_the_instance_buffer() {
