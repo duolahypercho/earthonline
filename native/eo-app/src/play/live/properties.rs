@@ -4,8 +4,107 @@ use super::*;
 use eo_ui::photo::PhotoRow;
 use std::collections::BTreeSet;
 
+/// Scope and inherited defaults for a concrete object in a streamed plan.
+/// The building ID, including any slashes, stays intact.
+struct Interior {
+    building: String,
+    ids: Vec<String>,
+    asset: Option<String>,
+    defaults: BTreeMap<&'static str, Value>,
+}
+
+impl Interior {
+    fn value(&self, name: &str) -> Result<Value> {
+        let s = crate::scoped_settings::store()?;
+        let ids = self.ids.iter().map(String::as_str).collect::<Vec<_>>();
+        let got =
+            crate::house_settings::resolved(&s, name, &self.building, &ids, self.asset.as_deref())
+                .context("Interior property unavailable")?;
+        let mut current = json!(got.value);
+        if current.is_null() {
+            current = self.defaults.get(name).cloned().unwrap_or_default();
+        }
+        Ok(json!({"value":current, "from":got.from.as_deref().unwrap_or("plan")}))
+    }
+}
+
+fn interior_records(
+    items: &crate::house_items::ItemStream,
+    records: &mut BTreeSet<String>,
+) -> BTreeMap<String, Interior> {
+    use crate::{house_items, house_settings};
+    let mut targets = BTreeMap::new();
+    for (building, plan, library, switches) in items.resident_plans() {
+        records.insert(format!("building/{building}"));
+        let key = |id: &str| format!("object/{}", house_items::thing_name(building, id));
+        for p in plan.placements.iter().filter(|p| library.present(p)) {
+            let asset = house_settings::asset_key(&p.asset);
+            records.insert(format!("asset/{asset}"));
+            targets.insert(
+                key(&p.id),
+                Interior {
+                    building: building.to_owned(),
+                    ids: vec![p.id.clone()],
+                    asset: Some(asset),
+                    defaults: BTreeMap::from([
+                        ("interior/item.x", json!(p.at[0])),
+                        ("interior/item.y", json!(p.at[1])),
+                        ("interior/item.z", json!(p.at[2])),
+                        ("interior/item.turn", json!(p.yaw_deg)),
+                        ("interior/item.pitch", json!(p.pitch_deg)),
+                        ("interior/item.roll", json!(p.roll_deg)),
+                        ("interior/item.visible", json!(true)),
+                    ]),
+                },
+            );
+        }
+        for l in &plan.lamps {
+            let owner = house_items::lamp_item(plan, l);
+            let host = plan.placements.iter().find(|p| p.id == owner);
+            if host.is_some_and(|p| !library.present(p)) {
+                continue;
+            }
+            let mut ids = vec![l.id.clone(), l.belongs_to.clone(), owner.to_owned()];
+            ids.retain(|id| !id.is_empty());
+            ids.dedup();
+            let on = switches
+                .get(&l.id)
+                .copied()
+                .unwrap_or_else(|| plan.lit_at_first(l));
+            let target = targets.entry(key(&l.id)).or_insert_with(|| Interior {
+                building: building.to_owned(),
+                ids,
+                asset: host.map(|p| house_settings::asset_key(&p.asset)),
+                defaults: BTreeMap::new(),
+            });
+            target.defaults.extend([
+                ("interior/item.lamp_on", json!(on)),
+                ("interior/item.lamp_intensity", json!(l.candela)),
+                ("interior/item.lamp_colour", Value::Null),
+            ]);
+        }
+        for p in plan.parts.iter().filter(|p| p.placement.is_none()) {
+            targets.insert(
+                key(&p.id),
+                Interior {
+                    building: building.to_owned(),
+                    ids: vec![p.id.clone()],
+                    asset: None,
+                    defaults: BTreeMap::from([
+                        ("interior/door.open", json!(p.open_at_first)),
+                        ("interior/door.locked", json!(p.locked)),
+                    ]),
+                },
+            );
+        }
+    }
+    records.extend(targets.keys().cloned());
+    targets
+}
+
 #[derive(Default)]
 pub(super) struct Properties {
+    interiors: BTreeMap<String, Interior>,
     scopes: BTreeMap<String, Vec<String>>,
     descriptors: Vec<Value>,
     kind: String,
@@ -103,10 +202,30 @@ fn move_to(current: &mut String, entries: &[String], delta: i32) -> Result<()> {
 }
 
 impl Properties {
+    fn allowed(&self, d: &Value) -> bool {
+        if !supports(d, &self.kind) {
+            return false;
+        }
+        let name = d["name"].as_str().unwrap_or_default();
+        if let Some(interior) = self.interiors.get(&self.record) {
+            return interior.defaults.contains_key(name);
+        }
+        if self.record.starts_with("asset/items/") {
+            return name.starts_with("interior/item.");
+        }
+        if self.record.starts_with("object/car/") {
+            return name.starts_with("car/") || name.starts_with("surface/optics.");
+        }
+        if self.kind == "asset" && name.starts_with("interior/") {
+            return false;
+        }
+        true
+    }
+
     fn names(&self) -> Vec<String> {
         self.descriptors
             .iter()
-            .filter(|d| supports(d, &self.kind))
+            .filter(|d| self.allowed(d))
             .filter_map(|d| d["name"].as_str().map(str::to_owned))
             .collect()
     }
@@ -114,7 +233,7 @@ impl Properties {
     fn descriptor(&self) -> Result<&Value> {
         self.descriptors
             .iter()
-            .find(|d| d["name"] == self.name && supports(d, &self.kind))
+            .find(|d| d["name"] == self.name && self.allowed(d))
             .context("No matching property for this scope")
     }
 
@@ -126,6 +245,9 @@ impl Properties {
                 .is_some_and(|v| v.contains(&self.record)),
             "Target removed. Select another record."
         );
+        if let Some(target) = self.interiors.get(&self.record) {
+            return target.value(&self.name);
+        }
         settings::page(
             &format!("{}{}@{}", settings::READ, self.name, self.record),
             0,
@@ -143,7 +265,11 @@ impl Properties {
         };
     }
 
-    pub(super) fn refresh(&mut self, scene: &Scene) {
+    pub(super) fn refresh(
+        &mut self,
+        scene: &Scene,
+        items: Option<&crate::house_items::ItemStream>,
+    ) {
         let expired = self.updated.is_none_or(|t| t.elapsed().as_secs() >= 2);
         if !expired && self.revision == Some(scene.settings_revision) {
             return;
@@ -185,6 +311,9 @@ impl Properties {
             "object/car/player".into(),
             "world".into(),
         ]);
+        self.interiors = items
+            .map(|i| interior_records(i, &mut records))
+            .unwrap_or_default();
         self.scopes.clear();
         for record in records {
             let kind = record.split('/').next().unwrap_or_default();
@@ -204,9 +333,10 @@ impl Properties {
         field: &str,
         delta: i32,
     ) -> Result<Option<(String, Value)>> {
-        if self.updated.is_none() {
-            self.refresh(scene);
-        }
+        ensure!(
+            self.updated.is_some(),
+            "Waiting for the first presented property list"
+        );
         match field {
             "Scope" => {
                 let kinds: Vec<_> = self.scopes.keys().cloned().collect();
@@ -215,11 +345,17 @@ impl Properties {
                 self.record = self.scopes[&self.kind][0].clone();
                 self.name = self.names().into_iter().next().unwrap_or_default();
             }
-            "Record" => move_to(
-                &mut self.record,
-                self.scopes.get(&self.kind).context("Missing scope")?,
-                delta,
-            )?,
+            "Record" => {
+                move_to(
+                    &mut self.record,
+                    self.scopes.get(&self.kind).context("Missing scope")?,
+                    delta,
+                )?;
+                if self.descriptor().is_err() {
+                    self.name = self.names().into_iter().next().unwrap_or_default();
+                }
+                self.component = 0;
+            }
             "Property" => {
                 let names = self.names();
                 move_to(&mut self.name, &names, delta)?;
@@ -337,6 +473,43 @@ fn engine_dock_validates_scope_bounds_choices_and_restart() {
     d["apply"] = json!("live");
     d["read_in_this_run"] = json!(false);
     assert!(step(&d, &json!("one"), 1, 0).is_err());
+}
+
+#[test]
+fn engine_dock_interior_sources_preserve_object_asset_and_building_scope() {
+    use crate::house_settings;
+    let name = "interior/item.lamp_intensity";
+    let read = |building: &str, asset: &str| {
+        house_settings::read(|store| {
+            let got =
+                house_settings::resolved(store, name, building, &["lamp", "desk"], Some(asset))
+                    .unwrap();
+            (json!(got.value), got.from)
+        })
+        .unwrap()
+    };
+    house_settings::test_edit(
+        r#"{
+        "object/one/desk":{"interior/item.lamp_intensity":300},
+        "asset/items/task_lamp":{"interior/item.lamp_intensity":210},
+        "building/one":{"interior/item.lamp_intensity":120}
+    }"#,
+    );
+    assert_eq!(
+        read("one", "items/task_lamp"),
+        (json!(300.0), Some("object/one/desk".into()))
+    );
+    assert_eq!(
+        read("two", "items/task_lamp"),
+        (json!(210.0), Some("asset/items/task_lamp".into()))
+    );
+    house_settings::test_edit(r#"{"building/one":{"interior/item.lamp_intensity":120}}"#);
+    assert_eq!(
+        read("one", "items/task_lamp"),
+        (json!(120.0), Some("building/one".into()))
+    );
+    assert_eq!(read("two", "items/task_lamp"), (Value::Null, None));
+    house_settings::test_edit("{}");
 }
 
 #[test]

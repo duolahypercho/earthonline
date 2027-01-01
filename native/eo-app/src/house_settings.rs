@@ -90,20 +90,25 @@ pub(crate) fn drawn(record: &str) {
 }
 
 /// An asset's id at `asset/<id>`: `items/<name>`.
-fn asset_key(asset: &str) -> String {
+pub(crate) fn asset_key(asset: &str) -> String {
     format!("items/{}", asset.strip_prefix("items/").unwrap_or(asset))
 }
 
 /// `setting` for the thing that goes by `ids`, the narrowest first: the first of them set as an
 /// object wins, else what the asset, building and wider give.
 fn value(s: &LiveRecords, setting: &str, building: &str, ids: &[&str], asset: Option<&str>) -> Option<Value> {
+    let got = resolved(s, setting, building, ids, asset)?;
+    (got.value != Value::Own).then_some(got.value)
+}
+
+pub(crate) fn resolved(s: &LiveRecords, setting: &str, building: &str, ids: &[&str], asset: Option<&str>) -> Option<eo_data::scoped::Final> {
     for (n, id) in ids.iter().enumerate() {
         let object = thing_name(building, id);
         let here = Here { object: Some(&object), asset, building: Some(building), ..crate::scoped_settings::in_city(s) };
         let got = s.resolve(setting, &here, &Value::Own).ok()?;
         let own = got.from.as_deref().and_then(|f| f.strip_prefix("object/")) == Some(object.as_str());
         if own || n + 1 == ids.len() {
-            return (got.value != Value::Own).then_some(got.value);
+            return Some(got);
         }
     }
     None

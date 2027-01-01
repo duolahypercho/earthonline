@@ -159,7 +159,7 @@ fn states(plan: &HousePlan, building_id: &str) -> Vec<State> {
 }
 
 /// The placement a lamp comes out of, itself or by one of its parts.
-fn lamp_item<'a>(plan: &'a HousePlan, l: &'a PlanLamp) -> &'a str {
+pub(crate) fn lamp_item<'a>(plan: &'a HousePlan, l: &'a PlanLamp) -> &'a str {
     plan.parts.iter().find(|p| p.id == l.belongs_to).and_then(|p| p.placement.as_deref()).unwrap_or(&l.belongs_to)
 }
 
@@ -850,7 +850,7 @@ impl HouseItems {
     }
 
     /// Whether this placement's item is there to draw.
-    fn present(&self, p: &Placement) -> bool {
+    pub(crate) fn present(&self, p: &Placement) -> bool {
         p.state != WAITING && asset_id(&p.asset).is_some_and(|a| self.boxes.contains_key(a))
     }
 
@@ -1186,6 +1186,14 @@ impl ItemStream {
 
     pub fn lights(&self) -> &[GpuShopLight] {
         &self.lights
+    }
+
+    /// Loaded plans and worked switches for scoped editing. A candidate that
+    /// is still cooking cannot receive an edit by proximity.
+    pub(crate) fn resident_plans(&self) -> impl Iterator<Item = (&str, &'static HousePlan, &HouseItems, &BTreeMap<String, bool>)> {
+        self.slots.iter().flatten()
+            .filter(|h| h.resident && !h.bare)
+            .map(|h| (h.id.as_str(), h.plan, self.items.as_ref(), &h.lamps))
     }
 
     /// The houses with a plan in play round the player as of the last pump, with their distances.

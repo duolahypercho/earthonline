@@ -1163,7 +1163,7 @@ impl Session {
                 self.work.update(&self.dir);
             }
             if page == "Properties" {
-                self.properties.refresh(&self.scene);
+                self.properties.refresh(&self.scene, city_sources.0.items.as_ref());
             }
         }
         let camera = || json!({
