@@ -11,7 +11,7 @@ use wgpu::{BindingResource::TextureView as T, BufferUsages as B, util::DeviceExt
 const WH: (u32, u32) = (32, 1);
 const ROW: u64 = WH.0 as u64 * 8;
 
-fn fixture(mode: Mode) -> String {
+fn fixture(mode: Mode, three_lamps: bool) -> String {
     let mut src = with_shader_features(ShaderFeatures { restir_di: true, ..ShaderFeatures::NONE }, || {
         source(mode)
     });
@@ -33,22 +33,35 @@ fn fixture(mode: Mode) -> String {
         let end = start + src[start..].find("\n}").unwrap();
         src.replace_range(start..end, body);
     }
+    if three_lamps {
+        // Hold the random draw on the first positive residual throughout
+        // the sequence. Read the GPU picks back to verify it never chose 2.
+        let start = src.find("fn rdi_begin_pixel(").unwrap();
+        let end = start + src[start..].find("\n}").unwrap();
+        src.insert_str(end, "\n    rdi_pick_u = 0.;");
+    }
     src
 }
 
 #[test]
 #[ignore = "requires a native inline ray-query GPU"]
 fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
-    check_support(true);
+    check_support(true, false);
+}
+
+#[test]
+#[ignore = "requires a native inline ray-query GPU"]
+fn lamp_history_rejects_unpicked_third_light_only_where_it_contributed_gpu() {
+    check_support(true, true);
 }
 
 #[test]
 #[ignore = "requires a native inline ray-query GPU"]
 fn lamp_fresh_bilateral_keeps_range_edges_and_blocked_support_gpu() {
-    check_support(false);
+    check_support(false, false);
 }
 
-fn check_support(with_history: bool) {
+fn check_support(with_history: bool, three_lamps: bool) {
     let ctx = crate::rt_scene::test_context().expect("a ray-query GPU adapter is required");
     let d = &ctx.device;
     let init = |contents: &[u8], usage| {
@@ -81,7 +94,7 @@ fn check_support(with_history: bool) {
     let mode = Mode { fresh: true, history: with_history, ..Default::default() };
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("lamp history support"),
-        source: wgpu::ShaderSource::Wgsl((fixture(mode) + observed::shader()).into()),
+        source: wgpu::ShaderSource::Wgsl((fixture(mode, three_lamps) + observed::shader()).into()),
     });
     let passes = [
         "restir_order",
@@ -163,12 +176,32 @@ fn check_support(with_history: bool) {
             ("restored", &both[..1], [0.; 2], 0, [1.; 2]),
         ];
     }
+    let weak = GpuLight { pos: [0., 4., 1.], intensity: 48., range: 4.5, color: [0., 1., 0.], ..red };
+    let three = [overlaps[0], overlaps[1], weak];
+    let relocated = [overlaps[0], overlaps[1], GpuLight { pos: [1., 4., 0.], ..weak }];
+    if three_lamps {
+        // Only the even cells can see the weak light. Rotating the third
+        // source through 90 degrees preserves their unshadowed sum exactly.
+        let z = [0., -4.];
+        rows = vec![
+            ("pair", &overlaps, z, 0, [1., 1.]),
+            ("new weak source", &three, z, 0, [1., 2.]),
+            ("steady three", &three, z, 0, [2., 3.]),
+            ("equal-power replacement", &relocated, z, 0, [1., 4.]),
+            ("steady replacement", &relocated, z, 0, [2., 5.]),
+            ("third removed", &overlaps, z, 0, [1., 6.]),
+            ("steady pair", &overlaps, z, 0, [2., 7.]),
+        ];
+    }
     let taps = [[0, 0], [1, 0]];
     let source_start = rows.len() as u64 * ROW * 3;
     let step = observed::bytes(taps.len()) as u64;
-    let output = buf(source_start + rows.len() as u64 * step, B::COPY_DST | B::MAP_READ);
+    let pick_start = source_start + rows.len() as u64 * step;
+    let pick_bytes = std::mem::size_of::<DiReservoir>() as u64;
+    let extra = if three_lamps { pick_bytes * rows.len() as u64 } else { 0 };
+    let output = buf(pick_start + extra, B::COPY_DST | B::MAP_READ);
     let order = buf(ORDER_BUFFER_BYTES, B::STORAGE);
-    let picks = buf(WH.0 as u64 * std::mem::size_of::<DiReservoir>() as u64, B::STORAGE);
+    let picks = buf(WH.0 as u64 * pick_bytes, B::STORAGE | B::COPY_SRC);
     let surf = ["current", "previous"].map(|name| make_tex(d, name, WH, SURF_FORMAT));
     let [raw, carried, filtered] =
         ["incident", "carried", "resolve"].map(|name| make_tex(d, name, WH, RestirDi::FORMAT));
@@ -183,7 +216,11 @@ fn check_support(with_history: bool) {
         let lights = init(bytemuck::cast_slice(if list.is_empty() { &both[..1] } else { list }), B::STORAGE);
         let vp = glam::Mat4::IDENTITY.to_cols_array_2d();
         let mut prev_vp = vp;
-        if rows[i].0 == "exposed odd cell" {
+        if three_lamps {
+            // Reproject z=0 to cell 14 and z=-4 to cell 15.
+            prev_vp[3][0] = 2. * (28. + 0.5) / (2 * WH.0) as f32 - 1.;
+            prev_vp[2][0] = -1. / (2 * WH.0) as f32;
+        } else if rows[i].0 == "exposed odd cell" {
             // Both points reproject to full pixel 30, the exact centre of
             // half cell 15. Cell 14 had light, but 15 had no support.
             prev_vp[3][0] = 2. * (30. + 0.5) / (2 * WH.0) as f32 - 1.;
@@ -220,7 +257,7 @@ fn check_support(with_history: bool) {
                 }
             }
             let mut frame = vec![be(0, u.as_entire_binding())];
-            if stage < 3 || (stage == 3 && with_history) {
+            if stage < 3 {
                 frame.push(be(5, order.as_entire_binding()));
             }
             if stage == 6 {
@@ -240,8 +277,9 @@ fn check_support(with_history: bool) {
             }
         };
         run(0, &[]);
-        run(1, &[be(2, picks.as_entire_binding()), be(5, T(&surf[cur]))]);
-        run(2, &[be(1, picks.as_entire_binding()), be(7, T(&raw))]);
+        let mut initial = vec![be(2, picks.as_entire_binding()), be(5, T(&surf[cur]))];
+        if with_history { initial.push(be(9, T(&kept[cur]))); }
+        run(1, &initial);
         if with_history {
             run(
                 3,
@@ -249,16 +287,24 @@ fn check_support(with_history: bool) {
                     be(1, picks.as_entire_binding()),
                     be(3, T(&surf[cur])),
                     be(4, T(&surf[prev])),
+                    be(6, T(&raw)),
                     be(8, T(&kept[prev])),
                     be(9, T(&carried)),
+                    be(11, T(&kept[cur])),
                 ],
             );
+        }
+        run(2, &[be(1, picks.as_entire_binding()), be(7, T(&raw))]);
+        if with_history {
             run(4, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(8, T(&carried)), be(9, T(&kept[cur]))]);
             run(5, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(7, T(&filtered)), be(8, T(&kept[cur]))]);
         } else {
             run(3, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(7, T(&filtered))]);
         }
         run(6, &[]);
+        if three_lamps {
+            enc.copy_buffer_to_buffer(&picks, 0, &output, pick_start + i as u64 * pick_bytes, pick_bytes);
+        }
         for (k, image) in [&raw, &kept[cur], &filtered].into_iter().enumerate() {
             if !with_history && k == 1 { continue; }
             enc.copy_texture_to_buffer(
@@ -291,6 +337,18 @@ fn check_support(with_history: bool) {
         }
     }
     for (i, &(name, list, z, scene, expected)) in rows.iter().enumerate() {
+        if three_lamps {
+            let at = (pick_start + i as u64 * pick_bytes) as usize;
+            let pick = bytemuck::pod_read_unaligned::<DiReservoir>(&data[at..at + pick_bytes as usize]);
+            assert_eq!((pick.w, pick.light_idx), (0., 1), "{name} must not trace the changed light");
+            assert_eq!(pick.light_pos_y > 0., list.len() == 3, "{name} weak source missing");
+            if name == "equal-power replacement" {
+                let prior = bytemuck::pod_read_unaligned::<DiReservoir>(&data[at - pick_bytes as usize..at]);
+                assert_eq!([pick.light_pos_x, pick.light_pos_y, pick.light_pos_z],
+                    [prior.light_pos_x, prior.light_pos_y, prior.light_pos_z],
+                    "replacement must challenge the payload witness, not just a change in brightness");
+            }
+        }
         let solid_blocker = matches!(scene, 1 | 2);
         let at = source_start as usize + i * step as usize;
         let audit = observed::report(&data[at..at+step as usize], i as u64, &taps, list, with_history).unwrap();

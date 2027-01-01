@@ -16,6 +16,7 @@ const RDI_MOVER_HOLD: f32 = 8.0;
 
 @group(2) @binding(8) var rdi_history_in: texture_2d<f32>;
 @group(2) @binding(9) var rdi_history_out: texture_storage_2d<rgba16float, write>;
+@group(2) @binding(11) var rdi_support: texture_2d<f32>;
 
 // (`--lamp-top-shadows`, bit 16 of params.y) the three strongest lamps of a pixel are each traced
 // every frame and only the weaker rest is picked among, so the share's noise is the rest's alone;
@@ -29,6 +30,7 @@ fn rdi_top() -> bool { return (rdi.params.y >> 16u) != 0u; }
 var<private> rdi_pick_u: f32;
 var<private> rdi_tube_t: f32;
 var<private> rdi_hit_mover: bool;
+// rdi:support var<private> rdi_frame_support: vec4f;
 
 fn rdi_noise(px: vec2<u32>, step: f32) -> f32 {
     let i = (px.y % 32u) * 32u + (px.x % 32u);
@@ -57,6 +59,7 @@ fn rdi_fresh_draw(s: RdiSurface, count: u32) -> DiReservoir {
     let overflow = count > RDI_TILE_MAX_LIGHTS;
     let n = select(count, rdi_light_count(), overflow);
     var free = vec3<f32>(0.0);
+    // rdi:support var changed = false;
     var lead = 0u;
     var peak = 0.0;
     var second = RDI_NO_RANK;
@@ -65,8 +68,12 @@ fn rdi_fresh_draw(s: RdiSurface, count: u32) -> DiReservoir {
     var third_y = 0.0;
     var sum = 0.0;
     for (var k = 0u; k < n; k++) {
-        let e = rdi_eval_irradiance(s.world, s.n, rdi_light_at(rdi_rank(k, overflow)));
+        let rank = rdi_rank(k, overflow);
+        let e = rdi_eval_irradiance(s.world, s.n, rdi_light_at(rank));
         let y = lk_luma(e);
+        // The visibility fraction includes every emitter in free, even
+        // when this frame's residual ray happens to pick a different lamp.
+        // rdi:support if (y > 0. && !rdi_rank_history_matches(rank)) { changed = true; }
         free += e;
         sum += y;
         // the place this lamp takes among the strongest; the one it displaces moves down
@@ -84,6 +91,7 @@ fn rdi_fresh_draw(s: RdiSurface, count: u32) -> DiReservoir {
         if (!overflow) { rdi_each[k] = y; }
     }
     if (peak <= 0.0) { return rdi_empty_reservoir(); }
+    // rdi:support rdi_frame_support = vec4f(rdi_stored_free(free), select(0., 1., changed));
     let rest = max(sum - peak - second_y - third_y, 0.0);
     let at = rdi_pick_u * rest;
     var pick = RDI_INVALID_LIGHT;
@@ -189,6 +197,11 @@ fn restir_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(rdi_rad_out, hp, vec4<f32>(rgb * (65504.0 / max(peak, 65504.0)), support));
 }
 
+fn rdi_stored_free(free: vec3f) -> vec3f {
+    let peak = max(free.r, max(free.g, free.b));
+    return free * (65504.0 / max(peak, 65504.0));
+}
+
 // The same, stored for the history: the unshadowed light (the draw left it in the reservoir's
 // position words), the share of it that arrives, plus 2 where a moving instance stopped a ray.
 @compute @workgroup_size(8, 8)
@@ -205,8 +218,7 @@ fn restir_shade_ratio(@builtin(global_invocation_id) gid: vec3<u32>) {
             let free = vec3<f32>(r.light_pos_x, r.light_pos_y, r.light_pos_z);
             let got = rdi_shaded(r, surf);
             let share = clamp(lk_luma(got) / max(lk_luma(free), 1e-6), 0.0, 1.0);
-            let peak = max(free.r, max(free.g, free.b));
-            out = vec4<f32>(free * (65504.0 / max(peak, 65504.0)), share + select(0.0, 2.0, rdi_hit_mover));
+            out = vec4<f32>(rdi_stored_free(free), share + select(0.0, 2.0, rdi_hit_mover));
         }
     }
     textureStore(rdi_rad_out, hp, out);
@@ -229,20 +241,6 @@ fn rdi_share_hold(tag: f32) -> f32 {
     return f32(pack2x16float(vec2f(abs(tag), 0.0)) >> 10u) - 15.0;
 }
 
-// Check the exact ordered payloads, including a replacement at the same
-// position and rank. A stepped residual pick may legitimately change rank.
-fn rdi_share_matches(r: DiReservoir) -> bool {
-    if (!rdi_rank_history_matches(u32(r.w))) { return false; }
-    if (r.light_idx != RDI_INVALID_LIGHT && !rdi_rank_history_matches(r.light_idx)) { return false; }
-    if ((r.m & RDI_TOP_MARK) != 0u) {
-        for (var i = 0u; i < 2u; i++) {
-            let at = (r.m >> (11u * i)) & RDI_NO_RANK;
-            if (at != RDI_NO_RANK && !rdi_rank_history_matches(at)) { return false; }
-        }
-    }
-    return true;
-}
-
 // Out: (long share, fast share, frames, current owner and mover hold).
 @compute @workgroup_size(8, 8)
 fn restir_history_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -260,7 +258,10 @@ fn restir_history_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
     var weight = 0.0;
     var left = 0.0;
     var previous_uv = vec2<f32>(0.0);
-    if (rdi.cam_pos_valid.w >= 0.5 && rdi.params.w != 0u && rdi_share_matches(r)) {
+    // Initial used this frame's not-yet-blended history bank as scratch.
+    // A nonzero alpha flags a changed contributor, including equal-power replacements.
+    let support = textureLoad(rdi_support, hp, 0);
+    if (rdi.cam_pos_valid.w >= 0.5 && rdi.params.w != 0u && support.a == 0.) {
         let surf = rdi_load_surface(hp);
         let clip = rdi.prev_vp * vec4<f32>(surf.world, 1.0);
         if (surf.valid && clip.w > 1e-4) {
@@ -283,6 +284,10 @@ fn restir_history_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let w = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1);
                 let h = textureLoad(rdi_history_in, q, 0);
                 if (w <= 0.0 || h.z <= 0.0 || h.w == 0.0 || rdi_share_owner(h.w) != owner) { continue; }
+                // A departed lamp has no current rank to check. Compare the
+                // old and new unshadowed sums at the same stored precision.
+                // A single contributor is already fully identified by its rank.
+                if (multiple && any(textureLoad(rdi_rad_in, q, 0).rgb != support.rgb)) { continue; }
                 sum += h.xyz * w;
                 left = max(left, rdi_share_hold(h.w));
                 weight += w;

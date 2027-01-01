@@ -91,7 +91,10 @@ pub(super) fn source(mode: Mode) -> String {
     let mut src = include_base();
     if mode.fresh {
         src = once(&src, "rdi_res_out[idx] = rdi_split_draw(surf, tile_count, gid.xy);",
-            "rdi_begin_pixel(gid.xy);\n        rdi_res_out[idx] = rdi_fresh_draw(surf, tile_count);");
+            "rdi_begin_pixel(gid.xy);\n        rdi_res_out[idx] = rdi_fresh_draw(surf, tile_count);\n        // rdi:support textureStore(rdi_history_out, hp, rdi_frame_support);");
+        if mode.history {
+            src = src.replace("// rdi:support ", "");
+        }
     } else {
         src = once(&src, "var rng = rdi_seed(gid.xy, rdi.params.x, 3u);", "rdi_begin_pixel(gid.xy);\n    var rng = rdi_seed(gid.xy, rdi.params.x, 3u);");
     }
@@ -132,9 +135,12 @@ struct Pipes {
 }
 
 struct History {
-    /// All three bind groups borrow views from the same Targets allocation.
+    /// All four bind groups borrow views from the same Targets allocation.
     /// A full-size resize can replace it without changing the half-size extent.
     output: wgpu::TextureView,
+    /// Initial stages current support in the pending history bank, which
+    /// blend replaces before resolve or any diagnostic read.
+    initial: [wgpu::BindGroup; 2],
     /// Reads of the last frame's history, the blend's and the resolve's, by parity.
     carry: [wgpu::BindGroup; 2],
     blend: [wgpu::BindGroup; 2],
@@ -166,6 +172,8 @@ fn history_action<T: PartialEq>(
 pub(super) struct Penumbra {
     fresh: [Pipes; 2],
     tube_only: Pipes,
+    initial_history: wgpu::ComputePipeline,
+    bgl_initial_history: wgpu::BindGroupLayout,
     carry: wgpu::ComputePipeline,
     blend: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
@@ -204,7 +212,16 @@ impl Penumbra {
         let picks = entry(1, wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None,
         });
-        let bgl_carry = layout_of("lamp-history-carry", &[picks, read(3), read(4), read(8), write(9)]);
+        let write_picks = entry(2, wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: false }, has_dynamic_offset: false, min_binding_size: None,
+        });
+        let surface = entry(5, wgpu::BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format: super::SURF_FORMAT,
+            view_dimension: wgpu::TextureViewDimension::D2,
+        });
+        let bgl_initial_history = layout_of("lamp-history-initial", &[write_picks, surface, write(9)]);
+        let bgl_carry = layout_of("lamp-history-carry", &[picks, read(3), read(4), read(6), read(8), write(9), read(11)]);
         let bgl_blend = layout_of("lamp-history-blend", &[read(3), read(6), read(8), write(9)]);
         let bgl_resolve = layout_of("lamp-history-resolve", &[read(3), read(6), write(7), read(8)]);
         let module = |mode: Mode| {
@@ -246,6 +263,9 @@ impl Penumbra {
         Self {
             fresh,
             tube_only,
+            // Tube sampling affects the subsequent visibility rays only.
+            initial_history: pipe(&m, "restir_initial", &bgl_initial_history),
+            bgl_initial_history,
             carry: pipe(&m, "restir_history_carry", &bgl_carry),
             blend: pipe(&m, "restir_history_blend", &bgl_blend),
             resolve: pipe(&m, "restir_history_resolve", &bgl_resolve),
@@ -280,19 +300,23 @@ impl Penumbra {
         let view = |label| super::make_tex(device, label, size, RestirDi::FORMAT);
         let kept = [view("lamp-history-0"), view("lamp-history-1")];
         let carried = view("lamp-history-carried");
-        let group = |layout: &wgpu::BindGroupLayout, entries: &[(u32, &wgpu::TextureView)], picks: Option<&wgpu::Buffer>| {
+        let group = |layout: &wgpu::BindGroupLayout, entries: &[(u32, &wgpu::TextureView)], picks: Option<u32>| {
             let mut entries: Vec<_> = entries
                 .iter()
                 .map(|&(binding, view)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) })
                 .collect();
-            if let Some(picks) = picks {
-                entries.push(wgpu::BindGroupEntry { binding: 1, resource: picks.as_entire_binding() });
+            if let Some(binding) = picks {
+                entries.push(wgpu::BindGroupEntry { binding, resource: targets._res_init.as_entire_binding() });
             }
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lamp-history"), layout, entries: &entries })
         };
         History {
             output: targets.rad_out.clone(),
-            carry: [0, 1].map(|p: usize| group(&self.bgl_carry, &[(3, &targets._surf[p]), (4, &targets._surf[1 - p]), (8, &kept[1 - p]), (9, &carried)], Some(&targets._res_init))),
+            initial: [0, 1].map(|p| group(&self.bgl_initial_history, &[(5, &targets._surf[p]), (9, &kept[p])], Some(2))),
+            carry: [0, 1].map(|p: usize| group(&self.bgl_carry, &[
+                (3, &targets._surf[p]), (4, &targets._surf[1 - p]), (6, &targets._rad_raw),
+                (8, &kept[1 - p]), (9, &carried), (11, &kept[p]),
+            ], Some(1))),
             blend: [0, 1].map(|p: usize| group(&self.bgl_blend, &[(3, &targets._surf[p]), (6, &targets._rad_raw), (8, &carried), (9, &kept[p])], None)),
             resolve: [0, 1].map(|p: usize| group(&self.bgl_resolve, &[(3, &targets._surf[p]), (6, &targets._rad_raw), (7, &targets.rad_out), (8, &kept[p])], None)),
             carried,
@@ -311,16 +335,19 @@ impl Penumbra {
             pass.set_bind_group(2, group, &[]);
             pass.dispatch_workgroups(groups.0, groups.1, 1);
         };
+        if let Some(h) = self.targets.as_ref().filter(|_| mode.history) {
+            run(&self.initial_history, &h.initial[p]);
+            // Previous incident RGB still occupies raw until shade writes the new draw.
+            run(&self.carry, &h.carry[p]);
+            run(&pipes.third, &targets.bg_spatial[p]);
+            run(&self.blend, &h.blend[p]);
+            run(&self.resolve, &h.resolve[p]);
+            return;
+        }
         run(&pipes.initial, &targets.bg_initial[p]);
         if !mode.fresh {
             run(&pipes.second, &targets.bg_temporal[p]);
             run(&pipes.third, &targets.bg_spatial[p]);
-        } else if let Some(h) = self.targets.as_ref().filter(|_| mode.history) {
-            run(&pipes.third, &targets.bg_spatial[p]);
-            run(&self.carry, &h.carry[p]);
-            run(&self.blend, &h.blend[p]);
-            run(&self.resolve, &h.resolve[p]);
-            return;
         } else {
             run(&pipes.second, &targets.bg_spatial[p]);
         }
@@ -382,8 +409,9 @@ mod tests {
         for interior_volumes in [false, true] {
             let features = ShaderFeatures { restir_di: true, interior_volumes, ..ShaderFeatures::NONE };
             with_shader_features(features, || {
-                for (fresh, tube) in [(true, false), (true, true), (false, true)] {
-                    let src = source(Mode { fresh, history: false, tube, top: false });
+                for (fresh, tube, history) in [(true, false, false), (true, true, false), (false, true, false),
+                                              (true, false, true), (true, true, true)] {
+                    let src = source(Mode { fresh, history, tube, top: false });
                     let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("fresh {fresh} tube {tube}: {}", e.emit_to_string(&src)));
                     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                         .validate(&module)
