@@ -317,14 +317,24 @@ fn fs_ids(in: VOut) -> @location(0) vec2u {
 }
 "#;
 
+mod one_shade;
+
 fn ownership_pipeline(
     d: &wgpu::Device,
     empty: &wgpu::BindGroupLayout,
     shading: &Shading,
+    evaluate: bool,
 ) -> wgpu::RenderPipeline {
     let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Nanite coplanar material probe"),
-        source: wgpu::ShaderSource::Wgsl(ownership::source(OWNERSHIP_SHADER.to_owned()).into()),
+        source: wgpu::ShaderSource::Wgsl(
+            ownership::source(if evaluate {
+                one_shade::fragment()
+            } else {
+                OWNERSHIP_SHADER.to_owned()
+            })
+            .into(),
+        ),
     });
     let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
@@ -370,6 +380,15 @@ fn ownership_pipeline(
 
 #[test]
 fn nanite_shading_coplanar_ownership_matches_visibility_on_gpu() {
+    compare_ownership(false)
+}
+
+#[test]
+fn nanite_compute_shades_each_winning_opaque_sample_once_gpu() {
+    compare_ownership(true)
+}
+
+fn compare_ownership(evaluate: bool) {
     let opts = crate::GpuOptions::default();
     let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
         Ok(ctx) => ctx,
@@ -445,7 +464,7 @@ fn nanite_shading_coplanar_ownership_matches_visibility_on_gpu() {
     let plane = u64::from(pitch * H);
     let staging = d.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: 2 * plane,
+        size: 3 * plane,
         usage: Usage::MAP_READ | Usage::COPY_DST,
         mapped_at_creation: false,
     });
@@ -506,9 +525,12 @@ fn nanite_shading_coplanar_ownership_matches_visibility_on_gpu() {
             WORD as u32,
         )
         .unwrap();
-        let pipe = ownership_pipeline(d, &layout, &shading);
+        let pipe = ownership_pipeline(d, &layout, &shading, evaluate);
 
         for mode in ["active", "bypass", "active", "overflow"] {
+            if evaluate && mode != "active" {
+                continue;
+            }
             ctx.queue
                 .write_buffer(&camera, 0, bytemuck::cast_slice(&draws));
             ctx.queue
@@ -552,7 +574,11 @@ fn nanite_shading_coplanar_ownership_matches_visibility_on_gpu() {
                         view: &depth,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Clear(0.),
-                            store: wgpu::StoreOp::Discard,
+                            store: if evaluate {
+                                wgpu::StoreOp::Store
+                            } else {
+                                wgpu::StoreOp::Discard
+                            },
                         }),
                         stencil_ops: None,
                     }),
@@ -571,6 +597,9 @@ fn nanite_shading_coplanar_ownership_matches_visibility_on_gpu() {
                 pass.draw(6..9, 0..1);
                 pass.set_scissor_rect(8, H - 1, W - 8, 1);
                 pass.draw(6..9, 3..4);
+            }
+            if evaluate {
+                one_shade::evaluate(d, &mut enc, &view, &raster, &indices, &staging, 2 * plane);
             }
             enc.copy_buffer_to_buffer(&view.pixels, 0, &staging, 0, u64::from(W * H * 8));
             enc.copy_texture_to_buffer(
@@ -615,6 +644,20 @@ fn nanite_shading_coplanar_ownership_matches_visibility_on_gpu() {
                         &pixel,
                         "visibility split={split} {mode} at {x},{y}"
                     );
+                    if evaluate {
+                        let result = (2 * plane / 4) as usize + raw;
+                        let owned = y != H - 1;
+                        assert_eq!(actual[result + 1], u32::from(owned), "shade count {x},{y}");
+                        if owned {
+                            assert_ne!(actual[at] & 0x00ff_ffff, 0);
+                            assert_eq!(
+                                actual[result], actual[at],
+                                "opaque shading split={split} at {x},{y}"
+                            );
+                        }
+                        assert_eq!(actual[at + 1], ids[1]);
+                        continue;
+                    }
                     assert_eq!(
                         &actual[at..at + 2],
                         &ids,
