@@ -335,19 +335,10 @@ fn rdi_rank_history_matches(i: u32) -> bool {{ return false; }}
     } else {
         src
     };
-    // Compile the actual clustered area source into both target and final
-    // shading. The legacy variants have no dependency on this sky code.
-    let bay = if crate::look::shader_features().source_lighting {
-        crate::wgsl!("sky_light.wgsl")
-            .split_once("// shared bay begin").unwrap().1
-            .split_once("// shared bay end").unwrap().0
-    } else {
-        ""
-    };
     // Only the split layout reads two banks during spatial reuse.
     let bank = if split { "rdi_res_in_b" } else { "rdi_res_in_a" };
     crate::rt_scene::module_source(&format!(
-        "const RDI_ORDERED: bool = {ordered};\nconst RDI_FINAL_VISIBILITY: bool = {check};\nconst RDI_SPLIT_DIRECT: bool = {split};\n{bay}\n{body}\n\
+        "const RDI_ORDERED: bool = {ordered};\nconst RDI_FINAL_VISIBILITY: bool = {check};\nconst RDI_SPLIT_DIRECT: bool = {split};\n{body}\n\
         fn rdi_spatial_donor(i: u32) -> DiReservoir {{ return {bank}[i]; }}\n{extra}"
     ))
 }

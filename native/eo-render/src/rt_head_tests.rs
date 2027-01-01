@@ -6,7 +6,7 @@ use crate::look::{ShaderFeatures, with_shader_features};
 use crate::{GpuContext, GpuOptions, read_mapped, rt_scene};
 use wgpu::util::DeviceExt;
 
-const LANES: usize = 12;
+const LANES: usize = 18;
 const PROBE: &str = r#"
 var<private> fixture_lamps: array<RtLocalLight, 2>;
 @group(1) @binding(0) var<storage, read_write> result: array<vec4f>;
@@ -25,6 +25,17 @@ fn head_probe(@builtin(global_invocation_id) id: vec3u) {
     fixture_lamps[0] = RtLocalLight(pos, cd, vec3f(1.,0.,0.), reach, vec3f(0.,-1.,0.), 0., 0.5, kind, size, 0.);
     fixture_lamps[1] = RtLocalLight(pos, cd * 0.5, vec3f(0.,0.,1.), reach, vec3f(0.,-1.,0.), 0., 0.5, kind, size, 0.);
     let n = vec3f(0.,1.,0.);
+    if (i >= 12u) {
+        // Two colours through one measured 6.6 m² bay, then the same
+        // intensity on a storey-limited tube at and below the cutoff.
+        let origin = vec3f(select(0., 1.5, i == 14u), 2., z);
+        var axis = select(-n, n, i == 13u);
+        if (i == 14u) { axis = vec3f(-1., 0., 0.); }
+        let outer = select(0., -0.3, i >= 16u);
+        let pad = select(0., select(-1000., -999., i == 17u), i >= 16u);
+        fixture_lamps[0] = RtLocalLight(origin, 66., vec3f(1.,0.,0.), 20., axis, outer, 1., 4u, 6.6, pad);
+        fixture_lamps[1] = RtLocalLight(origin, 33., vec3f(0.,0.,1.), 20., axis, outer, 1., 4u, 6.6, pad);
+    }
     var spec = vec3f(0.);
     result[i] = rt_eval_local_lights(vec3f(x,0.,z), n, RtHit(), n, &spec);
 }
@@ -88,7 +99,7 @@ fn lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault() {
     let mut verts: Vec<[f32; 3]> = Vec::new();
     for (lane, x, y) in [
         (1, 0., 4.2), (2, 0., 3.8), (4, 1., 2.), (5, 1.36, 2.),
-        (6, 0., 4.2), (7, 0., 4.2), (9, 0., 6.08), (10, 0., 4.),
+        (6, 0., 4.2), (7, 0., 4.2), (9, 0., 6.08), (10, 0., 4.), (15, 0., 1.),
     ] {
         let z = 4. * lane as f32;
         // Single triangle. The accepted segment lands strictly in its interior.
@@ -173,12 +184,32 @@ fn lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault() {
         let narrow = if source || dynamic { 0. } else { 1. };
         let near_spot = if source { 0. } else { 1. };
         let visibility = [1., above, blocked, 1., narrow, above, blocked, blocked, 0., near_spot, above, 0.];
-        for (i, sample) in got.iter().enumerate() {
+        assert_eq!(got.len(), visibility.len() + 6);
+        for (i, sample) in got[..visibility.len()].iter().enumerate() {
             let x: f32 = if (3..=5).contains(&i) { 2. } else { 0. };
             let d2 = 6.28f32.powi(2) + x*x;
             let expected = 64. * (1. - (d2 / 144.).powi(2)).powi(2) / d2 * (6.28 / d2.sqrt()) * visibility[i];
             for (actual, target) in sample.iter().zip([expected, 0., expected * 0.5, if i == 8 || i == 11 { 0. } else { 2. }]) {
                 assert!((actual - target).abs() < 0.0005, "source={source} dynamic={dynamic} gi={gi} lane={i}: {sample:?} expected {target}");
+            }
+        }
+        for (i, sample) in got.iter().enumerate().skip(visibility.len()) {
+            let d = if i == 14 { 2.5f64 } else { 2. };
+            let ca = if i == 14 { 0.6f64 } else { 1. };
+            let supported = i != 13 && i != 17 && (source || i < 16);
+            let angular = if i >= 16 {
+                1. / d.powi(2)
+            } else if source {
+                ca / (d.powi(2) + 6.6 / std::f64::consts::PI)
+            } else {
+                let t = ((ca - 0.18) / (0.96 - 0.18)).clamp(0., 1.);
+                0.55 * t*t * (3. - 2.*t) / (d.powi(2) + 1.15 * 6.6 + 1.5)
+            };
+            let visible = if i == 15 { f64::from(blocked) } else { 1. };
+            let red = if supported { 66. * angular * (2. / d) * (1. - (d / 20.).powi(4)).powi(2) * visible } else { 0. };
+            for (actual, expected) in sample.iter().zip([red, 0., red * 0.5, if supported { 2. } else { 0. }]) {
+                assert!((f64::from(*actual) - expected).abs() < 0.0005,
+                    "bay source={source} dynamic={dynamic} gi={gi} lane={i}: {sample:?} expected {expected}");
             }
         }
         eprintln!("source={source} dynamic={dynamic} gi={gi} red={:?}", got.map(|v| v[0]));

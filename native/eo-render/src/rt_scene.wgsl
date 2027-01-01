@@ -2439,6 +2439,9 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
 // sf:!PATH_TRACE|!PHOTOREAL_CITY+
         let rng = li.range;
 // sf:end
+        // Apply the same storey floor after marking any matching upload.
+        // A clipped frame light cannot return as a second interior source.
+        if (li.pad < -500.0 && p.y < li.pad + 1000.0) { continue; }
         let dv = li.pos - p;
         let d2 = dot(dv, dv);
 // sf:SOURCE_LIGHTING+
@@ -2467,10 +2470,11 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
             let sin_a = clamp(0.5 * sqrt(area) / max(dist, 0.25), 0.0, 0.85);
             nl = clamp((nl_raw + 0.35 * sin_a) / (1.0 + 0.35 * sin_a), 0.0, 1.0);
             d2_eff = d2c + 0.35 * area;
+// sf:SOURCE_LIGHTING-
         } else if (is_shop) {
-// sf:PHOTOREAL-
+// sf:!PHOTOREAL&!SOURCE_LIGHTING+
             d2_eff = d2c + 1.15 * max(li.size, 0.5) + 1.5;
-// sf:PHOTOREAL+
+// sf:PHOTOREAL&!SOURCE_LIGHTING+
             let s_area = max(li.size, 0.5);
             let sin_s = clamp(0.40 * sqrt(s_area) / max(dist, 0.35), 0.0, 0.70);
             nl = clamp((nl_raw + 0.22 * sin_s) / (1.0 + 0.22 * sin_s), 0.0, 1.0);
@@ -2495,12 +2499,15 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
             // Vehicle roof strobes, turn blinkers & reverse lamps: gentle downward street/curb spill.
             shape = smoothstep(-0.35, 0.65, ca);
         } else if (is_shop) {
-            // Match `sky_light.wgsl`: recessed-jamb reveal lobe, transom/canopy upward cutoff,
-            // and oblique glazing transmittance.
-// sf:PHOTOREAL-
+// sf:SOURCE_LIGHTING+
+            let bay = sky_bay_response(dv, li.dir, n, li.size, ca, nl, max(d2, 0.04), transport_enabled(2048u));
+            shape = bay.x;
+            d2_eff = bay.y;
+            nl = bay.z;
+// sf:!PHOTOREAL&!SOURCE_LIGHTING+
             let transom = 1.0 - 0.88 * smoothstep(0.08, 0.55, max(-l.y, 0.0));
             shape = smoothstep(0.18, 0.96, ca) * transom * 0.55;
-// sf:PHOTOREAL+
+// sf:PHOTOREAL&!SOURCE_LIGHTING+
             let transom = 1.0 - 0.72 * smoothstep(0.14, 0.65, max(-l.y, 0.0));
             shape = smoothstep(-0.12, 0.72, ca) * transom * 0.62;
 // sf:end

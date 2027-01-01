@@ -1701,6 +1701,14 @@ pub(crate) fn selected_scene() -> String {
     let eb = rt_emissive_bounce();
     source.push_str(&format!("\nconst RT_EMISSIVE_BOUNCE: bool = {eb};\n"));
     let features = crate::look::shader_features();
+    if features.source_lighting {
+        // Primary DI, probes and reflected hits all read the same candela
+        // record. Compile the clustered one-sided window factor once.
+        let bay = crate::wgsl!("sky_light.wgsl")
+            .split_once("// shared bay begin").unwrap().1
+            .split_once("// shared bay end").unwrap().0;
+        source.push_str(&crate::look::sf_select(bay));
+    }
     const REGION_FINISH_HOOK: &str = "    // REGION_TRACE_FINISH\n";
     if features.planet_trace_finishes {
         // A regional cut reuses the city's compiled tracing pipelines. The
@@ -1839,7 +1847,9 @@ pub fn city_blend_trace_wgsl(group: u32) -> String {
 }
 
 fn blend_trace_wgsl_ex(group: u32, share_city_materials: bool) -> String {
-    let selected = selected_scene();
+    // The inline ray module can share a fragment with the clustered sky.
+    // Its helper names must also be valid without that sky module.
+    let selected = selected_scene().replace("sky_bay_", "rt_blend_bay_");
     let mut out = String::with_capacity(selected.len());
     out.push_str(&crate::lamp_glow::mirrors_wgsl()); // panes and paint mirror a lamp's face
     for line in selected.split_inclusive('\n') {
