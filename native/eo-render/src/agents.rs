@@ -5952,6 +5952,79 @@ mod enclosed_agent_tests;
 #[cfg(test)]
 mod tests {
     #[test]
+    fn people_room_light_shaders() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::people_hero::{HeroPeopleFeatures, hero_shader_sources};
+
+        let shading = "const SF_PEOPLE_SHADING: bool = true;\nconst SF_PEOPLE_BOUNCE: bool = false;\nconst SF_PEOPLE_LAMPS: bool = true;";
+        for (interior_volumes, sources) in [(false, true), (true, false), (true, true)] {
+            let features = ShaderFeatures { interior_volumes, ..ShaderFeatures::NONE };
+            with_shader_features(features, || {
+                let people = super::people_source(features, shading, interior_volumes, true, false);
+                let hero = hero_shader_sources(HeroPeopleFeatures::ALL, false);
+                let strands = crate::people_strands::draw_shader_source(HeroPeopleFeatures::ALL, false);
+                for shader in [people, hero.hair, hero.skin, hero.eye, hero.fur, strands] {
+                    crate::cache_visibility_test::validate(&crate::true_sources::enforced(shader, sources));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn people_room_light_portals_gpu() {
+        use crate::interior_volumes::{IV_SEAL_SKY, InteriorVolume, WGSL};
+
+        // Adjacent rooms with facing doorways across the middle half of the wall.
+        let room = |x: f64, side: usize| {
+            let mut v = InteriorVolume::from_basis(
+                [x, 0.], [1., 0.], [0., 1.], [4., 4.], 0., 3.,
+                IV_SEAL_SKY | crate::room_base::IV_ROOM_BASE,
+            ).unwrap().with_portal(0., 0., 1u32 << side, 0.);
+            v.haze_params[side] = ((1024 << 12) | 3071) as f32;
+            v.probe_box_max[3] = 4095.;
+            v
+        };
+        let rooms = [room(0., 3), room(4.5, 2)];
+        let src = format!(r#"{}
+var<private> look: Look;
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@group(0) @binding(1) var<storage, read> lx_interiors: array<InteriorVolume>;
+{WGSL}
+@compute @workgroup_size(1)
+fn furnace() {{
+    look.lx[20].w = 2.;
+    look.lx[21].w = 1.;
+    let p = vec3f(2., 1., 2.);
+    let local = vec3f(2., 2., 2.);
+    let across = vec3f(6., 2., 2.);
+    let street = vec3f(-2., 1., 2.);
+    let inside = iv_person_lights(p, true);
+    let outside = iv_person_lights(street, true);
+    let wall = iv_person_lights(vec3f(2., 1., .25), true);
+    results[0] = vec4f(vec4<bool>(
+        iv_person_receives(inside, local, true),
+        iv_person_receives(wall, vec3f(6., 2., .25), true),
+        iv_person_receives(inside, across, true),
+        iv_person_receives(outside, local, true)));
+    let legacy = iv_person_lights(p, false);
+    look.lx[21].w = 0.;
+    let disabled = iv_person_lights(p, true);
+    look.lx[21].w = 1.;
+    look.lx[20].w = 0.;
+    let empty = iv_person_lights(p, true);
+    results[1] = vec4f(vec4<bool>(
+        iv_person_receives(outside, street, false),
+        iv_person_receives(legacy, street, false),
+        iv_person_receives(disabled, street, false),
+        iv_person_receives(empty, street, false)));
+}}"#, crate::look::look_common_source());
+        let Some(rows) = crate::metal_energy_tests::read_grid_with_input(
+            src, 1, 1, Some((1, bytemuck::cast_slice(&rooms))),
+        ) else { return };
+        assert_eq!(rows[0], [1., 0., 1., 0., 1., 1., 1., 1.]);
+    }
+
+    #[test]
     fn glass_draws_reach_the_last_transparent_mesh_even_after_a_gap() {
         use super::glass_draw_end;
         let mut meshes = [eo_agents::GpuMesh::default(); 12];

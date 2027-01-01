@@ -207,6 +207,28 @@ fn iv_lamp_shares(room: i32, parts: u32, p: vec3<f32>, lamp: vec3<f32>, practica
     return home < 0 || iv_through_opening(u32(home), lamp, p);
 }
 
+// A character already stands in room air. Moving the point along a strand's
+// shading normal could put it on the other side of a nearby wall. Resolve
+// the sealed boxes once per cluster lookup and use the surface lamp rule.
+struct IvPersonLights {
+    world: vec3f,
+    room: i32,
+    parts: u32,
+    enabled: bool,
+}
+
+fn iv_person_lights(world: vec3f, enabled: bool) -> IvPersonLights {
+    if (!enabled || !iv_enabled() || iv_count() == 0u) {
+        return IvPersonLights();
+    }
+    let room = iv_room_at(world);
+    return IvPersonLights(world, room, iv_room_parts(room, world), true);
+}
+
+fn iv_person_receives(receiver: IvPersonLights, lamp: vec3f, practical: bool) -> bool {
+    return !receiver.enabled || iv_lamp_shares(receiver.room, receiver.parts, receiver.world, lamp, practical);
+}
+
 // Evaluate all active `lx_interiors` at `world` with lazy SSBO field loads (1 vec4 Y-cull
 // before XZ/payload reads) and early exit once a volume reaches full containment (`w >= 0.999`).
 // Zero storage reads when `iv_count() == 0u` (bit-identical outdoor `medium`).

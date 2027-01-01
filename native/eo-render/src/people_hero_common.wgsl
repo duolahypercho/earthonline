@@ -1042,6 +1042,10 @@ fn hero_indirect_irradiance(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return hero_indirect_irradiance_iv(world, n, length(world - hframe.cam_pos.xyz), hero_eval_iv(world));
 }
 
+// The cluster and its lamp loop belong to one fragment. Skin, eyes,
+// cards and strands all use this lookup before evaluating any of its lamps.
+var<private> hero_lamp_receiver: IvPersonLights;
+
 // Clustered local light lookup (streetlamps, headlamps, shop windows, supermarket LEDs).
 fn hero_light_cluster(world: vec3<f32>) -> vec2<u32> {
     if (!sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u) {
@@ -1060,7 +1064,9 @@ fn hero_light_cluster(world: vec3<f32>) -> vec2<u32> {
     let ty = u32(clamp((0.5 - ndc.y * 0.5) * f32(gr.y), 0.0, f32(gr.y) - 1.0));
     let tz = u32(clamp(log(vz / skyu.cluster.x) / log(skyu.cluster.y / skyu.cluster.x) * f32(gr.z), 0.0, f32(gr.z) - 1.0));
     let c = (tz * gr.y + ty) * gr.x + tx;
-    return vec2<u32>(gr.x * gr.y * gr.z + c * HERO_CLUSTER_CAP, min(sky_clusters[c], HERO_CLUSTER_CAP));
+    let count = min(sky_clusters[c], HERO_CLUSTER_CAP);
+    hero_lamp_receiver = iv_person_lights(world, TRUE_SOURCES && SF_INTERIOR_VOLUMES && count > 0u);
+    return vec2<u32>(gr.x * gr.y * gr.z + c * HERO_CLUSTER_CAP, count);
 }
 
 // car-beam-fns
@@ -1169,6 +1175,9 @@ fn hero_local_light_e(li: HeroSkyLight, l: vec3<f32>, dist: f32) -> f32 {
         }
     }
     var raw_e = li.intensity * shape * w2 / d2;
+    if (raw_e > 0.0 && !iv_person_receives(hero_lamp_receiver, li.pos, is_int_tube)) {
+        return 0.0;
+    }
     if (LS_SHADER && li.pad >= 1.0 && raw_e > 0.0) {
         let p_world = li.pos - l * dist;
         raw_e = raw_e * ls_light_visibility(u32(li.pad) - 1u, p_world, l);

@@ -2256,6 +2256,7 @@ fn pl_person(g: AgSurf, world: vec3<f32>, cls: u32) -> vec3<f32> {
     let reach = select(0.0, -PP_SKIN_WRAP_REACH, cls == PP_SKIN);
 // sf:INTERIOR_VOLUMES_AGENTS+
     let iv_pl = iv_eval(world);
+    let receiver = iv_person_lights(world, TRUE_SOURCES && cl.y > 0u);
 // sf:end
     var out = vec3<f32>(0.0);
     for (var k = 0u; k < cl.y; k = k + 1u) {
@@ -2324,6 +2325,11 @@ fn pl_person(g: AgSurf, world: vec3<f32>, cls: u32) -> vec3<f32> {
         if (e <= 0.0) {
             continue;
         }
+// sf:INTERIOR_VOLUMES_AGENTS+
+        if (!iv_person_receives(receiver, li.pos, is_int_tube)) {
+            continue;
+        }
+// sf:end
         out = out + pp_lobes(g, cls, l, nl, li.color * e);
     }
     var fog_keep = 1.0 - lk_fog_out;
