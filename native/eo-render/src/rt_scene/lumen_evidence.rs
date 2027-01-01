@@ -2,6 +2,7 @@
 //! readback. The extra atomics make this unsuitable for timing measurements.
 use super::RtScene;
 mod coverage;
+pub mod live;
 pub(crate) mod front;
 mod submissions;
 use crate::{GpuContext, Renderer, rt_gi::lumen::scene::COUNTER_BYTES};
@@ -170,6 +171,17 @@ fn validate_card_coverage(words: &[u32; 72], extra: &[u8], pages: u32) -> Result
     Ok(())
 }
 
+fn validate_copy(bytes: &[u8], pages: u32, before: Stamp, after: Stamp) -> Result<[u32; 72]> {
+    ensure!(bytes.len() == COUNTER_BYTES as usize, "Incomplete Lumen readback");
+    let words: [u32; 72] = std::array::from_fn(|i| {
+        u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+    });
+    validate_counts(&words, pages)?;
+    validate_card_coverage(&words, &bytes[288..], pages)?;
+    validate_updates(before, after, &words)?;
+    Ok(words)
+}
+
 fn status(before: Option<Stamp>, after: Option<Stamp>) -> &'static str {
     match (before, after) {
         (Some(a), Some(b)) if a.gi == b.gi => "gi_not_traced",
@@ -230,14 +242,8 @@ impl<'a> Candidate<'a> {
             "Lumen counters unavailable for frame {saved}");
         ctx.queue.submit([enc.finish()]);
         let bytes = crate::read_mapped(ctx, &buffer)?;
-        ensure!(bytes.len() == COUNTER_BYTES as usize, "Incomplete Lumen readback");
         let cache = scene.surface_cache.as_ref().unwrap();
-        let words: [u32; 72] = std::array::from_fn(|i| {
-            u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
-        });
-        validate_counts(&words, cache.page_count())?;
-        validate_card_coverage(&words, &bytes[288..], cache.page_count())?;
-        validate_updates(self.before.unwrap(), self.after.unwrap(), &words)?;
+        let words = validate_copy(&bytes, cache.page_count(), self.before.unwrap(), self.after.unwrap())?;
         // The radiance updater reads cards first. The radiosity trace has its
         // own counters, so only the remaining matches belong to the GI gather.
         out["gi_card_matches"] = (words[8] - words[34]).into();
