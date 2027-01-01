@@ -54,8 +54,9 @@ use std::sync::Arc;
 
 /// Bump when a baked block changes for the same inputs. Version 2 added
 /// open ground to `Spec::ground`. In version 3, narrow walls between raster
-/// samples can block both the open sky and bounced light.
-pub const BAKE_VERSION: u32 = 3;
+/// samples can block both the open sky and bounced light. Version 4 also
+/// catches slanted outlines with no lattice point inside them.
+pub const BAKE_VERSION: u32 = 4;
 /// The bake's own source: its digest is part of the cache key, so a change
 /// to the bake code bakes into a new folder.
 pub const BAKE_SOURCE: &str = include_str!("ambient_bake.rs");
@@ -524,7 +525,7 @@ struct Raster {
     h: usize,
     height: Vec<f32>,
     building: Vec<bool>,
-    /// Indices into the existing scene for walls between two entire raster rows or columns.
+    /// Scene indices for wall outlines missed by the global sampling lattice.
     thin: Vec<u32>,
     /// (bottom, top) of up to two slabs a cell, lowest first; NaN for none. Empty when no deck reaches the raster.
     slabs: Vec<[f32; 4]>,
@@ -566,13 +567,30 @@ impl Raster {
         let mut building = vec![false; w * h];
         let mut ids = Scene::query(&scene.prism_cells, &scene.prism_box, b);
         let mut xs: Vec<f64> = vec![];
-        for &id in &ids {
+        let has_prisms = !ids.is_empty();
+        ids.retain(|&id| {
             let p = &scene.prisms[id as usize];
             let pb = scene.prism_box[id as usize];
             let top = p.top as f32;
-            let Some((j0, j1)) = span(pb[1], pb[3], g0[1], h) else { continue };
-            for j in j0..=j1 {
-                let z = cz(j as i64);
+            // A narrow diagonal may cross every row and column but miss
+            // all of their intersections. Test the very same spans we fill.
+            // Use global row indices so adjacent bakes agree at their seam.
+            let mut first = (pb[1] / r).ceil() as i64;
+            let mut last = (pb[3] / r).floor() as i64;
+            if first > last || (pb[0] / r).ceil() > (pb[2] / r).floor() {
+                return true;
+            }
+            // Never scan an unbounded outline beyond the current tile.
+            // Very long outlines retain the axis-aligned test above.
+            let mut sampled = pb[3] - pb[1] > 2. * REACH_M;
+            if sampled {
+                first = first.max(g0[1]);
+                last = last.min(g1[1]);
+            }
+            for row in first..=last {
+                let local = (g0[1]..=g1[1]).contains(&row);
+                if !local && sampled { continue; }
+                let z = row as f64 * r;
                 xs.clear();
                 let n = p.ring.len();
                 for k in 0..n {
@@ -583,6 +601,11 @@ impl Raster {
                 }
                 xs.sort_by(|a, b| a.total_cmp(b));
                 for pair in xs.chunks_exact(2) {
+                    if !sampled && (pair[0] / r).ceil() <= (pair[1] / r).floor() {
+                        sampled = true;
+                    }
+                    if !local { continue; }
+                    let j = (row - g0[1]) as usize;
                     let Some((i0, i1)) = span(pair[0], pair[1], g0[0], w) else { continue };
                     for i in i0..=i1 {
                         let c = j * w + i;
@@ -593,7 +616,8 @@ impl Raster {
                     }
                 }
             }
-        }
+            !sampled
+        });
         let decks = Scene::query(&scene.deck_cells, &scene.deck_box, b);
         let mut slabs = vec![];
         if !decks.is_empty() {
@@ -620,14 +644,7 @@ impl Raster {
                 }
             }
         }
-        let trivial = ids.is_empty() && slabs.is_empty() && hi - lo < 0.5;
-        // Keep the spatial query allocation only for prisms that cannot
-        // cover a lattice centre. Test the global lattice, independent of
-        // where an adjacent block happened to clip the same footprint.
-        ids.retain(|&id| {
-            let bb = scene.prism_box[id as usize];
-            (0..2).any(|axis| (bb[axis] / r).ceil() > (bb[axis + 2] / r).floor())
-        });
+        let trivial = !has_prisms && slabs.is_empty() && hi - lo < 0.5;
         ids.shrink_to_fit();
         Self { g0, r, w, h, height, building, thin: ids, slabs, trivial }
     }
@@ -1637,6 +1654,37 @@ mod tests {
         assert_eq!(f16_bits(1.0), 0x3c00);
         assert_eq!(f16_bits(-2.0), 0xc000);
         assert_eq!(f16_bits(0.5), 0x3800);
+    }
+
+    #[test]
+    fn lumen_software_wall_diagonal_is_classified_identically_across_tile_clips() {
+        let wall = |offset: f64| Prism {
+            ring: [-130., 150., 150., -130.].into_iter().enumerate().map(|(i, z)| {
+                [z + offset + if i >= 2 { 0.05 } else { 0. }, z]
+            }).collect(),
+            top: 32.,
+        };
+        // The first diagonal misses the lattice. The second hits a row
+        // outside the second crop and must not get a second trace there.
+        let mut wide = wall(1.25);
+        wide.ring[2][0] += 1.;
+        let city = scene(vec![wall(1.25), wide], vec![]);
+        for bounds in [[-64., -60., 144., 140.], [-64., -60., 0., -32.]] {
+            let grid = Raster::build(&city, 2., bounds);
+            assert_eq!(grid.thin, [0]);
+        }
+        let spec = Spec { cells: 8, heights: vec![1.], ..Spec::volume(4.).with_ground(true) };
+        let shifted = scene(vec![wall(1.25)], vec![]);
+        let result = bake(&shifted, &spec, 0., 0.);
+        let d = 0.5f64.sqrt();
+        let east = [d,0.,-d];
+        let west = [-d,0.,d];
+        for (x, toward, away) in [(2,east,west),(5,west,east)] {
+            let sky = result.at(x,3,0);
+            let floor = result.ground_at(x,3,0);
+            assert!(visibility(sky,toward) < visibility(sky,away) - 0.2, "{sky:?}");
+            assert!(ground_share(floor,toward) < ground_share(floor,away), "{floor:?}");
+        }
     }
 
     #[test]
