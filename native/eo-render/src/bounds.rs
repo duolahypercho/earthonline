@@ -349,6 +349,32 @@ impl<M> Feedback<M> {
     /// Copy `sources` ((buffer, bytes, offset in the slot past the stamp)) into
     /// a free slot and map it on submit. Returns false when no slot is free.
     pub fn record(&mut self, enc: &mut wgpu::CommandEncoder, frame: u64, sources: &[(&wgpu::Buffer, u64, u64)], meta: M) -> bool {
+        self.record_sources(enc, frame, sources.iter().map(|&(src, bytes, at)| (src, 0, bytes, at)), meta)
+    }
+
+    /// (source, source offset, byte count, destination offset past the stamp).
+    /// Validate the whole observation before reserving a slot. A missing range
+    /// must never expose the previous occupant's words as current feedback.
+    pub(crate) fn record_ranges(
+        &mut self, enc: &mut wgpu::CommandEncoder, frame: u64,
+        sources: &[(&wgpu::Buffer, u64, u64, u64)], meta: M,
+    ) -> bool {
+        for &(src, first, bytes, at) in sources {
+            if !src.usage().contains(wgpu::BufferUsages::COPY_SRC)
+                || bytes == 0 || (first | bytes | at) % wgpu::COPY_BUFFER_ALIGNMENT != 0
+                || first.checked_add(bytes).is_none_or(|end| end > src.size())
+                || at.checked_add(bytes).is_none_or(|end| end > self.size - 16)
+            {
+                return false;
+            }
+        }
+        self.record_sources(enc, frame, sources.iter().copied(), meta)
+    }
+
+    fn record_sources<'a>(
+        &mut self, enc: &mut wgpu::CommandEncoder, frame: u64,
+        sources: impl Iterator<Item = (&'a wgpu::Buffer, u64, u64, u64)>, meta: M,
+    ) -> bool {
         // a slot pending for long was recorded into an encoder that was never submitted.
         for k in 0..self.slots.len() {
             let s = &self.slots[k];
@@ -361,9 +387,9 @@ impl<M> Feedback<M> {
         };
         let s = &mut self.slots[k];
         enc.copy_buffer_to_buffer(&self.stamp, 0, &s.buf, 0, 16);
-        for &(src, bytes, at) in sources {
-            if 16 + at + bytes <= self.size {
-                enc.copy_buffer_to_buffer(src, 0, &s.buf, 16 + at, bytes);
+        for (src, first, bytes, at) in sources {
+            if at.checked_add(bytes).is_some_and(|end| end <= self.size - 16) {
+                enc.copy_buffer_to_buffer(src, first, &s.buf, 16 + at, bytes);
             }
         }
         s.state.store(PENDING, Ordering::Release);
@@ -405,6 +431,38 @@ mod tests {
 
     fn key(yaw_deg: f32, eye: Vec3) -> ViewKey {
         ViewKey::of(&Camera::new(eye, yaw_deg.to_radians(), 0.0, 16.0 / 9.0), RING_MOVE_M)
+    }
+
+    #[test]
+    fn nanite_foliage_feedback_copies_nonzero_offsets_and_rejects_partial_ranges_gpu() {
+        use wgpu::util::DeviceExt;
+        let opts = crate::GpuOptions::default();
+        let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP foliage feedback readback: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let (d, q) = (&ctx.device, &ctx.queue);
+        let src = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("source with unrelated prefix and padding"),
+            contents: bytemuck::cast_slice(&[0xdead_u32, 3, 4, 0, 0, 0xbeef]),
+            usage: wgpu::BufferUsages::COPY_SRC,
+        });
+        let mut ring = Feedback::new(d, 16);
+        let mut enc = d.create_command_encoder(&Default::default());
+        ring.stamp(q, 8);
+        for (first, at) in [(2, 8), (20, 8), (4, 12), (u64::MAX - 3, 8), (4, u64::MAX - 3)] {
+            assert!(!ring.record_ranges(&mut enc, 8, &[(&src, 4, 8, 0), (&src, first, 8, at)], 8));
+        }
+        assert!(ring.record_ranges(&mut enc, 8, &[(&src, 12, 8, 8), (&src, 4, 8, 0)], 8));
+        q.submit([enc.finish()]);
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let mut seen = Vec::new();
+        ring.collect(|frame| *frame, |frame, words| seen.push((frame, words.to_vec())));
+        assert_eq!(seen, [(8, vec![3, 4, 0, 0])]);
     }
 
     #[test]

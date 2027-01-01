@@ -1,5 +1,5 @@
-//! Explicit blocking diagnostic used by the native site fixture. No draw
-//! schedules a readback or waits for these validation counters.
+//! Gameplay inspects the indirect commands via the existing plant feedback.
+//! Only the explicit site fixture waits for the detailed point payload.
 use super::{BrickView, COMMAND_BYTES, Frame, PIXELS, POINT_WORDS, Poses, Raster};
 use crate::{
     GpuContext,
@@ -199,6 +199,53 @@ fn capture(
 }
 
 impl Raster {
+    /// Capture the source pose alongside the page-demand sample. A later
+    /// frame may have rebound the same tree to a different animation pose.
+    pub(crate) fn submitted_source(&self) -> Option<[u64; 2]> {
+        let frame = self.state.lock().unwrap();
+        frame.dispatch.as_ref()?;
+        Some([frame.serial, frame.entries.first()?.deformation_key])
+    }
+
+    /// Four selection words and the two actual indirect draws, copied by
+    /// the ordinary asynchronous plant feedback. No point payload is mapped.
+    pub(crate) fn issued_views(
+        [frame, pose]: [u64; 2],
+        words: &[u32],
+        camera: bool,
+        refreshed: u32,
+    ) -> serde_json::Value {
+        if words.len() != 16 {
+            return serde_json::Value::Null;
+        }
+        let points = [words[0], words[1]];
+        let calls = &words[4..];
+        let checked = check_commands(points, calls).is_ok();
+        let route = |i: usize, measured: bool| {
+            if !measured {
+                return serde_json::Value::Null;
+            }
+            let cut = calls[i];
+            let points_drawn = calls[5 + 4 * i];
+            let owner = match cut {
+                _ if !checked || words[3] != 0 => "invalid",
+                2 if (1..0x8000_0000).contains(&words[2]) && points[0] > 0 => "voxel",
+                1 if words[2] > 0x8000_0000 => "assembly",
+                // The camera chose points but the sun projection was empty.
+                1 if i == 1 && words[2] > 0 && points[0] > 0 && points[1] == 0 => "assembly",
+                0 => "ordinary_or_culled",
+                _ => "invalid",
+            };
+            json!({"owner":owner, "candidates":points[i],
+                "issued_points":(owner != "invalid").then_some(points_drawn)})
+        };
+        json!({
+            "source_frame":frame, "pose":pose, "selection_error":words[3],
+            "owner_tag":words[2],
+            "commands_valid":checked, "camera":route(0, camera), "c0":route(1, refreshed & 1 != 0),
+        })
+    }
+
     pub(crate) fn readback(
         &self,
         ctx: &GpuContext,
@@ -273,4 +320,29 @@ fn fig_receipt_rejects_stale_c0_commands_even_when_payload_is_capped() -> Result
     assert_eq!(failed.counters["error"], 1);
     assert_eq!(failed.counters["projected_c0_issued"], false);
     Ok(())
+}
+
+#[test]
+fn nanite_foliage_brick_feedback_requires_the_issued_cut_and_view() {
+    let mut raw = [20, 5, 8, 0, 0, 2, 0, 0, 0, 0, 0, 0, 3, 5, 0, 0];
+    let report = |words: &[u32]| Raster::issued_views([31, 93], words, true, 1);
+    let c0 = report(&raw);
+    assert_eq!(c0["source_frame"], 31);
+    assert_eq!(c0["pose"], 93);
+    assert_eq!(c0["camera"]["owner"], "ordinary_or_culled");
+    assert_eq!(c0["c0"]["owner"], "voxel");
+    assert_eq!(c0["c0"]["issued_points"], 5);
+    assert!(Raster::issued_views([31, 93], &raw, false, 1)["camera"].is_null());
+    assert!(Raster::issued_views([31, 93], &raw, true, 0)["c0"].is_null());
+    raw[5] = 1;
+    assert_eq!(report(&raw)["c0"]["owner"], "invalid");
+    raw[12..].fill(0);
+    assert_eq!(report(&raw)["c0"]["owner"], "invalid");
+    raw[1] = 0;
+    assert_eq!(report(&raw)["c0"]["owner"], "assembly");
+    raw[2] |= 0x8000_0000;
+    assert_eq!(report(&raw)["c0"]["owner"], "assembly");
+    raw[3] = 1;
+    assert!(report(&raw)["c0"]["issued_points"].is_null());
+    assert!(report(&raw[..15]).is_null());
 }

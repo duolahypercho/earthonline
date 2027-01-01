@@ -132,6 +132,81 @@ fn fixture() -> PropLibrary {
 }
 
 #[test]
+fn nanite_foliage_shadow_only_feedback_is_retired_on_regional_entry_gpu() -> Result<()> {
+    use wgpu::util::DeviceExt;
+    let opts = crate::GpuOptions::default();
+    let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP foliage page feedback: {e}");
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    let (d, q) = (&ctx.device, &ctx.queue);
+    let prep = Prepared::cook(&fixture(), &d.limits())?;
+    let n = prep.meshes.len();
+    let storage = |contents: &[u8]| {
+        d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("population page fixture"),
+            contents,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        })
+    };
+    let ibuf = storage(bytemuck::cast_slice(&prep.indices));
+    let meshes = storage(bytemuck::cast_slice(&prep.meshes));
+    let pop = Population::new(d, prep.stream);
+    let mut views = vec![0u32; n * crate::props::VIEWS as usize];
+    views[n + 1] = 1; // Only the nearest shadow cascade saw tree 1.
+    let counts = storage(bytemuck::cast_slice(&views));
+    let update = || pop.update(q, &ibuf, &meshes, [7., 0., 1.], 1);
+    let submit = |park: bool| {
+        let mut enc = d.create_command_encoder(&Default::default());
+        pop.feedback(&mut enc, &counts, None);
+        if park {
+            pop.park();
+        }
+        q.submit([enc.finish()]);
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    };
+
+    update();
+    pop.culled(false, 1);
+    submit(true); // Callback arrives after the city was parked.
+    update();
+    let parked = pop.diagnostics();
+    assert!(parked["feedback"].is_null());
+    assert_eq!(parked["uploads"]["population_index_writes"], 0);
+
+    pop.culled(false, 1);
+    submit(false);
+    update();
+    let shadow = pop.diagnostics();
+    assert_eq!(shadow["feedback"]["submitted_serial"], 2);
+    assert_eq!(shadow["feedback"]["eye"], json!([7., 0., 1.]));
+    assert!(shadow["feedback"]["camera_instances"].is_null());
+    assert_eq!(shadow["feedback"]["c0_casters"][0], 1);
+    assert_eq!(shadow["uploads"]["population_index_writes"], 1);
+
+    views[n + 1] = 0;
+    views[2] = 1;
+    q.write_buffer(&counts, 0, bytemuck::cast_slice(&views));
+    submit(false); // No prepass in this frame. Never reissue the previous view.
+    update();
+    assert_eq!(pop.diagnostics()["feedback"]["submitted_serial"], 2);
+    assert_eq!(pop.diagnostics()["uploads"]["population_index_writes"], 0);
+    pop.culled(true, 0);
+    submit(false);
+    update();
+    let camera = pop.diagnostics();
+    assert_eq!(camera["feedback"]["submitted_serial"], 4);
+    assert_eq!(camera["feedback"]["camera_instances"][0], 1);
+    assert!(camera["feedback"]["c0_casters"].is_null());
+    assert_eq!(camera["uploads"]["population_index_writes"], 1);
+    Ok(())
+}
+
+#[test]
 fn nanite_foliage_eviction_never_leaves_a_stale_caster() -> Result<()> {
     let lib = fixture();
     let Prepared {

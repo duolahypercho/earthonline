@@ -3,6 +3,7 @@
 //! original vertex buffer, per-instance visibility, materials and motion stay
 //! with PropsGpu. Only the index addresses of complete levels change.
 use super::models::{self, Class};
+use crate::cluster_draw::brick::{COMMAND_BYTES, Raster};
 use crate::cluster_geometry::{MISSING, Residency, nanite_pages::streaming::Streaming};
 use crate::props_lib::{GpuPropMesh as Mesh, GpuPropModel as Model, PropLibrary};
 use anyhow::{Context, Result, ensure};
@@ -19,6 +20,8 @@ mod tests;
 // classes stay pinned. Limit both bandwidth and command count per frame.
 const MAX_WORDS: usize = 512 * 1024;
 const MAX_TRANSFERS: usize = 32;
+// The last four selection counters followed by the indirect command trailer.
+const BRICK_BYTES: u64 = 16 + COMMAND_BYTES;
 const POPULATION: u32 = 0x8000_0000;
 
 struct Detail {
@@ -299,6 +302,8 @@ struct Sample {
     serial: u64,
     eye: [f32; 3],
     refreshed: u32,
+    camera: bool,
+    brick: Option<[u64; 2]>,
     resident: Vec<bool>,
 }
 
@@ -326,6 +331,7 @@ struct Feedback {
     serial: u64,
     eye: [f32; 3],
     refreshed: u32,
+    culled: Option<(bool, u32)>,
     last: u64,
 }
 
@@ -336,10 +342,11 @@ impl Population {
             inner: Mutex::new(Feedback {
                 state,
                 transfers: Transfers::default(),
-                read: crate::bounds::Feedback::new(device, count_bytes),
+                read: crate::bounds::Feedback::new(device, count_bytes + BRICK_BYTES),
                 serial: 0,
                 eye: [0.; 3],
                 refreshed: 0,
+                culled: None,
                 last: 0,
             }),
             count_bytes,
@@ -347,7 +354,7 @@ impl Population {
     }
 
     pub(crate) fn bytes(&self) -> u64 {
-        (self.count_bytes + 16) * crate::bounds::FEEDBACK_SLOTS as u64 + 16
+        (self.count_bytes + BRICK_BYTES + 16) * crate::bounds::FEEDBACK_SLOTS as u64 + 16
     }
 
     pub(crate) fn diagnostics(&self) -> Value {
@@ -367,8 +374,36 @@ impl Population {
         out
     }
 
-    pub(crate) fn feedback(&self, enc: &mut CommandEncoder, counts: &Buffer) {
+    /// Keep the resident pages when leaving the city but retire its view.
+    /// A late callback must not evict pages on behalf of a departed camera.
+    pub(crate) fn park(&self) {
         let mut data = self.inner.lock().unwrap();
+        let serial = data.serial;
+        data.read.discard_through(serial);
+        data.last = serial;
+        data.culled = None;
+        data.transfers = Transfers::default();
+        data.state.stats["feedback"] = Value::Null;
+    }
+
+    /// The prepass can run for only the sun. The camera's draw flag alone
+    /// cannot tell which streams produced this frame's demand.
+    pub(crate) fn culled(&self, camera: bool, mask: u32) {
+        let mut data = self.inner.lock().unwrap();
+        let refreshed = mask & data.refreshed & 7;
+        data.culled = (camera || refreshed != 0).then_some((camera, refreshed));
+    }
+
+    pub(crate) fn feedback(
+        &self,
+        enc: &mut CommandEncoder,
+        counts: &Buffer,
+        bricks: Option<(&Raster, &Buffer, &Buffer)>,
+    ) {
+        let mut data = self.inner.lock().unwrap();
+        let Some((camera, refreshed)) = data.culled.take() else {
+            return;
+        };
         let mut resident = vec![true; data.state.class.len()];
         for pool in &data.state.pools {
             for (group, slot) in pool.groups.iter().zip(pool.table.slots()) {
@@ -378,11 +413,28 @@ impl Population {
         let sample = Sample {
             serial: data.serial,
             eye: data.eye,
-            refreshed: data.refreshed,
+            camera,
+            refreshed,
+            brick: bricks.and_then(|(r, _, _)| r.submitted_source()),
             resident,
         };
-        data.read
-            .record(enc, sample.serial, &[(counts, self.count_bytes, 0)], sample);
+        if let Some((_, stats, commands)) = bricks.filter(|_| sample.brick.is_some()) {
+            let Some(first) = commands.size().checked_sub(COMMAND_BYTES) else {
+                return;
+            };
+            data.read.record_ranges(
+                enc,
+                sample.serial,
+                &[
+                    (counts, 0, self.count_bytes, 0),
+                    (stats, 12 * 4, 16, self.count_bytes),
+                    (commands, first, COMMAND_BYTES, self.count_bytes + 16),
+                ],
+                sample,
+            );
+        } else {
+            data.read.record(enc, sample.serial, &[(counts, self.count_bytes, 0)], sample);
+        }
     }
 
     pub(crate) fn update(
@@ -398,6 +450,7 @@ impl Population {
         data.serial += 1;
         data.eye = eye;
         data.refreshed = refreshed;
+        data.culled = None;
         data.read.stamp(queue, data.serial);
         let mut latest = None;
         let last = data.last;
@@ -413,9 +466,10 @@ impl Population {
             return data.transfers.remaining();
         };
         data.last = sample.serial;
+        let (counts, brick_words) = counts.split_at((self.count_bytes / 4) as usize);
         data.transfers = data
             .state
-            .advance_sample(&counts, &sample.resident, |id, mesh, words| {
+            .advance_sample(counts, &sample.resident, |id, mesh, words| {
                 if let Some(indices) = words {
                     queue.write_buffer(
                         ibuf,
@@ -433,6 +487,14 @@ impl Population {
         report["submitted_serial"] = json!(sample.serial);
         report["eye"] = json!(sample.eye);
         report["refreshed_cascades"] = json!(sample.refreshed);
+        report["camera_cull_ran"] = json!(sample.camera);
+        if !sample.camera {
+            report["camera_instances"] = Value::Null;
+            report["camera_parent_fallback"] = Value::Null;
+        }
+        report["brick"] = sample.brick.map_or(Value::Null, |source| {
+            Raster::issued_views(source, brick_words, sample.camera, sample.refreshed)
+        });
         if sample.refreshed & 1 == 0 {
             report["c0_casters"] = Value::Null;
         }
