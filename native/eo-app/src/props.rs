@@ -14,6 +14,7 @@
 //! `VEHICLE_RINGS` radii and caps) go to the agent renderer as static
 //! instances. `--no-props` turns all of it off.
 
+mod loose;
 mod hill_rock; // the hill rock's mid ring past the props tiles
 pub(crate) mod vegetation; // the Golden Gate's coastal trees, ground cover and hill rock on the props tiles
 pub(crate) mod ground_plants; // (`--basin-plants` .. `--wall-ivy`) the street's ground plants in the fine cells
@@ -1579,6 +1580,7 @@ pub struct PropsRuntime {
     rt_yards: Vec<eo_render::rt_scene::RtPropInstance>,
     /// (`--breakaway-props`) the props that have come loose, as they are drawn.
     loose: LooseProps,
+    moving: loose::MovingSources,
 }
 
 /// (`--breakaway-props`) Set before the world and the renderer are made: the physics' switch and
@@ -1611,6 +1613,7 @@ struct LoosePart {
 struct LooseDrawn {
     id: u32,
     key: Key,
+    index: u32,
     at: u32,
     parts: Vec<LoosePart>,
     pose: Option<(glam::DVec3, glam::DQuat)>,
@@ -1661,7 +1664,7 @@ impl LooseProps {
             if *at != d.at {
                 return false;
             }
-            let still = loose.iter().any(|l| l.id == d.id);
+            let still = loose.iter().any(|l| d.matches(l));
             for p in d.parts.iter().filter(|_| !still) {
                 writes.push((*at + p.slot, p.cooked));
                 if let Some((k, cooked)) = p.traced {
@@ -1673,16 +1676,16 @@ impl LooseProps {
         });
         for l in loose {
             let Some(Slot::Resident { at, n, bounds, rt_props, .. }) = slots.get_mut(&l.key) else { continue };
-            let known = self.0.iter().position(|d| d.id == l.id).or_else(|| {
+            let known = self.0.iter().position(|d| d.matches(l)).or_else(|| {
                 let parts = if pending(l.key) { None } else { parts(l.key, l.index) }?;
                 // (a source other than the props has its own numbers: the place says whose this is)
-                let home = glam::DVec3::from(parts.first()?.1.pos.map(f64::from));
-                if home.distance(l.home) > 0.01 || parts.iter().any(|(i, _)| i >= n) {
+                if !l.owns(&parts) || parts.iter().any(|(i, _)| i >= n || at.checked_add(*i).is_none())
+                    || self.0.iter().any(|d| d.key == l.key && d.parts.iter().any(|p| parts.iter().any(|(i, _)| *i == p.slot))) {
                     return None;
                 }
-                let traced = |g: &GpuPropInstance| rt_props.iter().position(|r| r.model == g.model && r.pos == g.pos && r.yaw == g.yaw).map(|k| (k, rt_props[k]));
+                let traced = |g: &GpuPropInstance| loose::trace_source(rt_props, g);
                 let parts = parts.into_iter().map(|(slot, cooked)| LoosePart { slot, cooked, traced: traced(&cooked) }).collect();
-                self.0.push(LooseDrawn { id: l.id, key: l.key, at: *at, parts, pose: None });
+                self.0.push(LooseDrawn { id: l.id, key: l.key, index: l.index, at: *at, parts, pose: None });
                 Some(self.0.len() - 1)
             });
             let Some(d) = known.map(|k| &mut self.0[k]) else { continue };
@@ -1803,6 +1806,7 @@ impl PropsRuntime {
             rt_boats: Vec::new(),
             rt_yards: Vec::new(),
             loose: LooseProps::default(),
+            moving: Default::default(),
         };
         if args.props2.fig_assembly && (!args.props || world.street.is_none()) {
             eprintln!("fig assembly skipped, requires street props (check --no-props and --no-streets)");
@@ -2558,6 +2562,23 @@ impl PropsRuntime {
     }
 
     pub fn pump(&mut self, ctx: &GpuContext, renderer: &Renderer, uploads: &mut UploadQueue, eye: Vec3, sim_time: Option<f64>, dt: f64) {
+        self.moving.enabled = false;
+        self.pump_sources(ctx, renderer, uploads, eye, sim_time, dt, &[]);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn pump_with_breakaway(&mut self, ctx: &GpuContext, renderer: &Renderer, uploads: &mut UploadQueue,
+        eye: Vec3, sim_time: Option<f64>, dt: f64, props: &eo_player::breakaway::Breakaway, alpha: Option<f64>) {
+        // Take a single interpolated pose for source retention and the original draw.
+        self.moving.enabled = props.is_on();
+        let loose = loose::poses(props, alpha);
+        self.pump_sources(ctx, renderer, uploads, eye, sim_time, dt, &loose);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pump_sources(&mut self, ctx: &GpuContext, renderer: &Renderer, uploads: &mut UploadQueue, eye: Vec3,
+        sim_time: Option<f64>, dt: f64, loose: &[LoosePose]) {
+        self.moving.begin(loose.len());
         let t0 = Instant::now();
         if let Some(p) = renderer.props.get() {
             p.set_enabled(self.on);
@@ -2835,6 +2856,9 @@ impl PropsRuntime {
                 }
             }
         }
+        if !loose.is_empty() && let Some(solids) = crate::solids::prop_solids().get() {
+            self.moving.retain_sources(eye, loose, &self.slots, &mut self.wanted_scratch, |k, i| solids.drawn(k, i));
+        }
         self.evicting = false;
         const EVICTIONS_PER_FRAME: usize = 8;
         let gone_all: Vec<Key> = self.slots.keys().filter(|k| !self.wanted_scratch.contains(k)).copied().collect();
@@ -2861,6 +2885,7 @@ impl PropsRuntime {
             uploads.cancel(|tag| tag & TAG_PROPS == 0 || tag & (eo_render::kit::TAG_KIT | eo_render::street::TAG_STREET | (1 << 60) | (1 << 61) | TAG_FINE | TAG_MID | TAG_BOATS) != 0 || !gone_set.contains(&untag(tag)));
             for k in gone {
                 if let Some(Slot::Resident { at, n, lamps, wire_at, wire_n, light_at, light_n, .. }) = self.slots.remove(&k) {
+                    self.loose.forget(k);
                     if self.empty_instances.len() < n as usize {
                         self.empty_instances.resize(n as usize, EMPTY);
                     }
@@ -3047,6 +3072,9 @@ impl PropsRuntime {
                 self.parked_dirty = true;
             }
         }
+        // Publish current rigid poses before taking either the camera/shadow
+        // bounds or the ray roster. Each part keeps its original instance slot.
+        self.follow_breakaway(ctx, renderer, uploads, loose);
         // No resident tile (e.g. high over the city): no props pass runs at all.
         // the high-water marks are the end of the highest resident range
         // (the allocator's `peak` is a count, which a fragmented arena can exceed).
@@ -3250,24 +3278,13 @@ impl PropsRuntime {
         self.stats.pump_ms_max = self.stats.pump_ms_max.max(ms);
     }
 
-    /// (`--breakaway-props`) Draw the props a car has knocked loose where their bodies are,
-    /// `alpha` of the way from the poses before the newest physics step to those after it
-    /// (`Player::step_alpha`). Each frame, after `pump`. With nothing loose it returns at once.
-    pub fn follow_breakaway(&mut self, ctx: &GpuContext, renderer: &Renderer, uploads: &UploadQueue, props: &eo_player::breakaway::Breakaway, alpha: Option<f64>) {
-        if props.loose().is_empty() && self.loose.0.is_empty() {
+    fn follow_breakaway(&mut self, ctx: &GpuContext, renderer: &Renderer, uploads: &UploadQueue, loose: &[LoosePose]) {
+        if loose.is_empty() && self.loose.0.is_empty() {
             return;
         }
         let Some(solids) = crate::solids::prop_solids().get() else { return };
-        let loose: Vec<LoosePose> = props
-            .loose()
-            .iter()
-            .map(|l| {
-                let (at, turn) = l.pose(alpha);
-                LoosePose { id: l.id, key: (l.tile.x, l.tile.z), index: l.index, home: l.home.into(), home_yaw: l.home_yaw, at, turn }
-            })
-            .collect();
         let mut writes = vec![];
-        self.rt_props_dirty |= self.loose.follow(&mut self.slots, &loose, |key, i| solids.drawn(key, i), |key| uploads.pending_tag(TAG_PROPS | tag_of(key)), &mut writes);
+        self.rt_props_dirty |= self.loose.follow(&mut self.slots, loose, |key, i| solids.drawn(key, i), |key| uploads.pending_tag(TAG_PROPS | tag_of(key)), &mut writes);
         for (slot, g) in &writes {
             renderer.write_prop_poses(&ctx.queue, u64::from(*slot) * 48, bytemuck::bytes_of(g));
         }

@@ -20,6 +20,7 @@ pub(super) fn snapshot(
         "gpu_enabled": renderer.props.get().is_some_and(|gpu| gpu.enabled()),
         "evicting": p.pump_bound(),
         "errors": p.errors.len(),
+        "breakaway": p.breakaway_coverage(),
         "tiles_planned_total": p.stats.tiles_planned,
         "bytes_queued_total": p.stats.bytes_queued,
     });
