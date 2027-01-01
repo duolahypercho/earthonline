@@ -227,6 +227,10 @@ fn virtual_shadow_maps_light_receivers_reuse_expire_and_roll_back() {
         let cold = &stats["depth_samples"];
         assert!(cold["candidates"].as_u64().unwrap() > 0, "{stats}");
         assert_eq!(cold["mapped"], 0, "{stats}");
+        let first = &stats["totals"];
+        assert_eq!(first["allocations"], stats["mapped"]);
+        assert_eq!(first["depth_samples"]["misses"], cold["candidates"]);
+        assert_eq!(first["receipts"], 1);
         assert!(active != baseline, "resident depth never reached ordinary lighting");
         let warm = draw(&r);
         assert!(active == warm, "a still shadow moved on a cache hit");
@@ -238,10 +242,16 @@ fn virtual_shadow_maps_light_receivers_reuse_expire_and_roll_back() {
         assert_eq!(samples["posed_depth"], 0, "{stats}");
         assert_eq!(stats["static_redraws"], 0, "{stats}");
         assert_eq!(stats["posed_redraws"], stats["mapped"]);
+        assert_eq!(stats["totals"]["static_reuse"], stats["mapped"]);
+        assert_eq!(stats["totals"]["depth_samples"]["mapped"], hits);
+        assert_eq!(stats["totals"]["depth_samples"]["misses"].as_u64().unwrap(),
+            cold["candidates"].as_u64().unwrap() + samples["candidates"].as_u64().unwrap() - hits);
+        let before_edit = stats["totals"]["held"].as_u64().unwrap();
         r.note_vis_write();
         assert!(draw(&r) == warm);
         let stats = r.virtual_shadow_stats();
         assert_eq!(stats["static_redraws"], stats["mapped"]);
+        assert_eq!(stats["totals"]["invalidated"], before_edit);
         render_view(&ctx, &r, 1, None, camera());
         assert_eq!(r.virtual_shadow_stats()["active"], false);
         assert!(r.virtual_shadow_stats()["depth_samples"].is_null());
@@ -251,6 +261,14 @@ fn virtual_shadow_maps_light_receivers_reuse_expire_and_roll_back() {
         let resumed = r.virtual_shadow_stats();
         assert_eq!(resumed["active"], true, "{resumed}");
         assert_eq!(resumed["feedback_age"], 1, "{resumed}");
+        let totals = &resumed["totals"];
+        let n = |key: &str| totals[key].as_u64().unwrap();
+        assert_eq!(n("allocations"), n("held") + n("invalidated") + n("evicted"));
+        assert_eq!(n("requested"), n("mapped") + n("unmapped"));
+        assert_eq!(n("mapped"), n("static_reuse") + n("static_redraws"));
+        assert!(n("invalidated") > before_edit && n("awaiting_feedback") >= 2);
+        assert_eq!(r.virtual_shadow_stats()["totals"], *totals, "reading stats changed them");
+        eprintln!("sun pages after source edit, camera cut and recovery {totals}");
         r.look.set_options(&ctx.device, off);
         assert!(draw(&r) == baseline, "rollback changed the original HDR view");
         assert_eq!(r.virtual_shadow_stats()["allocated"], false);
@@ -368,6 +386,9 @@ fn virtual_shadow_maps_disocclusion_across_a_page_seam() {
         let samples = &next["depth_samples"];
         let hits = samples["mapped"].as_u64().unwrap();
         assert!(hits > 0 && hits < samples["candidates"].as_u64().unwrap(), "{next}");
+        let miss_count = |stats: &serde_json::Value| stats["totals"]["depth_samples"]["misses"].as_u64().unwrap();
+        assert_eq!(miss_count(&next) - miss_count(&first), samples["candidates"].as_u64().unwrap() - hits);
+        eprintln!("sun page seam receiver totals {}", next["totals"]);
         // Outside the normal bias footprint the resident side must already
         // match warm shading, the missing side the ordinary cascade exactly.
         let mut changed = [0; 2];

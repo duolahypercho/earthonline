@@ -205,6 +205,9 @@ pub(super) struct Plan {
     pub pages: Vec<Allocation>,
     pub requests: usize,
     pub evictions: usize,
+    pub invalidated: u64,
+    // A retained page can be replaced before this camera ever touched it.
+    pub replacements: u64,
     pub receivers: u32,
     pub covered: u32,
 }
@@ -255,8 +258,10 @@ impl Cache {
         counts: &[u32],
     ) -> Plan {
         let source = if self.keep { Frame { vp: [[0.; 4]; 4], eye: [0.; 3], forward: [0.; 3], ..frame } } else { frame };
+        let mut invalidated = 0;
         if self.source != Some((source, epoch)) {
             let held = self.held();
+            invalidated = held;
             if held > 0 {
                 let cause = if self.source.is_some_and(|(_, old)| old != epoch) { "scene data changed" } else { "view changed" };
                 crate::cache_log::note("sun_pages", cause, held);
@@ -293,6 +298,8 @@ impl Cache {
             pages: Vec::with_capacity(SLOTS),
             requests: votes.len(),
             evictions: 0,
+            invalidated,
+            replacements: 0,
             receivers: counts.iter().take(frame.spans().len() * 64).sum(),
             covered: 0,
         };
@@ -325,6 +332,7 @@ impl Cache {
                 let held = |s: usize| self.slots[s].filter(|_| self.touched & (1 << s) != 0).map(|(_, t)| t);
                 let s = (0..SLOTS).min_by_key(|&s| held(s)).unwrap();
                 plan.evictions += usize::from(held(s).is_some());
+                plan.replacements += u64::from(self.slots[s].is_some());
                 self.slots[s] = Some((key, self.clock));
                 self.touched |= 1 << s;
                 s
@@ -572,8 +580,11 @@ mod tests {
                 counts[rnd(20) as usize] = rnd(4) * 8;
             }
             let epoch = k / 900;
+            let held = keeping.held();
             let a = plain.plan(f, epoch, 768, f.origin(), &counts);
             let b = keeping.plan(f, epoch, 768, f.origin(), &counts);
+            let additions = b.pages.iter().filter(|p| p.redraw).count() as u64;
+            assert_eq!(held + additions, keeping.held() + b.invalidated + b.replacements, "frame {k}");
             let cells = |p: &Plan| {
                 let mut c: Vec<usize> = p.pages.iter().map(|page| page.cell).collect();
                 c.sort_unstable();

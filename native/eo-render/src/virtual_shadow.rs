@@ -147,6 +147,43 @@ impl EncodedTable {
     }
 }
 
+// Lifetime totals survive camera cuts. Plans describe submitted work. Only
+// accepted, distinct GPU receipts contribute receiver samples, even when a
+// delayed table informs several plans.
+#[derive(Default)]
+struct Totals {
+    plans: u64,
+    awaiting_feedback: u64,
+    requested: u64,
+    mapped: u64,
+    allocations: u64,
+    invalidated: u64,
+    evicted: u64,
+    caster_changes: u64,
+    static_redraws: u64,
+    receipts: u64,
+    samples: [u64; SAMPLE_BINS],
+}
+
+impl Totals {
+    fn report(&self, held: u64) -> serde_json::Value {
+        let count = |mask: usize| self.samples.iter().enumerate()
+            .filter(|(i, _)| i & mask != 0).map(|(_, n)| *n).sum::<u64>();
+        let candidates: u64 = self.samples.iter().sum();
+        let hits = count(3);
+        serde_json::json!({
+            "plans":self.plans, "awaiting_feedback":self.awaiting_feedback,
+            "requested":self.requested, "mapped":self.mapped, "unmapped":self.requested-self.mapped,
+            "allocations":self.allocations, "invalidated":self.invalidated, "evicted":self.evicted, "held":held,
+            "caster_changes":self.caster_changes, "static_redraws":self.static_redraws,
+            "static_reuse":self.mapped-self.static_redraws, "posed_redraws":self.mapped,
+            "receipts":self.receipts, "depth_samples":{"stride":8, "candidates":candidates,
+                "mapped":hits, "misses":candidates-hits, "overflow":count(16)},
+            "scope":"Cumulative since atlas creation, including warmup. Page requests include C0 exclusions. Depth samples use returned GPU feedback only."
+        })
+    }
+}
+
 #[derive(Default)]
 struct State {
     frame: u64,
@@ -161,6 +198,7 @@ struct State {
     pending: Option<Ticket>,
     encoded: Option<EncodedTable>,
     stats: serde_json::Value,
+    totals: Totals,
 }
 
 impl State {
@@ -181,6 +219,7 @@ impl State {
     fn drop_for(&mut self, cause: &'static str) {
         let held = self.cache.held();
         if held > 0 {
+            self.totals.invalidated += held;
             crate::cache_log::note("sun_pages", cause, held);
         }
         self.invalidate();
@@ -216,6 +255,10 @@ impl State {
             if self.overflow & (1 << slot) == 0 {
                 *dst = (*dst).max(src);
             }
+        }
+        self.totals.receipts += 1;
+        for (n, &value) in self.totals.samples.iter_mut().zip(&words[ALL_CELLS..REQUEST_WORDS]) {
+            *n += u64::from(value);
         }
         self.last = Some(Receipt {
             ticket,
@@ -454,6 +497,7 @@ impl Renderer {
         let state = maps.state.lock().unwrap();
         let pages = &state.pages;
         let mut stats = pages.stats.clone();
+        stats["totals"] = pages.totals.report(pages.cache.held());
         stats["c0_table"] = pages.table_status(maps.owner, maps.epoch.load(Ordering::Relaxed))
             .unwrap_or(serde_json::Value::Null);
         stats["overflow_receipt"] = pages.overflow_receipt(maps.owner)
@@ -536,6 +580,7 @@ impl Renderer {
         if spared || !moved.is_empty() {
             let dropped = st.cache.drop_touching(frame.axes, maps.tile, &moved);
             if dropped > 0 {
+                st.totals.invalidated += dropped;
                 crate::cache_log::note("sun_pages", "moved vertices", dropped);
             }
             let held = st.cache.held();
@@ -577,6 +622,11 @@ impl Renderer {
                 }
             }
             if stale {
+                if page.redraw {
+                    st.totals.allocations += 1;
+                } else {
+                    st.totals.caster_changes += 1;
+                }
                 st.generation[i] = serial;
             }
             page.redraw = st.confirmed[i] != st.generation[i];
@@ -623,6 +673,13 @@ impl Renderer {
         } else {
             None
         };
+        st.totals.plans += 1;
+        st.totals.awaiting_feedback += u64::from(hints.is_none());
+        st.totals.requested += (plan.requests + excluded.cells) as u64;
+        st.totals.mapped += plan.pages.len() as u64;
+        st.totals.evicted += plan.replacements;
+        st.totals.invalidated += plan.invalidated;
+        st.totals.static_redraws += redraws as u64;
         st.stats = serde_json::json!({"active":!plan.pages.is_empty(),
             "requested":plan.requests + excluded.cells,"mapped":plan.pages.len(),
             "projected_points":rect.is_some(),"projected_c0_rect":rect,
