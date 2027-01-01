@@ -1701,7 +1701,7 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     let polish = 1.0 - smoothstep(0.10, 0.22, rough);
     var in_int_floor = false;
     // Match the current full-resolution trace pixel. The half-resolution
-    // history stores normal and depth, without the primary material class.
+    // geometry texture stores only normal and depth.
     if (g.y > 0.85 && polish > 0.0 && textureLoad(rr_gb_n, px, 0).a >= 0.5) {
         let floor_world = rr_pos(px).xyz + rr.cam.xyz;
 // sf:INTERIOR_PBR+
@@ -1725,6 +1725,11 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
     // Preserve the lake sign and the polish used to choose the history cap.
     // lr:opaque let finish = select(eff_rough, -eff_rough, signed_finish < 0.);
+    // A crossing person and the newly exposed surface can agree on depth,
+    // normal and finish. Keep RGB10A2 receiver classes in separate ranges of
+    // the existing moments channel. Other opaque retains its original range.
+    // lr:opaque let receiver = textureLoad(rr_gb_n, px, 0).a;
+    // lr:opaque let class_base = select(select(0., 128., receiver < 0.5), 256., receiver >= RR_GLASS_ALPHA);
     var hist = vec4<f32>(0.0);
     var mom = vec4<f32>(0.0);
     if (rr.prev_cam.w > 0.5 && most > 1.5) {
@@ -1789,7 +1794,8 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // A coplanar replacement can leave normal and depth intact.
                 // Check each tap against the same roughness tolerance as the
                 // spatial clamp, before blending the decoded empty streaks.
-                // lr:opaque if (old_moments.w < 4.) { continue; }
+                // lr:opaque old_moments.w -= class_base;
+                // lr:opaque if (old_moments.w < 4. || old_moments.w >= 72.) { continue; }
                 // lr:opaque let streak_id = floor(old_moments.w * 0.25);
                 // lr:opaque let old_finish = old_moments.w - streak_id * 4. - 1.;
                 // lr:opaque if (abs(old_finish - finish) > 0.08 || (old_finish < 0.) != (finish < 0.)) { continue; }
@@ -1822,6 +1828,7 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                                 continue;
                             }
 // sf:end
+                            // lr:opaque if (textureLoad(rr_gb_n, nq * 2, 0).a != receiver) { continue; }
                             let s = textureLoad(rr_in_a, nq, 0).rgb;
                             m1 = m1 + s;
                             m2 = m2 + s * s;
@@ -1923,10 +1930,10 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
     let y = lk_luma(cur.rgb);
     textureStore(rr_out_a, hp, mix(hist, cur, 1.0 / n));
-    // The 32-bit channel holds 0..16 empty frames in blocks of four.
-    // The remainder encodes signed finish [-1, 1]. Reserve zero for
-    // cleared texels and a negative value for single-ray mirrors.
-    // lr:opaque empty_frames = select((empty_frames + 1.) * 4. + 1. + finish, -1., most <= 1.5);
+    // Each class uses [4, 70] for 0..16 empty frames in blocks of four
+    // plus signed finish [-1, 1]. Reserve zero for cleared texels and
+    // a negative value for single-ray mirrors.
+    // lr:opaque empty_frames = select(class_base + (empty_frames + 1.) * 4. + 1. + finish, -1., most <= 1.5);
     // At a four-donor reveal the native streak is zero and Lumen's
     // packed finish is >= 4. Tag those values reversibly, preserving -1 mirrors.
     // rr:reveal if (foreground == 4u) { empty_frames = select(-empty_frames, -2., empty_frames == 0.); }
@@ -2059,6 +2066,7 @@ fn rr_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let dims = vec2<i32>(rr.size.xy);
+    // lr:opaque let receiver = textureLoad(rr_gb_n, px, 0).a;
     let p0 = rr_ray_rel(hp, g0.w);
     let kern = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
 // sf:RT_REFINE-
@@ -2090,6 +2098,7 @@ fn rr_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (gq.w < 0.0) {
                 continue;
             }
+            // lr:opaque if (textureLoad(rr_gb_n, q * 2, 0).a != receiver) { continue; }
 // sf:LAKE_REFLECTIONS-
             let rq = textureLoad(rr_gb_c, min(q * 2, vec2<i32>(rr.size.zw) - 1), 0).a;
 // sf:LAKE_REFLECTIONS+

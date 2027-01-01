@@ -21,6 +21,7 @@ fn kernels() -> String {
     let bindings = &src[src.find("@group(2) @binding(0) var rr_in_a:").unwrap()..src.find("fn rr_pos(").unwrap()];
     let input = r#"
 @group(0) @binding(9) var rr_gb_c: texture_2d<f32>;
+@group(0) @binding(10) var rr_gb_n: texture_2d<f32>;
 struct Params { size: vec4u, params: vec4f, fwd: vec4f, cam: vec4f, prev_cam: vec4f, prev_fwd: vec4f, prev_vp: mat4x4f }
 struct Look { inv_view_proj: mat4x4f }
 const x_axis = vec4f(1, 0, 0, 0);
@@ -45,27 +46,72 @@ fn rt_has_lit_neighbor(p: vec2i, g: vec4f, a: texture_2d<f32>, b: texture_2d<f32
 
 #[test]
 fn reflection_denoiser_noise_lag_and_disocclusion_by_roughness_gpu() {
-    measure(false, false, false);
+    measure(Sequence::Noise, false, false);
 }
 
 #[test]
 fn lumen_reflection_denoiser_noise_lag_and_disocclusion_by_roughness_gpu() {
-    measure(false, true, false);
+    measure(Sequence::Noise, true, false);
 }
 
 #[test]
 fn lumen_denoiser_rejects_mirror_to_rough_at_unchanged_depth_gpu() {
-    measure(true, false, false);
-    measure(true, true, false);
+    measure(Sequence::Replacement, false, false);
+    measure(Sequence::Replacement, true, false);
 }
 
 #[test]
 fn reflection_disocclusion_tags_only_complete_reveals_gpu() {
-    measure(false, false, true);
-    measure(false, true, true);
+    measure(Sequence::Noise, false, true);
+    measure(Sequence::Noise, true, true);
 }
 
-fn measure(replacement: bool, guarded: bool, capture: bool) {
+#[test]
+fn lumen_reflection_crossing_discards_only_replaced_receivers_gpu() {
+    measure(Sequence::Crossing, true, false);
+    measure(Sequence::Crossing, true, true);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Sequence { Noise, Replacement, Crossing }
+
+// A person moves across a polished surface with a pane on the right.
+// At the silhouette both depth and normal stay inside the donor gate.
+fn receiver(frame: u32, x: u32) -> usize {
+    let person = match frame {
+        1 | 2 => (24..36).contains(&x),
+        3 => (30..42).contains(&x),
+        _ => false,
+    };
+    if person { 0 } else if x < 32 { 1 } else { 2 }
+}
+
+fn check_crossing(data: &[u8], moments: &[u8], bytes: usize) {
+    for (frame, plane) in moments.chunks_exact(2 * bytes).enumerate() {
+        for (i, pixel) in plane.chunks_exact(16).enumerate() {
+            let f = frame as u32;
+            let x = i as u32 % W;
+            let kind = receiver(f, x);
+            let age = (0..=f).rev().take_while(|&time| receiver(time, x) == kind).count();
+            let [n, _, _, _] = bytemuck::pod_read_unaligned::<[f32; 4]>(pixel);
+            assert_eq!(n, age as f32, "wrong reflection history at {frame}, pixel {i}");
+            for stage in 0..2 {
+                let start = (2 * frame + stage) * bytes + 8 * i;
+                let color = bytemuck::pod_read_unaligned::<[u16; 4]>(&data[start..start+8])
+                    .map(crate::scene_light::f16_to_f32);
+                for (channel, value) in color[..3].iter().enumerate() {
+                    let expected = if kind == channel { 1. } else { 0. };
+                    assert!((value - expected).abs() < 0.002,
+                        "receiver bleed at frame {frame}, pixel {i}, stage {stage}: {color:?}");
+                }
+            }
+        }
+    }
+}
+
+fn measure(sequence: Sequence, guarded: bool, capture: bool) {
+    let replacement = sequence == Sequence::Replacement;
+    let crossing = sequence == Sequence::Crossing;
     let source = if guarded {
         kernels().replace("// lr:opaque ", "")
     } else {
@@ -102,8 +148,8 @@ fn measure(replacement: bool, guarded: bool, capture: bool) {
             compilation_options: Default::default(), cache: None,
         })
     };
-    let temporal = pipe("rr_temporal", &[0, 1, 2, 3, 4, 5, 8, 9]);
-    let spatial = pipe("rr_atrous", &[0, 1, 2, 4, 6, 7, 9]);
+    let temporal = pipe("rr_temporal", &[0, 1, 2, 3, 4, 5, 8, 9, 10]);
+    let spatial = pipe("rr_atrous", &[0, 1, 2, 4, 6, 7, 9, 10]);
     let tex = |format, scale, pixels: Option<Vec<[f32; 4]>>| {
         let size = wgpu::Extent3d { width: W * scale, height: H * scale, depth_or_array_layers: 1 };
         let desc = wgpu::TextureDescriptor {
@@ -116,7 +162,11 @@ fn measure(replacement: bool, guarded: bool, capture: bool) {
             d.create_texture(&desc)
         }.create_view(&Default::default())
     };
-    let finish = tex(G_FORMAT, 2, Some((0..W*H*4).map(|i| [0., 0., 0., ROUGH[((i % (2*W)) / 32) as usize]]).collect()));
+    let finish = tex(G_FORMAT, 2, Some((0..W*H*4).map(|i| {
+        let rough = if crossing { 0.5 } else { ROUGH[((i % (2*W)) / 32) as usize] };
+        [0., 0., 0., rough]
+    }).collect()));
+    let opaque = tex(G_FORMAT, 2, Some(vec![[0., 0., 1., 2./3.]; (W*H*4) as usize]));
     let replaced = replacement.then(|| tex(G_FORMAT, 2, Some(vec![[0.,0.,0.,0.5]; (W*H*4) as usize])));
     let geom = [-1., 4., 12.].map(|z| tex(G_FORMAT, 1, Some(vec![[0., 0., 1., z]; (W*H) as usize])));
     let history = [0, 1].map(|_| tex(RESULT_FORMAT, 1, None));
@@ -129,16 +179,27 @@ fn measure(replacement: bool, guarded: bool, capture: bool) {
     }));
     let bytes = u64::from(W * H * 8);
     let images = bytes * u64::from(FRAMES) * 2;
-    let tag_frames = [0, 16, 17];
-    let extra = if capture { tag_frames.len() as u64 * 2 * bytes } else { 0 };
+    let tag_frames = if crossing { vec![0, 1, 2, 3, 4] } else { vec![0, 16, 17] };
+    let extra = if capture || crossing { tag_frames.len() as u64 * 2 * bytes } else { 0 };
     let read = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: images + extra,
         usage: B::COPY_DST | B::MAP_READ, mapped_at_creation: false });
     let mut enc = d.create_command_encoder(&Default::default());
-    for frame in 0..if replacement { 3 } else { FRAMES } {
+    let frames = if replacement { 3 } else if crossing { tag_frames.len() as u32 } else { FRAMES };
+    for frame in 0..frames {
+        let moving = crossing.then(|| tex(G_FORMAT, 2, Some((0..W*H*4).map(|p| {
+            let kind = receiver(frame, (p / 2) % W);
+            [0., 0., 1., (kind + 1) as f32 / 3.]
+        }).collect())));
+        let normal = moving.as_ref().unwrap_or(&opaque);
         let finish = if frame == 1 { replaced.as_ref().unwrap_or(&finish) } else { &finish };
         // At 8 the light steps down under continuing noise. At 16 reveal a
         // red plane at triple the depth. At 17 switch it off without motion.
         let input = tex(G_FORMAT, 1, Some((0..W*H).map(|p| {
+            if crossing {
+                let mut c = [0., 0., 0., 1.];
+                c[receiver(frame, p % W)] = 1.;
+                return c;
+            }
             let noise = if (p + p / W + frame) % 2 == 0 { 0.5 } else { -0.5 };
             match frame {
                 16 => [4., 0., 0., 1.],
@@ -162,13 +223,13 @@ fn measure(replacement: bool, guarded: bool, capture: bool) {
             p.dispatch_workgroups(W / 8, H / 8, 1);
         };
         pass(&temporal, &[(0, &input), (1, g), (2, old), (3, &history[prev]), (4, &history[now]),
-            (5, &moments[now]), (8, &moments[prev]), (9, finish)], None);
+            (5, &moments[now]), (8, &moments[prev]), (9, finish), (10, normal)], None);
         for (i, (src, dst)) in [(&history[now], &tmp), (&tmp, &out)].into_iter().enumerate() {
-            pass(&spatial, &[(0, src), (1, g), (2, &moments[now]), (4, dst), (6, &depth), (9, finish)], Some(&steps[i]));
+            pass(&spatial, &[(0, src), (1, g), (2, &moments[now]), (4, dst), (6, &depth), (9, finish), (10, normal)], Some(&steps[i]));
         }
         let moment_offset = if replacement {
             Some(u64::from(frame) * 2 * bytes)
-        } else if capture {
+        } else if capture || crossing {
             tag_frames.iter().position(|&n| frame == n).map(|i| images + i as u64 * 2 * bytes)
         } else { None };
         if let Some(offset) = moment_offset {
@@ -190,6 +251,10 @@ fn measure(replacement: bool, guarded: bool, capture: bool) {
     ctx.queue.submit([enc.finish()]);
     let mapped = crate::read_mapped(&ctx, &read).unwrap();
     let (data, moments) = mapped.split_at(images as usize);
+    if crossing {
+        check_crossing(data, moments, bytes as usize);
+        return;
+    }
     for (frame, plane) in tag_frames.into_iter().zip(moments.chunks_exact((bytes * 2) as usize)) {
         for (i, pixel) in plane.chunks_exact(16).enumerate() {
             let [n, _, _, tag] = bytemuck::pod_read_unaligned::<[f32; 4]>(pixel);
