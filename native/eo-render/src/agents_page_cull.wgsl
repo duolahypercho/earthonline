@@ -41,8 +41,49 @@ struct PaView {
 @group(0) @binding(4) var<storage, read_write> pa_visible: array<u32>;
 @group(0) @binding(5) var<uniform> pa_views: array<PaView, 11>;
 @group(0) @binding(6) var<storage, read_write> pa_out_cmds: array<u32>;
-// per page the instances kept and left out (the status row)
-@group(0) @binding(7) var<storage, read_write> pa_counts: array<atomic<u32>, 16>;
+// Camera observables, virtual sun counts, then the optional skin requests
+// and immutable-for-this-frame page table. Both views share the binding.
+@group(0) @binding(7) var<storage, read_write> pa_counts: array<atomic<u32>>;
+
+// Each indirect command still issues exactly once. A missing word anywhere
+// in its section run keeps the entire original span. A base vertex or pose
+// mismatch cannot generate a request for unrelated geometry.
+fn pa_geometry(mesh: u32, meshes: u32, headers: u32, first: u32, count: u32, base: u32,
+               begin: u32, end: u32, channel: u32, fallback: bool) -> u32 {
+    let original = first + begin;
+    let words = arrayLength(&pa_counts);
+    if (words <= 32u || begin >= end || end > count || headers == 0u) { return original; }
+    let descriptor = 32u + meshes * 8u + mesh;
+    if (descriptor >= words - 2u) { return original; }
+    let pages = atomicLoad(&pa_counts[descriptor]);
+    if (pages == 0u) { return original; }
+    let h = headers + 3u * mesh;
+    if (fallback || h + 2u >= arrayLength(&pa_balls) ||
+        any(pa_balls[h] != vec2u(first, count)) || pa_balls[h + 1u].x != base) {
+        atomicAdd(&pa_counts[8u + channel], 1u);
+        return original;
+    }
+    let row = 32u + mesh * 8u + channel * 4u;
+    atomicMax(&pa_counts[row], count - begin);
+    atomicMax(&pa_counts[row + 1u], end);
+    atomicStore(&pa_counts[7], atomicLoad(&pa_counts[words - 1u]));
+    let stride = atomicLoad(&pa_counts[words - 2u]);
+    if (stride == 0u) { return original; }
+    let lo = begin / stride;
+    let hi = (end - 1u) / stride;
+    if (pages >= words - 2u || hi >= words - 2u - pages) { return original; }
+    let address = atomicLoad(&pa_counts[pages + lo]);
+    var ready = address != 0u;
+    for (var i = lo + 1u; i <= hi && ready; i++) {
+        ready = atomicLoad(&pa_counts[pages + i]) == address + (i - lo) * stride;
+    }
+    if (!ready) {
+        atomicAdd(&pa_counts[row + 3u], 1u);
+        return original;
+    }
+    atomicAdd(&pa_counts[row + 2u], 1u);
+    return address + begin % stride;
+}
 
 // Whether a ball meets the page. `row_x` and `row_y` are the page matrix's first
 // two rows.
@@ -134,14 +175,17 @@ fn pa_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     var begin = count;
     var end = 0u;
     var out = 0u;
+    var fallback = false;
     for (var j = 0u; j < instances; j++) {
         let entry = pa_visible[first + j];
         let a = pa_agents[entry & 0x0fffffffu];
         var keep = true;
+        var bounded = false;
         var span = vec2u(0u, count);
         if (a.model < select(arrayLength(&pa_balls), pa.headers, pa.headers != 0u)) {
             let ball = pa_ball(a, bitcast<vec2f>(pa_balls[a.model]));
             if (ball.w > 0.0) {
+                bounded = true;
                 keep = pa_meets(ball.xyz, ball.w, row_x, row_y);
                 if (keep && pa.headers != 0u && (begin != 0u || end != count)) {
                     span = pa_span(a, n % m, first_index, count, vertex_base, ball, row_x, row_y);
@@ -150,19 +194,24 @@ fn pa_cull(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
         if (keep) {
+            fallback = fallback || !bounded;
             begin = min(begin, span.x);
             end = max(end, span.y);
             pa_visible[base + out] = entry;
             out++;
         }
     }
-    atomicAdd(&pa_counts[page * 2u], out);
-    atomicAdd(&pa_counts[page * 2u + 1u], instances - out);
+    atomicAdd(&pa_counts[16u + page * 2u], out);
+    atomicAdd(&pa_counts[16u + page * 2u + 1u], instances - out);
     let to = n * 5u;
     if (out == 0u) { begin = 0u; end = count; }
     pa_out_cmds[to] = end - begin;
     pa_out_cmds[to + 1u] = out;
-    pa_out_cmds[to + 2u] = first_index + begin;
+    var start = first_index + begin;
+    if (out != 0u) {
+        start = pa_geometry(n % m, m, pa.headers, first_index, count, vertex_base, begin, end, 1u, fallback);
+    }
+    pa_out_cmds[to + 2u] = start;
     pa_out_cmds[to + 3u] = vertex_base;
     pa_out_cmds[to + 4u] = base;
 }
@@ -255,7 +304,9 @@ fn pa_camera_cull(@builtin(global_invocation_id) id: vec3u) {
         fallback = span.z == 0u; // A fallback spans the whole draw and ends the search.
         begin = min(begin, span.x);
         end = max(end, span.y);
-        if (begin == 0u && end == count) { break; }
+        // A second pose may still veto residency even after the full
+        // span is covered. Off, preserve the original early exit.
+        if (fallback || (begin == 0u && end == count && arrayLength(&pa_counts) <= 32u)) { break; }
     }
     atomicAdd(&pa_counts[0], 1u);
     atomicAdd(&pa_counts[1], instances);
@@ -265,9 +316,10 @@ fn pa_camera_cull(@builtin(global_invocation_id) id: vec3u) {
     }
     if (end == 0u) { begin = 0u; }
     let kept = end - begin;
+    pa_out_cmds[row + 2u] = pa_geometry(mesh, pa_camera.counts.y, pa_camera.counts.w,
+        first, count, base, begin, end, 0u, fallback);
     if (kept < count) {
         pa_out_cmds[row] = kept;
-        pa_out_cmds[row + 2u] = first + begin;
         let omitted = (count - kept) / 3u * instances;
         atomicSub(&pa_stats[1], omitted);
         atomicAdd(&pa_counts[2], 1u);

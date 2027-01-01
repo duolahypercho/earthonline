@@ -25,6 +25,15 @@ fn read_pool_setting(store: &mut eo_data::material_live::LiveRecords) -> Result<
     Ok(requested)
 }
 
+impl super::ClusterDraw {
+    // Agent and city indices live in different buffers. Use the same world
+    // ceiling and refusal rules for both pools without sharing slot addresses.
+    pub(crate) fn skin_page_slots(capacity: usize, graph: &Streaming) -> usize {
+        let request = read_pool_setting(&mut eo_data::material_live::store());
+        PagePool::default().limit(request, capacity.min(super::arena::SLOTS), graph)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct SplitSample {
     parent: u32,

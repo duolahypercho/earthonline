@@ -3278,7 +3278,19 @@ impl AgentsGpu {
         };
         let vbuf = init("agent-vertices", vertex_bytes, U::VERTEX | U::STORAGE | blas_input);
         drop(tagged_vertices);
-        let ibuf = init("agent-indices", bytemuck::cast_slice(&lib.indices), U::INDEX | U::STORAGE | blas_input);
+        let live_rig = lib.hero_locomotion.as_ref().map(|r| [r.model, r.palette, r.joints])
+            .or_else(|| lib.player_live_rig.as_ref().map(|r| [r.model, r.palette, r.joints]));
+        let per_page = mesh_count != 0 && crate::props_page_cull::for_shadow_views(look.shadow_view_buffer());
+        let skin_table = (per_page || (mesh_count != 0 && look.cluster_views)).then(|| {
+            let skins = page_cull::Skins {
+                models: &lib.models, meshes: &lib.meshes, indices: &lib.indices, vertices: &lib.vertices,
+                bones: &lib.bones, clip_base: lib.meta.clip_base, clip_frames: lib.meta.clip_frames,
+            };
+            page_cull::SkinTable::new(d, &skins, look.cluster_views, live_rig)
+        });
+        let index_usage = U::INDEX | U::STORAGE | blas_input;
+        let ibuf = skin_table.as_ref().and_then(|t| t.index_buffer(d, &lib.indices, index_usage))
+            .unwrap_or_else(|| init("agent-indices", bytemuck::cast_slice(&lib.indices), index_usage));
         let dent_words = lib.dents.as_ref().filter(|_| rt_on && crate::agents_dents_rays::enabled());
         let mut rt_sources = Vec::new();
         let (rt_lib, rt_vehicle_models, rt_rail_doors) = if rt_on { build_vehicle_rt_library_from(lib, dent_words.map(|_| &mut rt_sources)) } else { (None, Vec::new(), Vec::new()) };
@@ -3333,7 +3345,6 @@ impl AgentsGpu {
         let frame = empty("agent-frame", std::mem::size_of::<AgFrame>() as u64, U::UNIFORM | U::COPY_DST);
         let probe = rt_skin_src.as_ref().is_some_and(|s| s.player.is_some()) && crate::rt_match::player::witness();
         let records = empty("agent-records", n * VIEWS * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
-        let per_page = mesh_count != 0 && crate::props_page_cull::for_shadow_views(look.shadow_view_buffer());
         // Clips can inspect the existing camera list after the timed submission.
         // No copies or extra GPU allocations on ordinary play frames.
         let clip = std::env::args_os().any(|arg| arg == "--clip");
@@ -4197,8 +4208,6 @@ impl AgentsGpu {
             }
             crate::car_wear::WearGpu::new(d, lib, targets)
         };
-        let live_rig = lib.hero_locomotion.as_ref().map(|r| [r.model, r.palette, r.joints])
-            .or_else(|| lib.player_live_rig.as_ref().map(|r| [r.model, r.palette, r.joints]));
         let hero_player_model = live_rig.map(|r| r[0]);
         let hero_player_joints = live_rig.map_or(0, |r| r[2]);
 
@@ -4258,9 +4267,7 @@ impl AgentsGpu {
         // (lighting) what the lamp and headlight shadow maps draw the agents with.
         let casters = crate::light_shadow::Casters { vertices: vbuf.clone(), indices: ibuf.clone(), instances: agents.clone(), models: models.clone(), meshes: meshes.clone(), data_bgl: data_bgl.clone(), data_bg: data_bg.clone() };
         // The clustered camera and optional virtual pages share one animation sweep.
-        let (page_cull, camera_spans) = if per_page || (mesh_count != 0 && look.cluster_views) {
-            let skins = page_cull::Skins { models: &lib.models, meshes: &lib.meshes, indices: &lib.indices, vertices: &lib.vertices, bones: &lib.bones, clip_base: lib.meta.clip_base, clip_frames: lib.meta.clip_frames };
-            let table = page_cull::SkinTable::new(d, &skins, look.cluster_views, live_rig);
+        let (page_cull, camera_spans) = if let Some(table) = skin_table {
             let pages = per_page.then(|| page_cull::PeopleCull::new(
                 d, &table, &agents, &cmds, &visible, look.shadow_view_buffer(), mesh_count, (n * VIEWS) as u32,
             ));
@@ -5290,6 +5297,9 @@ impl AgentsGpu {
 
     /// The camera's uniforms (after the look's update, which fitted this frame's cascades).
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, seconds: f64) {
+        if let Some(spans) = &self.camera_spans {
+            spans.upload_pages(queue, &self.ibuf);
+        }
         // (`--car-wear`) the masks of the bodies whose cars are within the second level's range
         self.wear.update(queue, cam.eye, self.tiers.veh_radius[1]);
         self.decals.update(queue); // (`--car-decals`) the atlas once its thread has it
