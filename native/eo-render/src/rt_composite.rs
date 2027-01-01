@@ -1483,6 +1483,32 @@ mod tests {
     }
 
     #[test]
+    fn direct_receiver_pt_composite_validates_without_path_trace() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use wgpu::naga;
+        // Standalone PT direct lighting uses the same depth-aware resolve as
+        // the path tracer, even when neither GI nor standalone DI is active.
+        for base in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+            for rt_gi in [false, true] {
+                let f = ShaderFeatures {
+                    pt_restir_di: true, path_trace: false, restir_di: false, rt_gi, ..base
+                };
+                let src = with_shader_features(f, shader_source);
+                let module = naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                let bound = |index| module.global_variables.iter().any(|(_, v)| {
+                    v.binding.as_ref().is_some_and(|b| b.group == 0 && b.binding == index)
+                });
+                assert!(bound(18) && bound(19), "missing PT direct radiance or depth");
+                assert!(!bound(17), "standalone DI bound alongside PT direct");
+            }
+        }
+    }
+
+    #[test]
     fn restir_di_gbuffer_and_composite_view_match() {
         use crate::look::{ShaderFeatures, with_shader_features};
         let sf_pt = ShaderFeatures {

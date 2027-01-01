@@ -396,7 +396,7 @@ fn rc_upsample(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32, n
     return RcSample(s / wsum, 1.0, angular / wsum);
 // sf:end
 }
-// sf:PATH_TRACE|RESTIR_DI|LAKE_REFLECTIONS|CACHE_VISIBILITY+
+// sf:PATH_TRACE|PT_RESTIR_DI|RESTIR_DI|LAKE_REFLECTIONS|CACHE_VISIBILITY+
 
 // Camera-relative point at the actual full-resolution sample of a half-res ray.
 fn rc_ray_rel(hp: vec2<i32>, vd: f32) -> vec3<f32> {
@@ -444,7 +444,7 @@ fn rc_lake_reflection(p: vec2<i32>, height: f32) -> RcSample {
     }
     return rc_value(s / total, 1.0);
 }
-// sf:PATH_TRACE|RESTIR_DI+
+// sf:PATH_TRACE|PT_RESTIR_DI|RESTIR_DI+
 
 // Joint-bilateral (exact plane-distance + normal) upsample for half-res
 // demodulated path-traced irradiance. Using plane distance `abs(dot(pq - p0, n_full))`
