@@ -135,6 +135,16 @@ def refinement(r):
                     r, attempted > accepted), updates
 
 
+def probe_filter(c, probes):
+    if c is None:
+        return evidence(False, MISSING["P-L16"], None)
+    cells, shared, taps, changed = counts(c, "cells shared positive_taps radiance_changed")
+    check(cells >= shared >= changed and shared <= taps <= 8 * shared
+          and (probes or not cells), "Invalid spatial filter or stale probe pass")
+    return evidence(changed, "Spatial neighbours changed half-float RGB before gather. "
+                    "Guidance and child placement require separate observations.", c, cells)
+
+
 def groom(c, probes):
     if c is None:
         return evidence(False, MISSING["P-L05"], None)
@@ -244,6 +254,7 @@ def cards(out, sample, cache, draw, c, radio, directional, gather):
     tasks["P-L13"], updates = refinement(directional)
     tasks["P-L03"] = far_field(c.get("far_field"), directional, passes, sample["regional"])
     tasks["P-L05"] = groom(c.get("groom"), probes)
+    tasks["P-L16"] = probe_filter(c.get("probe_filter"), probes)
     tasks["P-L15"] = contact(c.get("gi_contact"), gather)
     gi, = counts(sample, "gi_card_matches")
     check(gi + updates == hits, "GI card matches include updater hits")

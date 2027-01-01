@@ -166,6 +166,21 @@ class LumenReceipts(unittest.TestCase):
         with self.assertRaises(ValueError):
             light(shot)
 
+    def test_spatial_filter_needs_positive_neighbours_and_a_stored_change(self):
+        s = observation()
+        p = s["counters"]["probe_filter"] = dict(cells=12, shared=8, positive_taps=30, radiance_changed=0)
+        self.assertEqual(light(still(s))["tasks"]["P-L16"]["state"], "fallback")
+        p["radiance_changed"] = 5
+        shot = light(still(s))["tasks"]["P-L16"]
+        self.assertEqual(shot, verify.editor(editor(s))["tasks"]["P-L16"])
+        self.assertEqual(shot["state"], "measured")
+        with self.assertRaises(ValueError):
+            verify.probe_filter(p, False)
+        for key, wrong in (("cells", 7), ("radiance_changed", 9), ("positive_taps", 7),
+                           ("positive_taps", 65), ("shared", True)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                verify.probe_filter(dict(p, **{key: wrong}), True)
+
     def test_hair_needs_current_probe_light_before_reporting_a_change(self):
         s = observation()
         self.assertEqual(light(still(s))["tasks"]["P-L05"]["state"], "unmeasured")
