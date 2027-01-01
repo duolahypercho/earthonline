@@ -117,7 +117,11 @@ fn probe_values(words: &[u32], size: [u32; 2]) -> Result<Vec<Value>> {
         let (rgb, incoming, gain) = (signal(2), signal(5), signal(8));
         ensure!(rgb.iter().chain(&incoming).chain(&gain).all(|v| v.is_finite()), "nonfinite DI composite sample");
         let state = ["zero_response", "rejected", "rejected_with_positive_tap", "accepted_dark", "accepted_lit"][bucket];
-        let owner = ["opaque","props","vehicles","people"][class];
+        let owner = match (words[0], class) {
+            (1, 0) => "unclassified_opaque",
+            (1, 1 | 2) => anyhow::bail!("DI composite sample tag without K"),
+            _ => ["opaque","props","vehicles","people"][class],
+        };
         probes.push(json!({"full_xy":xy, "state":state,
             "class":owner,
             "contribution_rgb":rgb, "upsampled_rgb":incoming, "response_gain":gain}));
@@ -246,6 +250,7 @@ mod tests {
     #[test]
     fn receiver_counts_match_the_source_cell_and_reject_a_stale_addend() {
         let mut words = [0u32; BYTES as usize / 4];
+        words[0] = 2;
         words[INPUT..INPUT + 5].copy_from_slice(&[2, 0.25f32.to_bits(), 0.75f32.to_bits(), 0, 0]);
         words[SAMPLES..SAMPLES + 2].copy_from_slice(&[25, 810 * 1920 + 480]);
         for (i, value) in [1f32, 1., 3., 4., 2., 3., 0.25, 0.5, 1.].iter().enumerate() {
@@ -258,6 +263,11 @@ mod tests {
         assert_eq!(samples[0]["state"], "accepted_lit");
         assert_eq!(samples[0]["contribution_rgb"], json!([1.,1.,3.]));
         assert_eq!(samples[1]["state"], "no_composite_sample");
+        let mut untagged = words;
+        untagged[0] = 1;
+        assert!(read(&untagged).is_err());
+        untagged[SAMPLES] = 5;
+        assert_eq!(read(&untagged).unwrap()[0]["class"], "unclassified_opaque");
         for (i, bad) in [(INPUT,33), (SAMPLES,9), (SAMPLES+1,0), (SAMPLES+3,f32::NAN.to_bits())] {
             let mut stale = words;
             stale[i] = bad;
