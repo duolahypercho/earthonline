@@ -886,6 +886,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     let t0 = Instant::now();
     let mut subs: Vec<eo_render::wgpu::SubmissionIndex> = Vec::with_capacity(frames + 1);
     let (mut records, mut late_max) = (vec![], 0f64);
+    let first_bound = io.renderer.frame_bounds().map_or(0, |m| m.frame);
     let mut bank_sources = std::collections::BTreeMap::new();
     let mut liquid_imps = Vec::with_capacity(eo_render::liquid::MAX_IMPULSES);
     let drs_on = io.renderer.look.drs_active();
@@ -1337,6 +1338,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                     c["bank_sources"] = sources;
                     c["clip_planes"] = json!(eo_render::camera::frustum_planes(cam.view_proj()).map(|p| p.to_array()));
                     record["near"] = json!(cam.near);
+                }
+                if let Some(views) = io.renderer.secondary_clip_views(first_bound) {
+                    c["secondary_views"] = views;
                 }
                 record["cluster_geometry"] = c;
             }

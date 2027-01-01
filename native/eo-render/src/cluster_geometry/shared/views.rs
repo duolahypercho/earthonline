@@ -109,6 +109,7 @@ pub(crate) fn table(
     d: &wgpu::Device,
     mesh: &Cooked,
     objects: &[GpuObject],
+    bounded: bool,
     export: impl FnMut(usize, &GpuObject, &[Leaf<'_>]),
 ) -> Option<wgpu::Buffer> {
     let limits = d.limits();
@@ -155,6 +156,9 @@ pub(crate) fn table(
     if rows.is_empty() {
         return None;
     }
+    // Only the bounded path returns the spare words of both counter
+    // buffers. Without a reader the shaders need no extra atomics.
+    rows[0][1] = u32::from(bounded);
     let bytes = bytemuck::cast_slice(&rows);
     if bytes.len() as u64
         > limits
@@ -223,6 +227,12 @@ pub(crate) fn shadow(mut source: String) -> String {
         "        if (sp.compact == 1u) {",
         r#"        if (inside) {
             let span = view_span(i, original.x, original.y, c);
+            if (span.y < original.y && view_leaves[0].y != 0u) {
+                // Shadow words 6, 7, 14 count nonempty trimmed ranges by
+                // cascade. Word 15 counts complete leaf rejection.
+                let lane = select(6u + c, 14u, c == 2u);
+                atomicAdd(&counters[select(lane, 15u, span.y == 0u)], 1u);
+            }
             first = span.x;
             count = span.y;
             inside = count != 0u;
@@ -245,6 +255,10 @@ pub(crate) fn probe(mut source: String) -> String {
         &mut source,
         "    let slot = atomicAdd(&counters[0], 1u);",
         r#"    let span = view_span(i, s.y, s.z, 6u);
+    // Words 4..9 belong to the preparatory count, never to a drawn face.
+    if (span.y < s.z && view_leaves[0].y != 0u) {
+        atomicAdd(&counters[select(10u, 11u, span.y == 0u)], 1u);
+    }
     if (span.y == 0u) { return; }
     s = vec3u(1u, span);
     let slot = atomicAdd(&counters[0], 1u);"#,
@@ -269,6 +283,57 @@ fn view_plane(view:u32, k:u32)->vec4f {
     );
     source.push_str(crate::wgsl!("views.wgsl"));
     source
+}
+
+/// Only the existing bounded-draw readback supplies these observations.
+/// Keep the source frame with each list, including a zero result.
+#[derive(Default)]
+pub(crate) struct Observed {
+    sun: Option<(u64, u32, [u32; 3], u32, bool)>,
+    probe: Option<(u64, u32, u32, u32, bool)>,
+}
+
+impl Observed {
+    pub(crate) fn record(
+        &mut self,
+        m: crate::FrameBounds,
+        word: impl Fn(u64, usize) -> u32,
+    ) {
+        if let Some((_, mask, drawn)) = m.shadow
+            && self.sun.is_none_or(|s| s.0 < m.frame)
+        {
+            let read = |lane| word(crate::FB_SHADOW, lane);
+            let trimmed = [6, 7, 14].map(read);
+            let within = (0..3).all(|c| {
+                if mask & (1 << c) == 0 {
+                    trimmed[c] == 0
+                } else {
+                    trimmed[c] <= read(c) && read(c) <= drawn[c]
+                }
+            });
+            self.sun = Some((m.frame, mask, trimmed, read(15), within));
+        }
+        if let Some((_, face, drawn)) = m.probe
+            && self.probe.is_none_or(|s| s.0 < m.frame)
+        {
+            let read = |lane| word(crate::FB_PROBE, lane);
+            let within = read(10) <= read(0) && read(0) <= drawn;
+            self.probe = Some((m.frame, face, read(10), read(11), within));
+        }
+    }
+
+    pub(crate) fn report(&self, frame: u64, after: u64) -> serde_json::Value {
+        use serde_json::json;
+        let current = |f: u64| f > after && f <= frame && frame - f <= 4;
+        let sun = self.sun.filter(|s| current(s.0)).map(|(source, mask, counts, rejected, within)| {
+            json!({"frame":source,"cascade_mask":mask,"trimmed":counts,"rejected":rejected,"within_bounds":within})
+        });
+        let probe = self.probe.filter(|s| current(s.0)).map(|(source, face, count, rejected, within)| {
+            json!({"frame":source,"face":face,"trimmed":count,"rejected":rejected,"within_bounds":within})
+        });
+        json!({"frame":frame, "sun":sun, "probe":probe,
+               "scope":"Latest bounded lists since clip start. Counts only ranges changed by leaf selection. Zero includes ordinary draws. No per-pixel attribution."})
+    }
 }
 
 #[cfg(test)]

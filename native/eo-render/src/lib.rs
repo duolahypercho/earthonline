@@ -1008,6 +1008,7 @@ struct DrawBounds {
     hlod: bounds::ListBound<bounds::ViewKey>,
     now: Option<FrameBounds>,
     feedback: bounds::Feedback<FrameBounds>,
+    secondary: cluster_geometry::shared::views::Observed,
 }
 
 impl DrawBounds {
@@ -1025,11 +1026,13 @@ impl DrawBounds {
             hlod: bounds::ListBound::new(hlod::MAX_CELLS),
             now: None,
             feedback: bounds::Feedback::new(device, FB_BYTES),
+            secondary: Default::default(),
         }
     }
 
     fn reset(&mut self) {
         self.feedback.discard_through(self.frame);
+        self.secondary = Default::default();
         self.opaque.reset();
         self.blend.reset();
         for s in &mut self.shadow {
@@ -2114,7 +2117,7 @@ impl Renderer {
             .then(rt_scene::nanite::Sources::default);
         let cluster_views = clusters.as_ref().and_then(|mesh| {
             let mut seen = Vec::new();
-            cluster_geometry::shared::views::table(d, mesh, init.objects, |id, object, leaves| {
+            cluster_geometry::shared::views::table(d, mesh, init.objects, ctx.bounded_draws, |id, object, leaves| {
                 if let (Some(rays), Some(models)) = (&mut ray_sources, &ray_models) {
                     // Only a fully covered range overrides the ordinary ray source.
                     let _ = rays.add(id, object, leaves, init.indices, models, &mut seen);
@@ -5155,10 +5158,12 @@ impl Renderer {
         let frame = b.frame;
         // what the frames now read back counted.
         let (opaque, blend, shadow, probe, probe_faces, trees, hlod) = (&mut b.opaque, &mut b.blend, &mut b.shadow, &mut b.probe, &mut b.probe_faces, &mut b.trees, &mut b.hlod);
+        let secondary = &mut b.secondary;
         b.feedback.collect(
             |m| m.frame,
             |m, w| {
                 let word = |at: u64, k: usize| w.get((at / 4) as usize + k).copied().unwrap_or(0);
+                secondary.record(m, word);
                 let late = if m.occlusion { word(FB_CITY, 10) } else { 0 };
                 opaque.sample(m.frame, m.view, Guard { count: word(FB_CITY, 0).max(late), wide: word(FB_CITY, 16), ring: word(FB_CITY, 18) }, m.city[0].min(if m.occlusion { m.city[1] } else { u32::MAX }));
                 blend.sample(m.frame, m.view, Guard { count: word(FB_CITY, 1), wide: word(FB_CITY, 17), ring: word(FB_CITY, 19) }, m.city[2]);
@@ -5249,6 +5254,15 @@ impl Renderer {
             return None;
         }
         Some(self.draw_bounds.lock().unwrap().now.unwrap_or_default())
+    }
+
+    /// Read a saved clip's sun and probe cuts without another GPU transfer.
+    pub fn secondary_clip_views(&self, after: u64) -> Option<serde_json::Value> {
+        if !self.bounded || self.planet.is_some() || self.cluster_draw.is_none() {
+            return None;
+        }
+        let b = self.draw_bounds.lock().unwrap();
+        Some(b.secondary.report(b.now?.frame, after))
     }
 
     /// The bounded lists' running numbers by list (None without them): bench reports.

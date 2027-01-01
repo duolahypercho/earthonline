@@ -61,6 +61,45 @@ fn nanite_aux_views_streamed_bank_matches_source_and_ignores_rebased_draws() {
     compare_views(true);
 }
 
+#[test]
+fn nanite_aux_views_exclude_old_frame_and_count_only_the_drawn_face() {
+    let mut observations = Observed::default();
+    let frame = crate::FrameBounds {
+        frame: 10,
+        probe: Some((glam::Vec3::ZERO, 2, 7)),
+        ..Default::default()
+    };
+    let read = |buf, lane| match (buf, lane) {
+        (crate::FB_PROBE, 0) => 6,
+        (crate::FB_PROBE, 10) => 5,
+        (crate::FB_PROBE, 11) => 1,
+        _ => 0,
+    };
+    observations.record(frame, read);
+    observations.record(crate::FrameBounds { frame: 9, ..frame }, |_, _| 0);
+    observations.record(crate::FrameBounds {
+        frame: 11,
+        probe_count: Some(glam::Vec3::ZERO),
+        ..Default::default()
+    }, read);
+    let report = observations.report(12, 8);
+    assert_eq!(report["probe"]["frame"], 10);
+    assert_eq!(report["probe"]["face"], 2);
+    assert_eq!(report["probe"]["trimmed"], 5);
+    assert_eq!(report["probe"]["rejected"], 1);
+    assert_eq!(report["probe"]["within_bounds"], true);
+    assert!(report["sun"].is_null());
+    for (now, start) in [(10, 10), (9, 1), (15, 1)] {
+        assert!(observations.report(now, start)["probe"].is_null());
+    }
+    observations.record(crate::FrameBounds {
+        frame: 13,
+        probe: Some((glam::Vec3::ZERO, 3, 4)),
+        ..frame
+    }, read);
+    assert_eq!(observations.report(14, 0)["probe"]["within_bounds"], false);
+}
+
 fn compare_views(streamed: bool) {
     let opts = GpuOptions::default();
     let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
@@ -83,7 +122,7 @@ fn compare_views(streamed: bool) {
             shared: true,
             ..Default::default()
         };
-        let buffer = table(d, &empty, &[object], |_, _, _| {}).unwrap();
+        let buffer = table(d, &empty, &[object], true, |_, _, _| {}).unwrap();
         let last = crate::cluster_draw::ClusterDraw::secondary_shape().0 - 1;
         assert_eq!(
             publish(
@@ -98,7 +137,7 @@ fn compare_views(streamed: bool) {
         );
         buffer
     } else {
-        table(d, &mesh, &[object], |_, _, _| {}).unwrap()
+        table(d, &mesh, &[object], true, |_, _, _| {}).unwrap()
     };
     let init = |bytes: &[u8], usage| {
         d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -210,6 +249,7 @@ fn compare_views(streamed: bool) {
         params[..72].copy_from_slice(&planes[..72]);
         params[76..79].copy_from_slice(&[1, compact, 7]);
         let out = run("shadow_cull", params);
+        assert_eq!([out[22], out[23], out[30], out[31]], [1, 1, 1, 0]);
         for i in 0..3 {
             check(&out[i * 5..], out[16 + i], i);
         }
@@ -221,6 +261,9 @@ fn compare_views(streamed: bool) {
         params[28] = 1;
         let out = run("probe_cull", params.clone());
         check(&out, out[16], i);
+        let n = source(i).len();
+        assert_eq!(out[26], u32::from(n > 0 && n < X.len()));
+        assert_eq!(out[27], u32::from(n == 0));
         if i == 0 {
             let counts = run("probe_count", params);
             assert_eq!(&counts[20..26], &[1, 1, 1, 1, 0, 1]);
@@ -243,5 +286,6 @@ fn compare_views(streamed: bool) {
         params[28] = 1;
         let out = run("probe_cull", params);
         assert_eq!(&out[..3], &[object.index_count, 1, object.first_index]);
+        assert_eq!(&out[26..28], &[0, 0]);
     }
 }

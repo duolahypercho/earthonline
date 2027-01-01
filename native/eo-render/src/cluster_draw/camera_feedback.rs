@@ -225,7 +225,7 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
         rw | Usage::INDIRECT,
     );
     let secondary = crate::cluster_geometry::shared::views::table(
-        d, &cooked, &objects, |_, _, _| {},
+        d, &cooked, &objects, false, |_, _, _| {},
     ).unwrap();
     let draw = ClusterDraw::new(
         &ctx,
