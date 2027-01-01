@@ -1,7 +1,9 @@
-"""Read native --light-check and --editor-check Lumen receipts without a game.
+"""Read native --light-check, --editor-check and --pt-frames Lumen receipts.
 
 From native: python3 -m tools.earth_perf.lumen_receipts REPORT [--require P-L15]
 REPORT is a directory or one of its NAME.json / NAME.lumen.json receipts.
+For fixed native path captures use REF --against CONTROL --require P-L21.
+A single capture reports receiver weights without a comparison.
 Exit 2 for invalid data, 1 for missing required measurements or no functional
 measurements. Draw evidence cannot approve tickets, attribute final pixels
 or turn a partial editor run into a completed check.
@@ -326,10 +328,20 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def verify(path):
+def verify(path, against=None):
     path = Path(path)
     folder = path if path.is_dir() else path.parent
     info = read(folder / "inputs.json")
+    if "path_trace" in info:
+        from .lumen_reference import compare
+        report = compare(path, against)
+        for row in report["observations"]:
+            row["tasks"] = empty("No GI survey in a fixed native path comparison")
+            row["tasks"]["P-L21"] = evidence(
+                row["state"] == "measured", row["reason"], row["shot"]["history"],
+                row["state"] == "fallback")
+        return report
+    check(against is None, "--against needs a fixed path-tracer report")
     if info.get("editor_check") is True:
         files = sorted(folder.glob("*.lumen.json")) if path == folder else [path]
         check(files and all(p.name.endswith(".lumen.json") for p in files), "Missing named editor observations")
@@ -362,17 +374,18 @@ def verify(path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
+    parser.add_argument("--against", type=Path, help="Matched real-time path control without --pt-reference")
     parser.add_argument("--require", choices=TASKS, action="append", default=[],
                         help="Require this functional counter on every selected draw (repeatable)")
     args = parser.parse_args(argv)
     try:
-        report = verify(args.report)
+        report = verify(args.report, args.against)
         for pose in report["observations"]:
             pose["measured"] = [k for k, v in pose["tasks"].items() if v["state"] == "measured"]
         print(json.dumps(report, indent=2, allow_nan=False))
         return int(any(not p["measured"] or set(args.require) - set(p["measured"])
                        for p in report["observations"]))
-    except (OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError, IndexError, ImportError) as exc:
+    except (OSError, EOFError, ValueError, KeyError, TypeError, OverflowError, AttributeError, IndexError, ImportError) as exc:
         print(f"Invalid Lumen receipt: {exc}", file=sys.stderr)
         return 2
 
