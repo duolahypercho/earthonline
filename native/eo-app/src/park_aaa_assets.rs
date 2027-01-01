@@ -1405,6 +1405,110 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the installed park-models pack"]
+    fn nanite_cutout_installed_fern_keeps_both_faces_texture_and_all_source_indices() {
+        use eo_render::{cluster_geometry as geometry, landmarks::LandmarkStatic};
+
+        let paths = eo_data::DataPaths::discover().expect("repo");
+        let root = park_models::root().expect("installed park-models pack");
+        assert!(park_models::asset_available(&root, "woodland_fern_cluster"));
+        let mut table = MaterialTable::new();
+        let mut assets = ParkAaaAssets::load_with_cc0_root(
+            &paths.repo_root, Some(&root), true, &mut table,
+        );
+        assert!(!assets.ferns.is_empty());
+        let maps = assets.take_texture_maps();
+        ParkAaaAssets::bind_texture_layers(&mut table, 7);
+        let mut scene = Scene {
+            vertices: Vec::new(), indices: Vec::new(), objects: Vec::new(),
+            stats: Default::default(), world_min: [0.; 3], world_max: [256.; 3],
+        };
+        // The west wing alternates the committed hero with a scanned variant.
+        let mut anchors = ConservatoryAnchors::default();
+        for x in [127., 129.] {
+            anchors.west_ferns.push(PlacementAnchor {
+                pos: [x, 2., 128.], yaw: 0., scale: [1.; 3], variant: 0,
+            });
+        }
+        assets.append(&mut scene, &table, Some(&anchors), &[], None);
+        let mut registered = LandmarkStatic::default();
+        registered.register_rigid_prefix(0..scene.objects.len());
+        let select = |s: &Scene, enabled, limit, placements, moving: &[std::ops::Range<u32>]| {
+            let mut features = eo_render::look::shader_features();
+            features.park_aaa = enabled;
+            eo_render::look::with_shader_features(features, || {
+                crate::cluster_scene::static_candidates(
+                    s, [128.; 2], limit, Some(&table.gpu), placements, moving,
+                )
+            })
+        };
+        let limit = Some(scene.indices.len());
+        let ids = select(&scene, true, limit, Some(&registered), &[]);
+        assert!(!ids.is_empty(), "installed fern never reached camera selection");
+        assert!(select(&scene, false, limit, Some(&registered), &[]).is_empty());
+        assert!(select(&scene, true, None, Some(&registered), &[]).is_empty());
+        assert!(select(&scene, true, limit, None, &[]).is_empty());
+        assert!(select(&scene, true, Some(1), Some(&registered), &[]).is_empty());
+        let mut features = eo_render::look::shader_features();
+        features.park_aaa = true;
+        let distant = eo_render::look::with_shader_features(features, || {
+            crate::cluster_scene::static_candidates(
+                &scene, [228., 128.], limit, Some(&table.gpu), Some(&registered), &[],
+            )
+        });
+        assert!(distant.is_empty());
+        let cook = |s: &Scene, mapped: &[u32]| geometry::cook_camera_scene(
+            &s.vertices, &s.indices, &s.objects, &ids, None, mapped, true, &table, true,
+        ).unwrap();
+        let mesh = cook(&scene, &ids);
+        assert_eq!(mesh.object_ids, ids);
+        assert!(mesh.page_report.nanite_lod);
+        assert!(mesh.pages.is_empty());
+        assert!(cook(&scene, &[]).object_ids.is_empty());
+        for &id in &ids {
+            let o = scene.objects[id as usize];
+            assert_eq!(o.lod_role, eo_render::scene::LOD_PARK_AAA);
+            let material = table.gpu[o.material as usize];
+            assert_eq!(material.flags, F_UV0_MAPS | F_ALPHA_MASK);
+            let map = &maps[(material.layer - 7) as usize];
+            let opaque = |rgba: &[u8]| rgba[3] as f32 / 255. >= material.base[3];
+            assert!(map.albedo.chunks_exact(4).any(opaque));
+            assert!(map.albedo.chunks_exact(4).any(|rgba| !opaque(rgba)));
+            let first = o.first_index as usize;
+            let source = &scene.indices[first..first + o.index_count as usize];
+            assert!(source.len() > 3 * geometry::CLUSTER_TRIANGLES);
+            let mut replay = Vec::new();
+            for leaf in mesh.clusters.iter().filter(|leaf| leaf.object_id == id) {
+                assert_eq!(leaf.page, geometry::MISSING);
+                assert_eq!((leaf.parent, leaf.children, leaf.fine_count), (0, 0, 0));
+                let words = leaf.coarse_count as usize / 3;
+                assert!((1..=geometry::CLUSTER_TRIANGLES).contains(&words));
+                for &offset in &mesh.coarse_indices[leaf.coarse_first as usize..][..words] {
+                    assert_eq!(offset as usize, replay.len());
+                    replay.extend_from_slice(&source[offset as usize..][..3]);
+                }
+            }
+            assert_eq!(replay, source);
+            let (front, back) = source.split_at(source.len() / 2);
+            for (a, b) in front.chunks_exact(3).zip(back.chunks_exact(3)) {
+                let corner = |v: u32| scene.vertices[v.checked_add_signed(o.base_vertex).unwrap() as usize];
+                for (i, j) in [(0, 0), (1, 2), (2, 1)] {
+                    let (v, w) = (corner(a[i]), corner(b[j]));
+                    assert_eq!((v.pos, v.color), (w.pos, w.color));
+                }
+            }
+            eprintln!("registered fern object {id} material {} layer {} triangles {}",
+                o.material, material.layer, source.len() / 3);
+        }
+        let first = scene.objects[ids[0] as usize];
+        let v = scene.indices[first.first_index as usize].checked_add_signed(first.base_vertex).unwrap();
+        assert!(!select(&scene, true, limit, Some(&registered), &[v..v + 1]).contains(&ids[0]));
+        scene.vertices[v as usize].color = 0x7c00;
+        assert!(!select(&scene, true, limit, Some(&registered), &[]).contains(&ids[0]));
+        assert!(!cook(&scene, &ids).object_ids.contains(&ids[0]));
+    }
+
+    #[test]
     fn real_cc0_models_when_present_load_and_suppress_all_slots_cleanly() {
         let paths = eo_data::DataPaths::discover().expect("repo");
         let Some(cc0_root) = park_models::root().filter(|p| p.is_dir()) else {

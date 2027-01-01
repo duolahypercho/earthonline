@@ -303,6 +303,14 @@ impl LandmarkStatic {
         self.rigid_rows.get(i).is_some_and(|range| range.contains(&id))
     }
 
+    /// A separate static asset loader can emit its immutable instances before
+    /// the procedural landmarks. Refuse an overlap with any known rows.
+    pub fn register_rigid_prefix(&mut self, rows: std::ops::Range<usize>) {
+        if !rows.is_empty() && self.rigid_rows.first().is_none_or(|r| rows.end <= r.start) {
+            self.rigid_rows.insert(0, rows);
+        }
+    }
+
     fn note_chunks(&mut self, start: usize, chunks: &[Chunk]) {
         for (offset, chunk) in chunks.iter().enumerate() {
             if chunk.shader_motion {

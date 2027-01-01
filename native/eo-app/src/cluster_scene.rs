@@ -101,7 +101,7 @@ fn city_candidate(world: &World, id: usize, o: &scene::GpuObject) -> bool {
 
 // The static and camera-streamed modes share the same immutable bounds.
 // Reject loader-owned and per-vertex motion before charging a parent slot.
-fn static_candidates(
+pub(crate) fn static_candidates(
     s: &scene::Scene,
     eye: [f32; 2],
     city_limit: Option<usize>,
@@ -113,7 +113,7 @@ fn static_candidates(
         &s.objects, eye, city_limit.unwrap_or(MAX_INDICES),
         if city_limit.is_some() { MAX_PARENTS * CITY_RESERVE } else { MAX_PARENTS },
         |id, o| {
-            let eligible = if o.index_count == 6 {
+            let eligible = if o.index_count == 6 || o.lod_role == scene::LOD_PARK_AAA {
                 city_limit.is_some() && opaque.is_some_and(|rows| camera_cutout(o, rows))
             } else {
                 opaque.is_none_or(|rows| {
@@ -136,7 +136,9 @@ fn rank_where(
     objects: &[scene::GpuObject], eye: [f32; 2], index_limit: usize,
     mut accept: impl FnMut(usize, &scene::GpuObject) -> bool,
 ) -> Vec<u32> {
-    rank_checked(objects, eye, index_limit, MAX_PARENTS, |id, o| o.index_count >= 12 && accept(id, o), |_| true)
+    rank_checked(objects, eye, index_limit, MAX_PARENTS, |id, o| {
+        o.lod_role != scene::LOD_PARK_AAA && o.index_count >= 12 && accept(id, o)
+    }, |_| true)
 }
 
 // Limit both heap size and vertex work when all near models have moving
@@ -157,7 +159,7 @@ fn rank_checked(
             || o.index_count as usize > MAX_INDICES
             || !matches!(
                 o.lod_role,
-                scene::LOD_ALWAYS | scene::LOD_NEAR | scene::LOD_LANDMARK_NEAR
+                scene::LOD_ALWAYS | scene::LOD_NEAR | scene::LOD_LANDMARK_NEAR | scene::LOD_PARK_AAA
             )
         {
             continue;
@@ -168,7 +170,18 @@ fn rank_checked(
             continue;
         }
         let axis = |i: usize, x: f32| (o.min[i] - x).max(x - o.max[i]).max(0.0);
-        let distance = axis(0, center[0]).max(axis(2, center[1]));
+        // The short-range loader encodes its draw radius instead of an
+        // alternate index range. A cell centre can lie beyond that radius
+        // even while the camera is inside the placement.
+        let distance = if o.lod_role == scene::LOD_PARK_AAA {
+            let d = axis(0, eye[0]).hypot(axis(2, eye[1]));
+            if o.far_first_index != 0 && d > o.far_first_index as f32 {
+                continue;
+            }
+            d
+        } else {
+            axis(0, center[0]).max(axis(2, center[1]))
+        };
         if distance > CELL_M * 2.0 || !distance.is_finite() {
             continue;
         }

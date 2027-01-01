@@ -4797,6 +4797,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let station_zone = station.as_ref().map(station::Station::zone);
     let station_textures = station.as_mut().and_then(station::Station::take_textures);
     let station = station.map(Arc::new);
+    let park_static_start = scene.objects.len();
     if let Some(park_aaa) = &park_aaa_loaded {
         let (cons_anchors, wm_anchors) = eo_landmarks::park_aaa::snapshot_anchors();
         let outdoor = park.as_ref().map(|p| &p.outdoor_aaa);
@@ -4821,6 +4822,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             eprintln!("filbert-steps hero flora: placed {} Cycles-baked GLB instances ({} tris)", fstats.instances, fstats.triangles);
         }
     }
+    let park_static_rows = park_static_start..scene.objects.len();
     // (`--uv0-maps`, `--world-decals`) Phase 3 authored `F_UV0_MAPS` hero GLBs & Y-banded `cc0_decals`
     // world weathering decals for Embarcadero Station, Golden Gate Bridge, Bay Bridge, Ferry Building,
     // Conservatory of Flowers, and Mission Dolores Park.
@@ -5161,6 +5163,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
             landmark_solids = Some(Arc::new(m));
         }
         let mut lm = eo_render::landmarks::append_with_water_profiles(&mut scene, &set, &mut authored.materials, base, args.look.water_profiles || args.look.water_waves);
+        lm.register_rigid_prefix(park_static_rows);
         lift_defs = set.access.as_deref().map(|a| eo_net::game::decks_of(a).lifts).unwrap_or_default();
         if eo_landmarks::features::lift_interior()
             && !lm.lift_parts.is_empty()

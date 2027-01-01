@@ -250,7 +250,7 @@ impl Residency {
 
 struct Part<'a> {
     packed_uv0: bool,
-    height_chart: bool,
+    direct_faces: bool,
     id: u32,
     object: &'a GpuObject,
     vertices: &'a [Vertex],
@@ -276,13 +276,13 @@ fn select<'a>(
 
 fn select_with_masks<'a>(
     vertices: &'a [Vertex], indices: &'a [u32], objects: &'a [GpuObject],
-    ids: &[u32], masked_quads: &[u32],
+    ids: &[u32], cutouts: &[u32],
 ) -> Vec<Part<'a>> {
     let mut seen = HashSet::new();
     ids.iter().copied().filter(|&id| seen.insert(id))
         .filter_map(|id| {
             let object = objects.get(id as usize)?;
-            let masked = object.index_count == 6 && masked_quads.contains(&id);
+            let masked = object.index_count == 6 && cutouts.contains(&id);
             checked_part(vertices, indices, object, id, masked)
         })
         .collect()
@@ -305,7 +305,7 @@ fn checked_part<'a>(
             return None;
         }
     }
-    Some(Part { packed_uv0: masked_quad, height_chart: false, id, object, vertices, indices })
+    Some(Part { packed_uv0: masked_quad, direct_faces: false, id, object, vertices, indices })
 }
 
 fn stationary(part: &Part<'_>, moving: &[std::ops::Range<u32>]) -> bool {
@@ -880,9 +880,10 @@ fn build(parts: &[Part<'_>], kit: bool, palette: bool, mut source: Option<&mut V
     let mut out = Cooked::default();
     let mut fine = Vec::with_capacity(3 * CLUSTER_TRIANGLES);
     for p in parts {
-        // The final dicing step emits four consecutive children per patch.
-        // Keep each quartet intact, including at a leaf boundary.
-        let mut ordered = if p.height_chart {
+        // The last dicing step emits four consecutive children per patch.
+        // A UV0 mask needs the original interpolation and silhouette at every
+        // distance. Both use the source offsets without edge contractions.
+        let mut ordered = if p.direct_faces {
             (0..p.indices.len()).step_by(3).map(|i| (0, i)).collect()
         } else {
             partition(p)
@@ -921,7 +922,7 @@ fn build(parts: &[Part<'_>], kit: bool, palette: bool, mut source: Option<&mut V
             if let Some(offsets) = &mut source {
                 offsets.extend(order.iter().map(|&i| block[i].1 as u32));
             }
-            let mut error_m = if p.height_chart {
+            let mut error_m = if p.direct_faces {
                 out.coarse_indices.extend_from_slice(&fine);
                 0.
             } else {
@@ -956,7 +957,7 @@ fn build(parts: &[Part<'_>], kit: bool, palette: bool, mut source: Option<&mut V
                 page: MISSING,
                 parent: 0,
                 children: 0,
-                source_or_cone: if p.height_chart { 0 } else { pack_cluster_cone(p, &fine, min, max) },
+                source_or_cone: if p.direct_faces { 0 } else { pack_cluster_cone(p, &fine, min, max) },
             };
             if error_m > 0.0 {
                 if out
@@ -1000,7 +1001,7 @@ fn key(parts: &[Part<'_>]) -> [u8; 32] {
     });
     for p in parts {
         h.update(p.id.to_le_bytes());
-        h.update([u8::from(p.packed_uv0) | (u8::from(p.height_chart) << 1)]);
+        h.update([u8::from(p.packed_uv0) | (u8::from(p.direct_faces) << 1)]);
         h.update(bytemuck::bytes_of(p.object));
         h.update(bytemuck::cast_slice::<u32, u8>(p.indices));
         // Keep identical content order while hashing full blocks
@@ -1226,7 +1227,7 @@ enum CookTarget<'a> {
     Static,
     Shared {
         uv0_objects: &'a [u32],
-        masked_quads: &'a [u32],
+        cutouts: &'a [u32],
         height_objects: &'a [u32],
         nanite_pages: bool,
         nanite_groups: bool,
@@ -1386,10 +1387,27 @@ fn cook_camera_surface_pages(
     cache_dir: Option<&Path>, uv0_objects: &[u32], nanite_lod: bool, rows: &[crate::authored::GpuMaterial],
     height_objects: &[u32],
 ) -> Result<Cooked> {
-    let masks: Vec<_> = uv0_objects.iter().copied().filter(|&id| {
-        nanite_lod && objects.get(id as usize).is_some_and(|o| rigid_cutout_quad(vertices, indices, o, rows, &[]))
+    // A missing layer, invalid source or unsupported mask must never route
+    // through ordinary opaque reduction, even if the caller named the row.
+    let mut cutouts = Vec::new();
+    let admitted: Vec<_> = object_ids.iter().copied().filter(|&id| {
+        let Some(o) = objects.get(id as usize) else { return false };
+        if !rows.get(o.material as usize).is_some_and(|m| m.flags & crate::authored::F_ALPHA_MASK != 0) {
+            return true;
+        }
+        if !nanite_lod || !uv0_objects.contains(&id) || !submission::camera_cutout(o, rows) {
+            return false;
+        }
+        let valid = if o.index_count == 6 {
+            rigid_cutout_quad(vertices, indices, o, rows, &[])
+        } else {
+            o.index_count >= 12 && submission::exact_cutout_source(o, vertices, indices)
+        };
+        if valid { cutouts.push(id); }
+        valid
     }).collect();
-    let mut cooked = cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, true, nanite_lod, true, &masks, height_objects)?;
+    let mut cooked = cook_rigid(vertices, indices, objects, &admitted, cache_dir, uv0_objects,
+        true, nanite_lod, true, &cutouts, height_objects)?;
     if cooked.page_report.nanite_lod {
         cooked.height_objects = cooked.object_ids.iter().copied().filter(|id| height_objects.contains(id)).collect();
     }
@@ -1407,7 +1425,7 @@ fn cook_rigid(
     nanite_pages: bool,
     nanite_groups: bool,
     stream: bool,
-    masked_quads: &[u32],
+    cutouts: &[u32],
     height_objects: &[u32],
 ) -> Result<Cooked> {
     let mut candidate = cook_cached_inner(
@@ -1418,7 +1436,7 @@ fn cook_rigid(
         cache_dir,
         CookTarget::Shared {
             uv0_objects,
-            masked_quads,
+            cutouts,
             height_objects,
             nanite_pages,
             nanite_groups,
@@ -1432,7 +1450,10 @@ fn cook_rigid(
         && let Some(reason) = candidate.page_report.fallback
     {
         let ids = if stream { &candidate.object_ids[..] } else { object_ids };
-        let mut base = cook_shared_cached(vertices, indices, objects, ids, cache_dir)?;
+        // The fallback reducer cannot preserve a masked object's coverage.
+        // Leave the original city draw in charge of these complete objects.
+        let fallback: Vec<_> = ids.iter().copied().filter(|id| !cutouts.contains(id)).collect();
+        let mut base = cook_shared_cached(vertices, indices, objects, &fallback, cache_dir)?;
         base.page_report = PageReport::skipped(&base, reason);
         return Ok(base);
     }
@@ -1480,11 +1501,11 @@ fn cook_cached_inner(
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     let palette = target == CookTarget::KitPalette;
     let kit = palette || target == CookTarget::Kit;
-    let quads = match target {
-        CookTarget::Shared { masked_quads, stream: true, .. } => masked_quads,
+    let cutouts = match target {
+        CookTarget::Shared { cutouts, stream: true, .. } => cutouts,
         _ => &[],
     };
-    let mut parts = select_with_masks(vertices, indices, objects, object_ids, quads);
+    let mut parts = select_with_masks(vertices, indices, objects, object_ids, cutouts);
     let stream = matches!(target, CookTarget::Shared { stream:true, .. });
     if stream { parts.retain(rigid_parent); }
     let (nanite, nanite_groups) = if let CookTarget::Shared {
@@ -1498,7 +1519,7 @@ fn cook_cached_inner(
         let mapped: HashSet<_> = uv0_objects.iter().copied().collect();
         for part in &mut parts {
             part.packed_uv0 = mapped.contains(&part.id);
-            part.height_chart = height_objects.contains(&part.id);
+            part.direct_faces = height_objects.contains(&part.id) || cutouts.contains(&part.id);
         }
         (nanite_pages, nanite_groups)
     } else {
@@ -1828,6 +1849,35 @@ mod tests {
                 (0..first.index_count).step_by(3).collect::<Vec<_>>()
             );
         }
+    }
+
+    #[test]
+    fn nanite_cutout_indexed_sheets_keep_the_full_source_and_reject_invalid_layers() {
+        use crate::authored::{F_ALPHA_MASK, F_UV0_MAPS, GpuMaterial, pack_uv0_f16};
+        let (mut vertices, indices, mut object) = grid(17);
+        object.material = 0;
+        let mut mask = GpuMaterial::vertex_colour();
+        mask.flags = F_UV0_MAPS | F_ALPHA_MASK;
+        mask.base[3] = 0.5;
+        mask.layer = 3;
+        for vertex in &mut vertices[1..] {
+            vertex.color = pack_uv0_f16([vertex.pos[0] / 17., vertex.pos[1] / 17.]);
+        }
+        let prepare = |vs: &[Vertex], row, mapped: &[u32]| {
+            cook_camera_material_pages(vs, &indices, &[object], &[0], None, mapped, true, &[row]).unwrap()
+        };
+        let mesh = prepare(&vertices, mask, &[0]);
+        assert_eq!(mesh.object_ids, [0]);
+        assert!(mesh.page_report.nanite_lod && mesh.pages.is_empty());
+        assert!(mesh.clusters.len() > 1);
+        assert!(mesh.clusters.iter().all(|c| c.page == MISSING && c.parent == 0
+            && c.children == 0 && c.error_m == 0. && c.source_or_cone == 0));
+        let offsets = mesh.clusters.iter().flat_map(|c| shared::faces(&mesh, c).iter().copied());
+        assert!(offsets.eq((0..object.index_count).step_by(3)));
+        assert!(prepare(&vertices, mask, &[]).object_ids.is_empty());
+        assert!(prepare(&vertices, GpuMaterial { layer: -1, ..mask }, &[0]).object_ids.is_empty());
+        vertices[1].color = 0x7c00;
+        assert!(prepare(&vertices, mask, &[0]).object_ids.is_empty());
     }
 
     #[test]

@@ -279,8 +279,8 @@ fn group_with(
     let mut begin = 0;
     for part in parts {
         let end = begin + out.clusters[begin..leaves].partition_point(|c| c.object_id == part.id);
-        if part.height_chart {
-            // Camera tessellation consumes the original four-child topology.
+        if part.direct_faces {
+            // Neither dicing patches nor exact mask leaves can share a reduced parent.
             begin = end;
             continue;
         }
