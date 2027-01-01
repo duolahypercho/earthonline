@@ -1236,8 +1236,7 @@ impl Session {
                 sample
             }));
         }
-        let query_device = &self.diagnostics.query_device;
-        let rendering = |grove: Option<&GroveFrames>, coverage: &Value| {
+        let rendering = |grove: Option<&GroveFrames>, coverage: &Value, query_device: &Value| {
             let mut status = crate::flags::rendering_status(renderer);
             status["query_device"] = query_device.clone();
             if coverage.is_object() {
@@ -1271,7 +1270,7 @@ impl Session {
                     "revision": self.scene.revision(), "viewport": viewport, "camera": camera(),
                     "planet": {"view": planet.map(|(p, fly)| p.live_view(fly))},
                 });
-                receipt["rendering"] = rendering(self.grove_frames.as_ref(), &self.coverage.sample);
+                receipt["rendering"] = rendering(self.grove_frames.as_ref(), &self.coverage.sample, &self.diagnostics.query_device);
                 receipt
             });
         }
@@ -1294,7 +1293,7 @@ impl Session {
             // encode so the camera, pass counters and readback agree.
             match &p.request.command {
                 Command::Status { .. } | Command::Frame { .. } => {
-                    p.data["rendering"] = rendering(self.grove_frames.as_ref(), &self.coverage.sample);
+                    p.data["rendering"] = rendering(self.grove_frames.as_ref(), &self.coverage.sample, &self.diagnostics.query_device);
                     if let Some(receipt) = &ground {
                         p.data["rendering"]["vehicle_ground"] = receipt.clone();
                     }
@@ -1337,7 +1336,7 @@ impl Session {
             };
             if let Some(key) = survey {
                 p.data[key] = crate::flags::rendering(renderer, &self.scene.catalog.models);
-                p.data[key]["query_device"] = query_device.clone();
+                p.data[key]["query_device"] = self.diagnostics.query_device.clone();
                 // Use the setting the UI consumed on this submission. A later
                 // read from the editor may already describe the next frame.
                 p.data[key]["context_hud"] = json!({"configured": context_hud});
