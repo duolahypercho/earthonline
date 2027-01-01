@@ -146,6 +146,18 @@ pub(crate) fn update(renderer: &eo_render::Renderer, queue: &eo_render::wgpu::Qu
     }
 }
 
+/// Enumerate the same names as `page` without resolving every material's finish.
+pub(crate) fn names() -> std::collections::BTreeSet<String> {
+    let held = surfaces();
+    let mut names = std::collections::BTreeSet::new();
+    for row in held.iter().flat_map(|h| &h.rows) {
+        if !names.contains(&row.name) {
+            names.insert(row.name.clone());
+        }
+    }
+    names
+}
+
 /// Refuse a record for a material this run does not draw from plain factors.
 pub(crate) fn check(material: &str) -> Result<()> {
     let held = surfaces();

@@ -107,6 +107,8 @@ pub(super) struct Properties {
     interiors: BTreeMap<String, Interior>,
     scopes: BTreeMap<String, Vec<String>>,
     descriptors: Vec<Value>,
+    surfaces: BTreeSet<String>,
+    plants: BTreeMap<String, String>,
     kind: String,
     record: String,
     name: String,
@@ -210,14 +212,32 @@ impl Properties {
         if let Some(interior) = self.interiors.get(&self.record) {
             return interior.defaults.contains_key(name);
         }
-        if self.record.starts_with("asset/items/") {
-            return name.starts_with("interior/item.");
+        if eo_data::optics::relevant(name) {
+            return eo_data::scoped::Scope::parse(&self.record)
+                .is_ok_and(|scope| eo_data::optics::check_scope(&scope, name).is_ok());
         }
-        if self.record.starts_with("object/car/") {
-            return name.starts_with("car/") || name.starts_with("surface/optics.");
+        let base = self.record.split('@').next().unwrap_or_default();
+        if let Some(id) = base.strip_prefix("material/") {
+            return name.starts_with("surface/shared.") && self.surfaces.contains(id);
         }
-        if self.kind == "asset" && name.starts_with("interior/") {
-            return false;
+        if let Some(id) = base.strip_prefix("asset/") {
+            return if id.starts_with("items/") {
+                name.starts_with("interior/item.")
+            } else if id.starts_with("vehicle/") {
+                name.starts_with("car/")
+                    && (!name.starts_with("car/bus.") || id.starts_with("vehicle/cityBus"))
+            } else {
+                id.starts_with("plant/") && name.starts_with("plant/placed.")
+            };
+        }
+        if base.starts_with("object/") {
+            if name.starts_with("car/") {
+                return crate::agents::one_car::check(base, name).is_ok();
+            }
+            if name.starts_with("interior/") {
+                return crate::house_settings::check(base, name).is_ok();
+            }
+            return self.plants.contains_key(base) && name.starts_with("plant/placed.");
         }
         true
     }
@@ -297,15 +317,24 @@ impl Properties {
                 .models
                 .keys()
                 .chain(scene.catalog.plants.keys())
+                .filter(|id| id.starts_with("vehicle/") || id.starts_with("plant/"))
                 .map(|id| format!("asset/{id}")),
         );
-        records.extend(
-            scene
-                .values
-                .keys()
-                .filter_map(|k| k.strip_prefix(materials::KEY))
-                .map(|id| format!("material/{id}")),
-        );
+        self.surfaces = live_surfaces::names();
+        records.extend(self.surfaces.iter().map(|id| format!("material/{id}")));
+        records.extend(eo_data::optics::GLASS.map(|id| format!("material/glass/{id}")));
+        records.extend(eo_data::optics::PARTS.map(|part| format!("object/car/player/{part}")));
+        self.plants = scene
+            .objects
+            .iter()
+            .filter_map(|(key, obj)| {
+                let id = key.strip_prefix("object.")?;
+                obj.asset
+                    .starts_with("plant/")
+                    .then(|| (format!("object/{id}"), obj.asset.clone()))
+            })
+            .collect();
+        records.extend(self.plants.keys().cloned());
         records.extend([
             format!("city/{}", crate::scoped_settings::CITY),
             "object/car/player".into(),
@@ -370,6 +399,16 @@ impl Properties {
                     self.revision == Some(scene.settings_revision),
                     "Scene changed. Inspect the new value first."
                 );
+                if let Some(asset) = self.plants.get(&self.record) {
+                    let id = self.record.trim_start_matches("object/");
+                    ensure!(
+                        scene
+                            .objects
+                            .get(&format!("object.{id}"))
+                            .is_some_and(|obj| &obj.asset == asset),
+                        "Plant changed. Select the new target first."
+                    );
+                }
                 let current = self.read()?;
                 ensure!(
                     self.current == current,
@@ -457,6 +496,30 @@ impl Properties {
             ),
         ]
     }
+}
+
+#[test]
+fn engine_dock_offers_properties_only_for_the_target_that_consumes_them() {
+    let mut p = Properties::default();
+    p.surfaces.insert("oak".into());
+    p.plants.insert("object/fern".into(), "plant/fern".into());
+    let mut offers = |record: &str, name: &str| {
+        p.kind = record.split('/').next().unwrap().into();
+        p.record = record.into();
+        p.allowed(&json!({"name":name, "scopes":["asset","material","object"]}))
+    };
+    assert!(offers("asset/vehicle/sedan", "car/body.color"));
+    assert!(!offers("asset/vehicle/sedan", "plant/placed.scale"));
+    assert!(!offers("asset/plant/fern", "car/body.color"));
+    assert!(offers("object/fern", "plant/placed.scale"));
+    assert!(!offers("object/car/player", "surface/optics.opacity"));
+    assert!(offers("object/car/player/left", "surface/optics.opacity"));
+    assert!(!offers("object/car/player/left", "car/wear.dirt"));
+    assert!(offers("object/car/player", "car/wear.dirt"));
+    assert!(offers("material/glass/home", "window/glass.frost"));
+    assert!(!offers("material/glass/home", "surface/shared.record"));
+    assert!(offers("material/oak", "surface/shared.record"));
+    assert!(!offers("material/oak", "window/glass.frost"));
 }
 
 #[test]
