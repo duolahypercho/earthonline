@@ -58,7 +58,7 @@ def validate(items, products, names):
         if key not in tasks or key in path:
             raise ValueError(f"Unknown or cyclic prerequisite: {path + [key]}")
         row = tasks[key]
-        if (not re.fullmatch("[NL][0-9]{2,}", key) or not row["verify"] or not row["current"]
+        if (not re.fullmatch("[NLVM][0-9]{2,}", key) or not row["verify"] or not row["current"]
                 or not (ROOT / "native" / row["owner"] / "Cargo.toml").is_file()
                 or row["control"] not in names or not row["source"]
                 or any(not (ROOT / f).is_file() for f in row["source"])):
@@ -78,7 +78,7 @@ def validate(items, products, names):
 
 
 def board(text):
-    """One editable table until the coordinator takes ownership of tasks."""
+    """Initial definitions for the local task journal and the offline report."""
     rows = []
     table = text.split("## Implementation board\n", 1)[1].split("\n\n**Start in parallel", 1)[0]
     for line in table.splitlines():

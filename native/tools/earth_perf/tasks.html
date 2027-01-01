@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Engine · Tasks</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--bg:#111418;--ink:#eef1f3;--line:#30363c;--light:#a3afb9;--accent:#abefc4}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+header,.row,.actions{display:flex;align-items:center;gap:12px}header{height:70px;border-bottom:1px solid var(--line);padding:0 24px;background:#171b20}
+header svg{color:var(--accent)}header strong{font-size:17px;font-weight:600}header .worker{margin-left:auto}header input{width:155px}
+h1,h2,h3,p{margin:0}h1{font-weight:560;letter-spacing:-.6px;font-size:26px}h2{font-size:21px;line-height:1.32;margin:13px 0}h3,label{font-size:12px;color:var(--light);font-weight:550}h3{margin:18px 0 5px}
+button,input,select,textarea{font:inherit;color:inherit;border:1px solid #374149;background:#191f25;padding:8px 11px;border-radius:6px;min-width:0}
+textarea{width:100%;resize:vertical;min-height:72px}input:focus,textarea:focus,select:focus{outline:1px solid var(--accent)}
+button{cursor:pointer}button:hover{border-color:#799187;background:#232b30}.primary{color:#123421;background:var(--accent);border-color:transparent;font-weight:600}.primary:hover{background:#c3f6d5}
+main{display:grid;grid-template-columns:minmax(535px,1fr) minmax(360px,34%);height:calc(100dvh - 70px)}
+section,aside{min-width:0;overflow:auto;padding:22px 24px}
+aside{background:#161b20;border-left:1px solid var(--line);overflow-wrap:anywhere}
+small,.muted,time,#health{font-size:12px;color:var(--light)}#health{color:var(--accent);margin-left:10px}
+#counts{display:flex;flex-wrap:wrap;gap:6px;padding:15px 0}
+#counts button{border:0;padding:6px 9px;background:transparent;color:var(--light);font-size:13px}
+#counts .selected{background:#293039;color:white}
+#counts b{font-weight:500;color:var(--ink);margin-left:5px}
+#query{flex:1}#filters{margin-bottom:18px;gap:8px}#filters select{max-width:32%}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}
+td,th{border-bottom:1px solid var(--line);padding:13px 8px}
+th{font-size:12px;font-weight:500;color:var(--light);background:var(--bg);position:sticky;top:-22px;z-index:1}
+tbody tr{cursor:pointer}tbody tr:hover{background:#1b2127}tr.focused{background:#1b2926;box-shadow:inset 3px 0 var(--accent)}
+td:first-child,code{font:12px/1.6 ui-monospace,monospace;color:#bbc7d1}td:first-child{white-space:nowrap}
+td button{border:none;background:none;font-weight:550;text-align:left;padding:0}td small{display:block;margin-top:3px}
+.tag{display:inline-flex;gap:6px;align-items:center;font-size:12px;color:#b7c2ce;text-transform:capitalize}
+.tag:before{content:"";background:currentColor;width:7px;height:7px;border-radius:50%}
+.active{color:#88c8ff}.ready{color:#c5b6fa}.review{color:#ffcc74}.accepted,.available{color:var(--accent)}.blocked,.expired,#error{color:#ff9b86}
+#detail p,#events p{white-space:pre-wrap;color:#d2d9df;font-size:13px}
+#detail .row span:last-child,.right{margin-left:auto}
+#detail code{display:block}#detail button{padding:2px 7px;margin:2px}
+#events article{border-top:1px solid var(--line);padding:12px 0}#events p{margin-top:4px}#events time{display:block}
+.actions{flex-wrap:wrap;gap:7px;margin:8px 0}.actions button{font-size:13px}
+dialog{border:1px solid #485259;background:#1a2026;border-radius:10px;width:min(495px,92vw);padding:23px}
+dialog::backdrop{background:#05080bc4}
+dialog label{display:block;margin-top:12px}dialog input,dialog textarea,dialog select{width:100%;margin-top:5px;font-size:14px;color:var(--ink)}
+[hidden]{display:none!important}#error{padding:4px 0;min-height:15px}
+#empty{color:var(--light);margin:18px}
+@media(max-width:910px){main{grid-template-columns:1fr;height:auto}section{max-height:56vh;padding:14px}aside{border-top:1px solid var(--line)}header{height:auto;padding:12px;flex-wrap:wrap}header input{width:108px}#health{margin:0}td,th{padding:9px 4px}th{top:-14px}td:nth-child(4),th:nth-child(4){display:none}}
+</style></head>
+<body>
+<header><svg width="29" height="29" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2"><path d="m16 2 13 7-13 7L3 9zM3 16l13 7 13-7M3 23l13 7 13-7"/></svg>
+<strong>Engine / Tasks</strong><span id="health" role="status">Connecting</span>
+<label class="worker" for="actor">Working as</label><input id="actor" placeholder="Your name" maxlength="96">
+<button id="new" class="primary">+ New task</button></header>
+<main><section>
+<div class="row"><h1>Work queue</h1><small class="right" id="total"></small></div>
+<nav id="counts" aria-label="Status"></nav>
+<div class="row" id="filters"><input id="query" type="search" placeholder="Find a task, feature or file" aria-label="Search"><select id="area" aria-label="Area"></select><select id="owner" aria-label="Worker"></select></div>
+<table><thead><tr><th>ID</th><th>Task</th><th>State</th><th>Worker</th></tr></thead><tbody id="rows"></tbody></table><p id="empty" hidden>No matching tasks</p>
+</section><aside><div id="detail"></div><div class="actions" id="choices"></div><div id="events"></div></aside></main>
+<dialog id="modal"><form id="edit"><div class="row"><h2 id="heading"></h2><button type="button" id="cancel" class="right">Cancel</button></div>
+<div id="fields"></div><p id="error" role="alert"></p><button class="primary" type="submit" id="apply">Save</button></form></dialog>
+<script>
+const $=id=>document.getElementById(id)
+const order=['active','review','blocked','expired','ready','waiting','deferred','available','accepted']
+const names={add:'New task',assign:'Assign',claim:'Claim',progress:'Log progress',block:'Block',submit:'Send for review',release:'Release',accept:'Accept',reject:'Return for changes',reopen:'Reopen'}
+let all=[],filter='',current=location.hash.slice(1),version='',formData,historyID='',loading=false
+$('actor').value=localStorage.getItem('actor')||''
+$('actor').onchange=()=>{localStorage.setItem('actor',$('actor').value.trim());render()}
+function element(tag,txt,cls){let el=document.createElement(tag);if(txt!==undefined)el.textContent=txt;if(cls)el.className=cls;return el}
+function button(label,onclick,cls){let el=element('button',label,cls);el.onclick=onclick;return el}
+function tag(state){return element('span',state,'tag '+state)}
+function options(id,list,label){
+ const menu=$(id),val=menu.value
+ menu.replaceChildren(new Option(label,''))
+ for(let n of [...new Set(list.filter(Boolean))].sort())menu.add(new Option(n,n))
+ menu.value=list.includes(val)?val:''
+}
+async function api(path,data){
+ const res=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json','X-Earth-Task':'1'},body:JSON.stringify(data)}:{})
+ const val=await res.json();if(!res.ok)throw Error(val.error||'Cannot read board');return val
+}
+async function sync(force=false){
+ if(loading)return
+ loading=true
+ try{
+ const rows=await api('/tasks')
+ $('health').textContent='●  Connected'
+ const digest=rows.map(r=>r.seq+r.state).join(',')
+ if(force||digest!==version){
+ version=digest;all=rows.sort((a,b)=>order.indexOf(a.state)-order.indexOf(b.state)||b.seq-a.seq)
+ options('area',all.map(t=>t.area),'All areas');options('owner',all.map(t=>t.assignee),'All workers')
+ render()
+ }}catch(err){$('health').textContent='Disconnected · retrying';version=''}finally{loading=false}
+}
+function clearFilters(){filter='';$('area').value='';$('owner').value='';$('query').value=''}
+function select(id,reset=false){current=id;if(reset)clearFilters();history.replaceState(null,'','#'+id);render()}
+function render(){
+ const q=$('query').value.trim().toLowerCase()
+ let pool=all.filter(r=>(!$('area').value||r.area===$('area').value)&&(!$('owner').value||r.assignee===$('owner').value)&&
+ [r.id,r.title,r.goal,r.area,r.control,r.assignee,r.note,JSON.stringify(r.leases)].join(' ').toLowerCase().includes(q))
+ const counts=$('counts');counts.replaceChildren()
+ for(let state of ['',...order]){
+ let n=state?pool.filter(r=>r.state===state).length:pool.length
+ if(!n&&state&&state!==filter)continue
+ let b=button(state?state[0].toUpperCase()+state.slice(1):'All',()=>{filter=state;render()},state===filter?'selected':'')
+ b.append(element('b',n));counts.append(b)
+ }
+ let shown=pool.filter(r=>!filter||r.state===filter)
+ $('total').textContent=shown.length+' of '+all.length+' tasks'
+ $('empty').hidden=shown.length!==0
+ let row=shown.find(x=>x.id===current)||shown[0]
+ current=row?.id||''
+ let list=$('rows');list.replaceChildren()
+ for(let r of shown){
+ let tr=element('tr',undefined,r.id===current?'focused':'');tr.onclick=()=>select(r.id)
+ let title=element('td'),status=element('td')
+ title.append(button(r.title,()=>{}),element('small',r.area+(r.waiting.length?' · needs '+r.waiting.join(', '):'')))
+ status.append(tag(r.state))
+ tr.append(element('td',r.id),title,status,element('td',r.assignee||'—'));list.append(tr)
+ }
+ details(row)
+}
+function details(t){
+ const d=$('detail'),ops=$('choices');d.replaceChildren();ops.replaceChildren()
+ if(!t){historyID='';$('events').replaceChildren();return}
+ let line=element('div',undefined,'row');line.append(element('code',t.id+' / '+t.area),tag(t.state))
+ d.append(line,element('h2',t.title),element('small',(t.assignee||'Unassigned')+' · revision '+t.seq))
+ function info(k,v){if(v)d.append(element('h3',k),element('p',v))}
+ info('Acceptance check',t.goal);info('Current implementation',t.detail)
+ if(t.control)info('Registered control','--'+t.control)
+ if(t.needs.length){d.append(element('h3','Dependencies'));for(let key of t.needs)d.append(button(key+' · '+all.find(x=>x.id===key)?.state,()=>select(key,true)))}
+ if(t.leases.length){
+ d.append(element('h3','Reserved until '+new Date(Math.min(...t.leases.map(l=>l.expires))*1000).toLocaleTimeString()))
+ for(let lease of t.leases)for(let [scope,key] of lease.writes)d.append(element('code',scope==='file'?key:scope+' / '+key))
+ }
+ if(t.candidate)info('Submitted commit',t.candidate.slice(0,12))
+ info(t.state==='blocked'?'Blocker':'Latest update',t.note)
+ let actions=({ready:['claim','assign'],expired:['claim','assign'],active:['progress','submit','block','release'],review:['accept','reject'],waiting:['assign'],blocked:['reopen'],deferred:['reopen'],available:['reopen'],accepted:['reopen']})[t.state]||[]
+ for(let [i,key] of actions.entries())ops.append(button(names[key],()=>openForm(key,t),i===0?'primary':''))
+ let serial=t.id+'-'+t.seq
+ if(historyID===serial)return
+ historyID=serial
+ $('events').replaceChildren(element('h3','Activity'))
+ api('/history/'+t.id).then(events=>{
+ if(serial!==historyID)return
+ for(let e of events.reverse()){
+ let block=element('article');block.append(element('strong',e.actor+' · '+e.action),element('time',new Date(e.stamp*1000).toLocaleString()))
+ if(e.note)block.append(element('p',e.note))
+ if(e.action==='assign')block.append(element('p',e.record.assignee||'Assignment cleared'))
+ $('events').append(block)
+ }}).catch(()=>{historyID='';$('events').append(element('p','History unavailable'))})
+}
+function openForm(op,t){
+ formData={op,id:t?.id,seq:t?.seq||0}
+ $('heading').textContent=names[op]+' '+(t?.id||'')
+ $('error').textContent='';$('fields').replaceChildren()
+ function field(k,label,value='',kind='input',required=true){
+ let el=element(kind),l=element('label',label);el.name=k;el.value=value;el.required=required;l.append(el);$('fields').append(l);return el
+ }
+ field('actor','Your worker name',$('actor').value)
+ if(op==='add'){
+ field('id','ID · uppercase letters, numbers, hyphens and underscores')
+ field('title','Task');field('area','Area','Custom');field('goal','Acceptance check','','textarea')
+ field('needs','Dependency IDs, comma separated','','input',false)
+ }else if(op==='assign')field('assignee','Assign to · leave empty to clear',t.assignee,'input',false)
+ else if(op==='claim'){
+ let route=field('route','Work type','','select')
+ for(let n of ['review','engine','project','extension'])route.add(new Option(n==='review'?'Read-only check':n,n))
+ let inputs=[field('file','Repository files, one per line','','textarea'),field('use','Registered capability from work find',t.control?'control:'+t.control:''),field('reason','Why this edit is needed')]
+ route.onchange=()=>{for(let i of inputs){i.disabled=route.value==='review';i.parentElement.hidden=i.disabled}}
+ route.onchange()
+ }else field('note',op==='submit'?'Evidence, test results and remaining limits':'Reason or evidence','','textarea',op!=='release')
+ $('modal').showModal()
+}
+$('edit').onsubmit=async e=>{
+ e.preventDefault()
+ const data={...formData,...Object.fromEntries(new FormData(e.target))}
+ if(data.needs!==undefined)data.needs=data.needs.split(',').map(i=>i.trim()).filter(Boolean)
+ if(data.file!==undefined)data.file=data.file.split('\n').map(i=>i.trim()).filter(Boolean)
+ if(data.use)data.use=[data.use]
+ if(data.route==='review'){delete data.route;data.read_only=true}
+ $('apply').disabled=true
+ try{
+ const res=await api('/tasks',data)
+ $('actor').value=data.actor;localStorage.setItem('actor',data.actor)
+ $('modal').close();clearFilters();current=res.id;version='';await sync(true)
+ }catch(err){$('error').textContent=err.message}finally{$('apply').disabled=false}
+}
+$('query').oninput=render;$('area').onchange=render;$('owner').onchange=render
+$('new').onclick=()=>openForm('add');$('cancel').onclick=()=>$('modal').close()
+sync();setInterval(()=>{if(!document.hidden)sync()},4000)
+</script></body></html>

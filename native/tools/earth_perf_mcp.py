@@ -89,6 +89,15 @@ TOOLS = {t["name"]: t for t in (
     tool("earth_ab_status", "State or answer of an earth_ab job.", ("wait_s",), job=ID, wait_s=AB_WAIT),
     tool("earth_profile", "Queue a targeted GPU comparison for a live branch if whole-session isolation fails. Same revision reuses the job. Results in earth_health.",
          branch={"type": "string", "minLength": 1, "maxLength": 1024}),
+    tool("earth_tasks", "Offline engine work queue. List tasks or get a single task with evidence and history. Use the returned seq to claim or update.",
+         ("id", "area", "state", "offset"), id=ID, area=ID, state=ID, offset=SEQ),
+    tool("earth_task_update", "Claim work atomically or report progress. Use the latest task seq. Use file, use, route and reason from work find for edits. Use read_only for a review without writes.",
+         ("note", "minutes", "file", "route", "reason", "use", "read_only", "worktree"),
+         op={"type": "string", "enum": ["claim", "progress", "submit", "release", "block"]}, id=ID,
+         seq=SEQ, note={"type": "string"}, minutes={"type": "integer", "minimum": 1, "maximum": 1440},
+         file={"type": "array", "items": FILE}, use={"type": "array", "items": FILE},
+         route={"type": "string", "enum": ["project", "engine", "extension"]},
+         reason=FILE, read_only={"type": "boolean"}, worktree=FILE),
     tool("earth_health", "Diagnose lag, blocked worktrees, CPU use by checkout, renderer fallbacks and measured regressions. No rebuild or new benchmark."),
     tool("earth_sync_status", "Read the shared engine's pinned commit, live worktrees, health, conflicts, skipped files, live comparisons and PR and nightly release checks."),
     tool("earth_sync_retry", "Ask the running shared engine to retry blocked changes and repeat the worktree comparisons."),
@@ -214,6 +223,9 @@ def call(db, home, actor, name, args):
     props = schema["properties"]
     if not isinstance(args, dict) or args.keys() - props.keys() or set(schema["required"]) - args.keys():
         raise ValueError("Use only the arguments in the tool schema")
+    if name in ("earth_tasks", "earth_task_update"):
+        import engine_tasks
+        return engine_tasks.adapter(db, home, actor, name, args)
     if name == "earth_health":
         return health.diagnose(db, home, actor)
     if name in ("earth_sync_status", "earth_sync_retry"):

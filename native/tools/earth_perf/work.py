@@ -131,37 +131,48 @@ def summary(home, root):
 
 
 def reserve(db, repo, root, branch, head, task, actor, proposal, seconds):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM task_events WHERE repo=? AND task=? LIMIT 1", (repo, task)).fetchone():
+            raise ValueError("Use tasks claim for a tracked task")
+        return reserve_locked(db, repo, root, branch, head, task, actor, proposal, seconds)
+
+
+def reserve_locked(db, repo, root, branch, head, task, actor, proposal, seconds):
+    """The caller owns the write transaction, including any task assignment."""
     if not task.strip() or not actor.strip() or seconds <= 0:
         raise ValueError("Name a task, an actor and a positive lease duration")
     encoded = json.dumps(proposal, sort_keys=True, allow_nan=False)
     normalized = json.loads(encoded)
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        now = time.time()
-        wanted = set(map(tuple, proposal["writes"]))
-        if not wanted:
-            raise ValueError("At least one write is required")
-        related = []
-        for other in active(db, repo, now):
-            common = wanted.intersection(map(tuple, other["writes"]))
-            if common:
-                if (other["root"], other["actor"], other["task"], other["head"]) == (root, actor, task, head):
-                    if all(other[k] == normalized[k] for k in proposal):
-                        return dict(id=other["id"], expires=other["expires"], reused=True)
-                raise ValueError(f"{sorted(common)} reserved by {other['actor']} on {other['task']} "
-                                 f"(claim {other['id']}). Coordinate or keep a private alternative.")
-            if set(other["uses"]) & set(proposal["uses"]):
-                related.append(other["id"])
-        cursor = db.execute("""INSERT INTO work_claims
-            (repo, root, branch, head, task, actor, created, expires, proposal)
-            VALUES (?,?,?,?,?,?,?,?,?)""", (repo, root, branch, head, task, actor, now, now + seconds, encoded))
-        return dict(id=cursor.lastrowid, expires=now + seconds, related=related, reused=False)
+    now = time.time()
+    wanted = set(map(tuple, proposal["writes"]))
+    if not wanted:
+        raise ValueError("At least one write is required")
+    related = []
+    for other in active(db, repo, now):
+        common = wanted.intersection(map(tuple, other["writes"]))
+        if common:
+            if (other["root"], other["actor"], other["task"], other["head"]) == (root, actor, task, head):
+                if all(other[k] == normalized[k] for k in proposal):
+                    return dict(id=other["id"], expires=other["expires"], reused=True)
+            raise ValueError(f"{sorted(common)} reserved by {other['actor']} on {other['task']} "
+                             f"(claim {other['id']}). Coordinate or keep a private alternative.")
+        if set(other["uses"]) & set(proposal["uses"]):
+            related.append(other["id"])
+    cursor = db.execute("""INSERT INTO work_claims
+        (repo, root, branch, head, task, actor, created, expires, proposal)
+        VALUES (?,?,?,?,?,?,?,?,?)""", (repo, root, branch, head, task, actor, now, now + seconds, encoded))
+    return dict(id=cursor.lastrowid, expires=now + seconds, related=related, reused=False)
 
 
 def update(db, repo, root, claim, seconds=None):
     with db:
         db.execute("BEGIN IMMEDIATE")
         now = time.time()
+        tracked = db.execute("""SELECT 1 FROM work_claims w JOIN task_events t
+            ON t.repo=w.repo AND t.task=w.task WHERE w.repo=? AND w.id=? LIMIT 1""", (repo, claim))
+        if tracked.fetchone():
+            raise ValueError("Update the tracked task with tasks progress or tasks release")
         column = "released" if seconds is None else "expires"
         changed = db.execute(f"""UPDATE work_claims SET {column} = ?
             WHERE repo = ? AND root = ? AND id = ? AND released IS NULL AND expires > ?""",

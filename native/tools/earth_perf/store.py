@@ -39,6 +39,12 @@ CREATE TABLE IF NOT EXISTS work_claims (
     task TEXT, actor TEXT, created REAL, expires REAL, released REAL, proposal TEXT
 );
 CREATE INDEX IF NOT EXISTS work_by_repo ON work_claims(repo, released, expires);
+CREATE TABLE IF NOT EXISTS task_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, task TEXT NOT NULL,
+    stamp REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, note TEXT NOT NULL,
+    record TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_history ON task_events(repo,task,seq);
 CREATE UNIQUE INDEX IF NOT EXISTS active ON jobs(signature) WHERE state IN ('queued', 'running');
 """
 

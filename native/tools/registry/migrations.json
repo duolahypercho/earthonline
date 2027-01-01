@@ -819,6 +819,183 @@
       "verify": "Compare converged output and time to the existing reference tracer before approving another estimator.",
       "state": "open",
       "evidence": []
+    },
+    {
+      "id": "V01",
+      "name": "Directional page coverage",
+      "baseline": "Native path under review",
+      "owner": "eo-render",
+      "control": "virtual-shadow-maps",
+      "needs": [],
+      "current": "Near sun pages depend on delayed feedback and use a conservative cascade fallback.",
+      "source": [
+        "native/eo-render/src/virtual_shadow.rs"
+      ],
+      "upstream": [],
+      "verify": "Replay static, moving and disoccluded receivers. Check stale votes, misses and page edges against the fallback.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "V02",
+      "name": "Clipmap stability and reuse",
+      "baseline": "Native path under review",
+      "owner": "eo-render",
+      "control": "sun-clipmap",
+      "needs": [
+        "V01"
+      ],
+      "current": "The clipmap uses six levels and eight physical slots.",
+      "source": [
+        "native/eo-render/src/virtual_shadow/residency.rs"
+      ],
+      "upstream": [],
+      "verify": "Test camera cuts, sun motion, crossings and full residency. Count redraws and redundant page lookups.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "V03",
+      "name": "Caster coverage and overflow",
+      "baseline": "Native path under review",
+      "owner": "eo-render",
+      "control": "virtual-shadow-maps",
+      "needs": [
+        "V01"
+      ],
+      "current": "Caster bins are bounded. Validate compact and fallback paths on every caster family.",
+      "source": [
+        "native/eo-render/src/virtual_shadow_cull.wgsl"
+      ],
+      "upstream": [],
+      "verify": "Compare near, distant, posed and masked casters, over-cap bins, terrain and moving content with a conservative reference.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "V04",
+      "name": "Local-light shadow coverage",
+      "baseline": "Native path under review",
+      "owner": "eo-render",
+      "control": "virtual-shadow-maps",
+      "needs": [],
+      "current": "Directional pages alone do not establish point and spot light coverage.",
+      "source": [
+        "native/eo-render/src/virtual_shadow.rs"
+      ],
+      "upstream": [],
+      "verify": "Demonstrate correct moving local shadow ownership, bounded memory and fallback on non-ray-query devices.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "V05",
+      "name": "Shadow cost and quality sign-off",
+      "baseline": "Native path under review",
+      "owner": "eo-render",
+      "control": "virtual-shadow-maps",
+      "needs": [
+        "V02",
+        "V03",
+        "V04",
+        "N13"
+      ],
+      "current": "Real Play measurements are required across compatible tiers.",
+      "source": [
+        "native/eo-render/src/look_light.wgsl"
+      ],
+      "upstream": [],
+      "verify": "Report allocations, invalidations, misses and GPU costs on fixed routes. Compare matched motion, interiors and day and night.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "M01",
+      "name": "Tile candidate selection",
+      "baseline": "Native path under review",
+      "owner": "eo-render",
+      "control": "restir-di",
+      "needs": [],
+      "current": "The native tiled path and its overflow handling need sparse and dense verification.",
+      "source": [
+        "native/eo-render/src/restir_di.wgsl"
+      ],
+      "upstream": [],
+      "verify": "Match the reference reservoir and membership for empty, 1, 16, 64 and overflowing tiles across light orderings.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "M02",
+      "name": "Direct light ownership",
+      "baseline": "Native path under review",
+      "owner": "eo-render",
+      "control": "restir-di",
+      "needs": [],
+      "current": "The renderer has multiple direct-light paths. Each receiver must have one owner.",
+      "source": [
+        "native/eo-render/src/rt_restir_di.rs"
+      ],
+      "upstream": [],
+      "verify": "Show complementary receiver masks and equal combined energy across clustered, stochastic, fallback and split lighting.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "M03",
+      "name": "Moving light history and denoising",
+      "baseline": "Native path under review",
+      "owner": "eo-render",
+      "control": "restir-di",
+      "needs": [
+        "M01"
+      ],
+      "current": "Temporal and spatial reuse require validation across disocclusion and changes of light identity.",
+      "source": [
+        "native/eo-render/src/restir_di.rs"
+      ],
+      "upstream": [],
+      "verify": "Measure ghosting and stability against a reference when lights move, switch, disappear or cross interior boundaries.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "M04",
+      "name": "Many-light receiver coverage",
+      "baseline": "Native path under review",
+      "owner": "eo-render",
+      "control": "restir-di",
+      "needs": [
+        "M02"
+      ],
+      "current": "The MegaLights alias selects native direct-light sampling. Alias resolution does not prove coverage.",
+      "source": [
+        "native/eo-render/src/rt_restir_di.wgsl"
+      ],
+      "upstream": [],
+      "verify": "Exercise opaque, moving, translucent, fog, hair and reflection receivers with unsupported and missing inputs. Verify fallback for each.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "M05",
+      "name": "Many-light scaling and quality sign-off",
+      "baseline": "Native path under review",
+      "owner": "eo-render",
+      "control": "restir-di",
+      "needs": [
+        "M03",
+        "M04",
+        "V05"
+      ],
+      "current": "End-to-end budget and equivalence are unverified.",
+      "source": [
+        "native/eo-render/src/restir_di/evidence.rs"
+      ],
+      "upstream": [],
+      "verify": "Sweep visible lights and stress occlusion. Compare noise, stability, missing lights, p99 and worst frame with and without VSM.",
+      "state": "open",
+      "evidence": []
     }
   ]
 }

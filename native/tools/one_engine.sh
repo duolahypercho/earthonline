@@ -7,7 +7,11 @@
 #   tools/one_engine.sh bench [status | plan | pause | resume | install | update | uninstall | tick]
 #   tools/one_engine.sh bench proof --report <new-folder> -- --bench --check-max
 #   tools/one_engine.sh work find QUERY | claim | list | renew | release | compose | template
+#   tools/one_engine.sh tasks init | list | show | add | claim | progress | submit | accept | serve
 case "$1" in
+  tasks)
+    shift
+    exec /usr/bin/python3 -I "${0:A:h}/engine_tasks.py" "$@" ;;
   work)
     shift
     exec /usr/bin/python3 -I "${0:A:h}/engine_work.py" "$@" ;;

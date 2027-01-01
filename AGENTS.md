@@ -116,6 +116,12 @@ Keep scene edits in scoped project data. Use a reusable template for a class
 of interiors and a project extension for optional authoring behavior. A room
 or garden edit must leave the global look and unrelated places unchanged.
 
+For a shared task, open the [task manager](native/tools/earth_perf/README.md#shared-task-manager).
+Use `tools/one_engine.sh tasks list` or `earth_tasks` before taking work.
+Claim the task ID and its files or scoped fields together. Record progress,
+blockers and evidence against the current version. Keep independent reviews,
+failed checks and unverified rendering gaps visible across handoffs.
+
 For concurrent changes, inspect `tools/one_engine.sh session` and coordinate
 the exact files or scoped fields with the other writers. Use
 [work reservations and previews](Docs/ENGINE-PERFORMANCE-PLAN.md#agent-workflow-and-project-boundaries)

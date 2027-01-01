@@ -97,6 +97,88 @@ saved by `earth_save` and survive a restart of the shared game; a car the player
 the garage keeps its own. In the game, F2 lists the same parts on the Objects page, and
 "Import car" on the Create page takes a file from `external/vehicle-import/inbox`.
 
+## Shared task manager
+
+From `native/`, import the task definitions once, then open the dashboard.
+
+```sh
+tools/one_engine.sh tasks init
+tools/one_engine.sh tasks serve
+```
+
+Open [Engine tasks](http://127.0.0.1:8766/). Stop the server with Control-C.
+Restart it with the same command. The browser is optional. The CLI and MCP
+adapter work with the game and dashboard closed. Use `--port` after `serve` to
+select another loopback port. The dashboard refreshes every four seconds while
+visible. It shows assignments, dependencies, file or field reservations, the
+latest update, evidence and the ordered activity history.
+
+The [implementation board](../../../Docs/ENGINE-INFRASTRUCTURE-BLUEPRINT.md#implementation-board)
+and [renderer migration checks](../registry/migrations.json) supply stable IDs
+and initial checks. Run `init` again after an update to import new IDs. It
+preserves existing assignments, checks and decisions. The inspector's static
+export shows the catalogue, while the task manager shows the current work.
+Available means a tool can be used as a prerequisite. It is distinct from a
+reviewer accepting a result.
+
+All local worktrees sharing a Git common directory and the same private
+`EO_PERF_HOME` use the same SQLite database as the performance queue.
+The journal stays on this machine. Keep worktree names and evidence local.
+These are cooperative identities for trusted local workers. A person with the
+same OS account can use another actor label. The board does not authenticate
+people, run arbitrary commands, spawn agents, commit changes or control
+unregistered editors. A lead assigns a task to an available agent and checks
+the resulting events. The lead can keep using the CLI from this checkout on
+behalf of another registered checkout with `tasks --worktree /absolute/path`.
+
+### Assign, work and review
+
+```sh
+tools/one_engine.sh tasks list --state ready
+tools/one_engine.sh tasks list --area Lumen
+tools/one_engine.sh tasks add DEPTH-1 --actor lead --area Lumen \
+  --title 'Check depth reuse' --goal 'Match history and nearest depth after resize'
+tools/one_engine.sh tasks show DEPTH-1
+tools/one_engine.sh work find 'lumen'
+```
+
+Each command after creation needs the latest task version, printed as
+`seq` in JSON and as column two in `list`. Example commands below use
+`$seq` for the current version. Refresh it after each command. A competing
+update rejects the old version. Read the update before retrying.
+
+```sh
+tools/one_engine.sh tasks assign DEPTH-1 --actor lead --assignee tracer --seq "$seq"
+tools/one_engine.sh tasks claim DEPTH-1 --actor tracer --seq "$seq" \
+  --file native/eo-render/src/lumen/screen.rs --route engine \
+  --use control:lumen --reason 'Reuse the existing screen trace depth'
+tools/one_engine.sh tasks progress DEPTH-1 --actor tracer --seq "$seq" --note 'Comparing GPU readbacks'
+tools/one_engine.sh tasks submit DEPTH-1 --actor tracer --seq "$seq" --note 'Include actual checks, revision and remaining limits here'
+tools/one_engine.sh tasks accept DEPTH-1 --actor lead --seq "$seq" --note 'Record independent review evidence here'
+```
+
+- Use `--needs ID` on creation for each prerequisite. Give parallel edits
+  separate tasks. A second writer for the same task or overlapping reservation
+  cannot claim it. Use `--layer FILE` instead of file options for local
+  settings, or `--read-only` for a check that changes no files. Use
+  `tasks claim` for registered tasks. The older `work claim` command still
+  handles independent proposals.
+- Claims expire after 30 minutes unless renewed with `progress`. Set
+  `--minutes` on claim or progress. Only a current worker in the claiming
+  checkout can report progress, release, block or submit. A blocked task
+  records the reason. An expired task can be reclaimed. Each submission
+  releases its reservations and records the checkout HEAD. State any dirty
+  inputs in the evidence. Release proof requires a clean commit.
+- Another reviewer checks the evidence and uses `accept` or `reject` with
+  a note. The board records the decision. It does not run or waive proof
+  requirements. Use `reopen` with a reason to unblock or revisit a task.
+  Reopening invalidates dependent submissions and reservations transitively.
+- After restarting the adapter from this checkout, `earth_tasks` lists
+  tasks by state, area or ID and returns the connection's actor. Use
+  `earth_task_update` to claim, progress, block, release or submit with
+  the latest `seq`. A new connection has a new actor. Expiry allows
+  recovery after a disconnect.
+
 ### Automatic worktree sync
 
 From `native/` on the shared Mac, start the engine once. Subsequent
