@@ -135,5 +135,9 @@ fn lumen_probe_aim_rejects_stale_guides_at_fixed_budget_gpu() {
         submit(6, smaller, true, false);
         submit(7, smaller, false, true); // camera cut
         submit(9, smaller, true, true); // missed submission
+        wall.normals.fill(encode_normal(Vec3::Z, 1));
+        write_texture(&p.ctx.queue, &view.gn, bytemuck::cast_slice(&wall.normals));
+        submit(10, SIZE, true, true); // a live person occupies every probe
+        submit(11, SIZE, true, false);
     })));
 }
