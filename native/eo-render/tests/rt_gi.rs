@@ -333,7 +333,7 @@ fn realtime_pt_and_reference_run_on_gpu() {
 /// stationary diffuse paths only, holding material, geometry and sky fixed.
 /// Timings include draw submission, synchronization and the final HDR copy.
 #[test]
-#[ignore = "requires hardware ray queries and two stationary 128-frame renders"]
+#[ignore = "requires hardware ray queries through the stationary path accumulation limits"]
 fn path_reference_convergence_and_cost_gpu() {
     let options = GpuOptions::default();
     let ctx = {
@@ -368,31 +368,56 @@ fn path_reference_convergence_and_cost_gpu() {
         let options = LookOptions { ao: false, lighting, ..LookOptions::default() };
         let sf = ShaderFeatures::of(&options, false, false, false);
         eo_render::look::with_shader_features(sf, || {
+            let start = std::time::Instant::now();
             let r = scene(&ctx);
             let pt = r.rt_path_trace().expect("active multi-bounce pass");
             assert_eq!(pt.config.pt_reference, reference);
             assert!(!pt.config.sharc && !pt.config.restir_gi && !pt.config.pt_specular);
             assert!(pt.config.max_bounces >= if reference { 4 } else { 2 });
+            let cap = pt.config.max_frames_stationary as u32;
+            assert_eq!(cap, if reference { 1024 } else { 256 });
             render(&ctx, &r, 4);
-            let timer = std::time::Instant::now();
-            let a = render(&ctx, &r, 28);
-            let b = render(&ctx, &r, 32);
-            let c = render(&ctx, &r, 64);
-            let ms = timer.elapsed().as_secs_f64() * 1000. / 124.;
-            let stats = pt.stats();
-            assert!(stats.traced_frames >= 127 && stats.stationary_frames >= 126, "{stats:?}");
-            let early = relative(&a, &b);
-            let late = relative(&b, &c);
-            let shade = sample_luma(&c, Vec3::new(25., 0., 9.));
-            let open = sample_luma(&c, Vec3::new(25., 0., -40.));
-            eprintln!("reference={reference} bounces={} {ms:.4} ms/frame including readback. RGB relative steps 32-64 {early:.6}, 64-128 {late:.6}. Canopy {shade:.6}, open {open:.6}", pt.config.max_bounces);
-            assert!(shade >= 0. && shade < open && open.is_finite());
-            assert!(late < 0.05, "64 to 128 frame estimates have not settled: {late}");
-            (c, ms)
+            let setup = start.elapsed().as_secs_f64();
+            // GPU scene initialization can leave the first frame untraced.
+            // Count accumulated samples, not submitted draws, at each step.
+            let warm = u32::try_from(pt.stats().traced_frames).unwrap();
+            assert!((3..=4).contains(&warm));
+            let mut elapsed = std::time::Duration::ZERO;
+            let mut previous: Option<Vec<u8>> = None;
+            let mut matched = None;
+            let mut late = f64::INFINITY;
+            for target in [32, 64, 128, 256, 512, 1024] {
+                let before = u32::try_from(pt.stats().traced_frames).unwrap();
+                let timer = std::time::Instant::now();
+                let frame = render(&ctx, &r, target - before);
+                elapsed += timer.elapsed();
+                let stats = pt.stats();
+                assert_eq!(stats.traced_frames, u64::from(target), "{stats:?}");
+                assert!(stats.stationary_frames >= stats.traced_frames - 1, "{stats:?}");
+                if let Some(last) = &previous {
+                    late = relative(last, &frame);
+                    eprintln!("reference={reference} RGB relative step {}-{target} {late:.6}", target / 2);
+                }
+                if target == 128 || target == cap {
+                    let shade = sample_luma(&frame, Vec3::new(25., 0., 9.));
+                    let open = sample_luma(&frame, Vec3::new(25., 0., -40.));
+                    eprintln!("reference={reference} samples={target} canopy {shade:.6}, open {open:.6}");
+                    assert!(shade >= 0. && shade < open && open.is_finite());
+                }
+                if target == 256 { matched = Some(frame.clone()); }
+                previous = Some(frame);
+                if target == cap { break; }
+            }
+            let ms = elapsed.as_secs_f64() * 1000. / f64::from(cap - warm);
+            eprintln!("reference={reference} bounces={} cap={cap} setup and warmup {setup:.3}s, {ms:.4} ms/frame including synchronized readbacks", pt.config.max_bounces);
+            (previous.unwrap(), matched.unwrap(), ms, late)
         })
     });
-    let [(short, time), (reference, cost)] = pair;
+    let [(short, _, time, short_step), (reference, matched, cost, ref_step)] = pair;
+    let same = relative(&short, &matched);
     let error = relative(&short, &reference);
-    eprintln!("128-frame two-bounce relative RGB error {error:.6} vs reference, reference wall cost {:.3}x", cost / time);
-    assert!(error > 0., "both configurations yielded identical receiver pixels");
+    eprintln!("Two-bounce relative RGB error {same:.6} vs matched 256-sample reference, {error:.6} vs 1024-sample reference. Reference wall cost {:.3}x/frame", cost / time);
+    assert!(same > 0. && error > 0., "both configurations yielded identical receiver pixels");
+    assert!(short_step < 0.05 && ref_step < 0.05,
+        "stationary estimates have not settled: 128-256 {short_step}, reference 512-1024 {ref_step}");
 }
