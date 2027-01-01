@@ -141,6 +141,44 @@ class LumenReceipts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Invalid cascade"):
                 verify.radiance_schedule(invalid, counters, 32)
 
+    def test_ordered_glass_checks_depth_and_serial_transmission(self):
+        data = still(observation())
+        sample = dict(pixel=[1, 0], depth_m=[0.5, 0.8], opaque_depth_m=1, mirror_m=[2, 3],
+                      selected_mirror_m=2, through=[.5, .25], combined_through=.125,
+                      front_shift_px=[0, 1], rear_shift_px=[0, 0], backing_rgb=[1, 0, 0],
+                      straight_term_rgb=[.125, 0, 0], resolved_term_rgb=[0, .125, 0])
+        v = dict(state="measured", size=[2, 2], no_writer=1, single=1, ordered=1, more_than_two=1,
+                 invalid_pair=0, mirror_selected=1, nonzero_slab_shift=1, changed_backing=1,
+                 ordered_sample=sample, changed_sample=sample)
+        data["receivers"]["glass_layers"] = v
+        self.assertEqual(light(data)["tasks"]["P-L18"]["state"], "measured")
+        for bad in (dict(pixel=[2, 0]), dict(depth_m=[1, .8]), dict(combined_through=.75),
+                    dict(straight_term_rgb=[.5, 0, 0]), dict(selected_mirror_m=4),
+                    dict(resolved_term_rgb=[.125, 0, 0]), dict(front_shift_px=[0, 0])):
+            v["changed_sample"] = dict(sample, **bad)
+            with self.assertRaises(ValueError):
+                light(data)
+        v["changed_sample"] = sample
+        v["ordered"] = 2
+        with self.assertRaises(ValueError):
+            light(data)
+
+    def test_integrated_fog_requires_a_current_lit_and_attenuated_cell(self):
+        data = still(observation())
+        sample = dict(cell=[0, 1, 0], linear_rgb=[.25, 0, .5], transmission=.6)
+        v = dict(state="measured", owner="lit_fog_sky_resolve", cells=4, dims=[1, 2, 2], lit=2,
+                 attenuated=3, lit_and_attenuated=1, transmission_range=[.6, 1], sample=sample)
+        data["receivers"]["translucency_volume"] = v
+        self.assertEqual(light(data)["tasks"]["P-L17"]["state"], "measured")
+        for bad in (dict(lit=3), dict(dims=[2, 2, 2]), dict(owner="second_fog"),
+                    dict(sample=None), dict(transmission_range=[.7, 1]),
+                    dict(sample=dict(sample, cell=[1, 1, 0])), dict(state="unavailable", reason="disabled")):
+            data["receivers"]["translucency_volume"] = dict(v, **bad)
+            with self.assertRaises(ValueError):
+                light(data)
+        data["receivers"]["translucency_volume"] = dict(state="unavailable", reason="disabled")
+        self.assertEqual(light(data)["tasks"]["P-L17"]["state"], "fallback")
+
     def test_world_reads_require_reuse_and_an_active_clock(self):
         sample = dict(frame=19, hits=2, misses=0, writers=2, shared=0, retained=0)
         world = dict(active=True, requested=True, compiled=True, reason=None, reset=None,

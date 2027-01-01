@@ -282,6 +282,83 @@ def empty(reason, fallback=False):
             for k in TASKS}
 
 
+def vector(row, key, size):
+    v = row[key]
+    check(isinstance(v, list) and len(v) == size and all(map(number, v)), f"Invalid {key} vector")
+    return v
+
+
+def check_cell(row, key, dims):
+    cell = vector(row, key, len(dims))
+    check(all(count(x) and x < d for x, d in zip(cell, dims)), f"Out-of-bounds {key}")
+
+
+def volume_observation(v):
+    dims = vector(v, "dims", 3)
+    cells, lit, dim, both = counts(v, "cells lit attenuated lit_and_attenuated")
+    lo, hi = vector(v, "transmission_range", 2)
+    check(v["owner"] == "lit_fog_sky_resolve" and all(map(count, dims)) and math.prod(dims) == cells > 0
+          and both <= min(lit, dim) and lit + dim - both <= cells and 0 <= lo <= hi <= 1
+          and (dim > 0) == (lo < 1) and (dim < cells) == (hi == 1), "Invalid integrated fog coverage")
+    s = v["sample"]
+    check((s is not None) == (both > 0), "Missing or stale fog sample")
+    if s is not None:
+        check_cell(s, "cell", dims)
+        rgb = vector(s, "linear_rgb", 3)
+        t = s["transmission"]
+        check(min(rgb) >= 0 and max(rgb) > 0 and number(t) and lo <= t <= hi and t < 1,
+              "Invalid fog radiance or transmission")
+    return evidence(both, "Lit and attenuated volume cells before sky resolve. No final receiver attribution.", v)
+
+
+def pane_observation(v):
+    dims = vector(v, "size", 2)
+    pairs, selected, shifted, changed = counts(v, "ordered mirror_selected nonzero_slab_shift changed_backing")
+    check(all(map(count, dims)) and math.prod(dims) > 0
+          and sum(counts(v, "no_writer single more_than_two invalid_pair ordered")) == math.prod(dims)
+          and selected <= pairs and changed <= shifted <= pairs, "Invalid glass coverage")
+    for key, total in (("ordered_sample", pairs), ("changed_sample", changed)):
+        s = v[key]
+        check((s is not None) == (total > 0), "Missing or stale glass pair")
+        if s is None:
+            continue
+        check_cell(s, "pixel", dims)
+        front, rear = vector(s, "depth_m", 2)
+        mirror = vector(s, "mirror_m", 2)
+        pick = s["selected_mirror_m"]
+        check(number(s["opaque_depth_m"]) and 0 < front < rear < s["opaque_depth_m"]
+              and min(mirror) > 0 and number(pick) and pick in [0, *mirror]
+              and (not pick or selected) and (pick or selected < pairs), "Invalid pane order or mirror")
+        through = vector(s, "through", 2)
+        t = s["combined_through"]
+        backing = vector(s, "backing_rgb", 3)
+        straight = vector(s, "straight_term_rgb", 3)
+        resolved = vector(s, "resolved_term_rgb", 3)
+        check(min(backing + straight + resolved) >= 0 and min(through) >= 0 and max(through) <= 1
+              and number(t) and 0 <= t <= 1 and abs(t - math.prod(through)) <= 1e-6
+              and all(math.isclose(x * t, y, rel_tol=1e-6, abs_tol=1e-8) for x, y in zip(backing, straight)),
+              "Invalid transmitted backing")
+        moved = any(vector(s, "front_shift_px", 2) + vector(s, "rear_shift_px", 2))
+        check((not moved or shifted) and (moved or shifted < pairs) and (straight == resolved or changed)
+              and (key != "changed_sample" or (moved and straight != resolved)), "Invalid refraction witness")
+    return evidence(pairs, "Ordered interfaces at a pixel. A slab can supply both. Mirror history is separate.", v)
+
+
+def transmission(tasks, support):
+    for key, task, observe in (("glass_layers", "P-L18", pane_observation),
+                               ("translucency_volume", "P-L17", volume_observation)):
+        if key not in support:
+            continue
+        v = support[key]
+        if v["state"] == "unavailable":
+            check(set(v) == {"state", "reason"} and isinstance(v["reason"], str) and v["reason"].strip(),
+                  f"Stale {key} data")
+            tasks[task] = evidence(False, v["reason"], None, True)
+        else:
+            check(v["state"] == "measured", f"Unknown {key} state")
+            tasks[task] = observe(v)
+
+
 def light(shot, spec, entry, frames):
     taa = shot["taa"]
     name, frame = shot["name"], entry["frame"]
@@ -320,6 +397,7 @@ def light(shot, spec, entry, frames):
             depths[key] = dict(size=grid["size"], valid=grid["valid"], no_result=grid["no_result"])
     check("reflections" not in depths or out["submissions"]["rt_reflection_trace"] == "submitted",
           "Stale reflection depth")
+    transmission(out["tasks"], support)
     out["depth_support"] = depths
     out["regional"] = s["regional"]
     return out
