@@ -1,0 +1,134 @@
+//! Run the production C0 cull and page binning back to back. The oracle
+//! intersects the known world intervals, independent of both GPU culls.
+
+use super::super::{BIN_BYTES, COMMANDS, SLOTS, cull_source, page_limits};
+use crate::scene::{BLEND_BIT, GpuObject, ObjectKind};
+use wgpu::{BufferUsages as U, util::DeviceExt};
+
+#[test]
+fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
+    let options = crate::GpuOptions::default();
+    let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&options), None, options) else {
+        eprintln!("no GPU adapter for sun page bins");
+        return;
+    };
+    let d = &ctx.device;
+    let pipeline = |entry: &str, source: String| {
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(entry), source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some(entry),
+            compilation_options: Default::default(), cache: None,
+        })
+    };
+    let sun = pipeline("shadow_cull", include_str!("../look_shadow_cull.wgsl").to_string());
+    let bin = pipeline("bin_pages", cull_source());
+    let init = |usage, contents: &[u8]| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None, usage, contents,
+    });
+    let buffer = |size, usage| d.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size, usage, mapped_at_creation: false,
+    });
+    let cap = COMMANDS as usize;
+    let count = 2 * cap + 1;
+    let live = [(0, 0.), (3, 2.), (7, 4.)];
+    for compact in [false, true] {
+        for pressure in [0, cap - 2, cap - 1] {
+            // Holes between the live commands and the last slot receive
+            // shadows but never cast. The final building must survive.
+            let terrain = GpuObject::new(ObjectKind::Terrain, [-10.; 3], [10.; 3], 0, 3, 0);
+            let mut objects = vec![terrain; count];
+            let mut expected: [Vec<[u32; 5]>; SLOTS] = std::array::from_fn(|_| vec![]);
+            let mut total = 0u32;
+            let mut place = |id: usize, x: f32, z: f32, blend: bool| {
+                let mut obj = GpuObject::new(ObjectKind::Building, [x - 0.125, -0.25, z - 0.5],
+                    [x + 0.125, 0.25, z + 0.5], id as u32 * 6, 6, id as i32 * 4);
+                if blend { obj.kind |= BLEND_BIT; }
+                objects[id] = obj;
+                if blend || z.abs() > 200.5 { return; }
+                total += 1;
+                for (slot, centre) in live {
+                    if (x - centre).abs() <= 1.125 {
+                        expected[slot].push([6, 1, obj.first_index, obj.base_vertex as u32, id as u32]);
+                    }
+                }
+            };
+            place(0, 0., 0., false);
+            place(1, 1.125, 150., false); // tangent to slot 0, inside slot 3
+            place(2, 2., 201., false); // outside the C0 depth interval
+            place(3, 0., 0., true);
+            place(4, 8., 0., false); // in C0, outside every requested page
+            for k in 0..pressure { place(k + 5, 0., 1., false); }
+            place(count - 1, 4., -150., false);
+            // C0 is 100 x 100 m with the entire 400 m light depth.
+            // ShadowCull's first 18 rows are the three boxes' planes.
+            let mut params = [[0f32; 4]; 33];
+            for a in 0..3 {
+                for side in 0..2 {
+                    let plane = &mut params[a * 2 + side];
+                    plane[a] = if side == 0 { 1. } else { -1. };
+                    plane[3] = if a == 2 { 200. } else { 50. };
+                }
+            }
+            params[19] = [count as u32, u32::from(compact), 1, 0].map(f32::from_bits);
+            let mut views = [[0f32; 64]; 3 + SLOTS];
+            for (slot, centre) in live {
+                let vp = glam::Mat4::from_scale_rotation_translation(
+                    glam::Vec3::new(1., 1., 1. / 400.), glam::Quat::IDENTITY, glam::Vec3::new(-centre, 0., 0.5));
+                views[3 + slot][..16].copy_from_slice(&vp.to_cols_array());
+                views[3 + slot][17] = 1.;
+            }
+            views[3][18] = u32::from(compact) as f32;
+            let c0 = init(U::UNIFORM, bytemuck::cast_slice(&params));
+            let pages = init(U::UNIFORM, bytemuck::cast_slice(&views));
+            let objs = init(U::STORAGE, bytemuck::cast_slice(&objects));
+            let groups = buffer(32, U::STORAGE);
+            let commands = buffer(3 * count as u64 * crate::DRAW_ARGS_BYTES, U::STORAGE);
+            let counts = buffer(64, U::STORAGE | U::COPY_SRC);
+            let bins = buffer(BIN_BYTES, U::STORAGE | U::COPY_SRC);
+            let draws = buffer(SLOTS as u64 * u64::from(COMMANDS) * crate::DRAW_ARGS_BYTES, U::STORAGE | U::COPY_SRC);
+            let read = buffer(4 + BIN_BYTES + draws.size(), U::COPY_DST | U::MAP_READ);
+            let mut enc = d.create_command_encoder(&Default::default());
+            let mut run = |pipe: &wgpu::ComputePipeline, first: u32, buffers: &[&wgpu::Buffer], workgroups| {
+                let entries: Vec<_> = buffers.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry {
+                    binding: first + i as u32, resource: b.as_entire_binding(),
+                }).collect();
+                let bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipe.get_bind_group_layout(0), entries: &entries });
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(pipe);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.dispatch_workgroups(workgroups, 1, 1);
+            };
+            run(&sun, 0, &[&c0, &objs, &groups, &commands, &counts], (count as u32).div_ceil(64));
+            let (workgroups, limit) = page_limits(count as u32, compact, Some(total));
+            run(&bin, 1, &[&objs, &commands, &counts, &pages, &draws, &bins], workgroups);
+            enc.copy_buffer_to_buffer(&counts, 0, &read, 0, 4);
+            enc.copy_buffer_to_buffer(&bins, 0, &read, 4, BIN_BYTES);
+            enc.copy_buffer_to_buffer(&draws, 0, &read, 4 + BIN_BYTES, draws.size());
+            ctx.queue.submit([enc.finish()]);
+            let data: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+            assert_eq!(data[0], total);
+            let (bins, draws) = data[1..].split_at(BIN_BYTES as usize / 4);
+            let mut overflow = 0;
+            for (slot, wanted) in expected.iter().enumerate() {
+                assert_eq!(bins[slot] as usize, wanted.len(), "compact={compact} slot={slot}");
+                let start = slot * cap * 5;
+                let mut actual: Vec<[u32; 5]> = draws[start..start + 5 * cap].chunks_exact(5)
+                    .take(wanted.len().min(cap)).map(|row| row.try_into().unwrap()).collect();
+                assert!(actual.len() <= limit as usize);
+                actual.sort_unstable_by_key(|c| c[4]);
+                if wanted.len() > cap {
+                    overflow |= 1u32 << slot;
+                    assert!(actual.windows(2).all(|p| p[0][4] < p[1][4]));
+                    assert!(actual.iter().all(|cmd| wanted.contains(cmd)));
+                } else {
+                    assert_eq!(&actual, wanted, "compact={compact} slot={slot}");
+                }
+            }
+            assert_eq!(bins[SLOTS] & 0xff, overflow);
+            assert_eq!(overflow, u32::from(pressure == cap - 1));
+            eprintln!("C0 compact={compact}, groups={workgroups}, page counts {:?}, overflow={overflow}", &bins[..SLOTS]);
+        }
+    }
+}

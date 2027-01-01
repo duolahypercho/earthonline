@@ -728,3 +728,7 @@ mod clipmap_tests {
         assert_eq!(first.clip, again.clip);
     }
 }
+
+#[cfg(test)]
+#[path = "caster_bins.rs"]
+mod caster_bins;
