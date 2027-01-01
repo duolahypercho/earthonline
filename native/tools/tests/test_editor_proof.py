@@ -88,6 +88,19 @@ class EditorProofTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 plan(mode, flags, 1024, fixed)
 
+    def test_local_shadow_evidence_cannot_borrow_a_status_frame(self):
+        atlas = {"frame": 87, "status": "disabled"}
+        frame = dict(revision="abc-2", presented_revision="abc-2", presented_frame=87, native_frame=True)
+        sample = editor_proof.local_shadow_frame
+        self.assertEqual(sample(frame)["atlas"]["status"], "unavailable")
+        frame["rendering"] = {"vehicle_ground": {"local_shadow_atlas": atlas}}
+        self.assertEqual(sample(frame), dict(revision="abc-2", presented_frame=87, atlas=atlas))
+        for change in [dict(presented_frame=88), dict(native_frame=False), dict(presented_revision="abc-1")]:
+            with self.assertRaises(ValueError):
+                sample({**frame, **change})
+        with self.assertRaisesRegex(ValueError, "--editor-check"):
+            proof.execute(None, None, None, None, ["--play"], atlas_check=True)
+
     def test_light_check_requires_the_selected_pass_and_fixed_shots(self):
         import tempfile
         with tempfile.TemporaryDirectory() as root:

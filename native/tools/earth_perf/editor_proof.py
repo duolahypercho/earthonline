@@ -17,6 +17,21 @@ def presented(reply, expected=None):
     return rev
 
 
+def local_shadow_frame(reply):
+    """Keep missing and disabled results distinct from a paired native readback."""
+    revision = presented(reply)
+    if reply.get("native_frame") is not True:
+        raise ValueError("Local shadow inspection needs a native viewport")
+    frame = reply["presented_frame"]
+    atlas = reply.get("rendering", {}).get("vehicle_ground", {}).get("local_shadow_atlas")
+    if atlas is None:
+        atlas = dict(status="unavailable", reason="no_local_atlas_readback", frame=frame)
+    if (not isinstance(atlas, dict) or type(atlas.get("frame")) is not int
+            or atlas["frame"] != frame or not isinstance(atlas.get("status"), str)):
+        raise ValueError("Local shadow atlas belongs to another frame or has no status")
+    return dict(revision=revision, presented_frame=frame, atlas=atlas)
+
+
 def check_replay(original, replay):
     presented(original)
     presented(replay, original["revision"])
@@ -155,6 +170,7 @@ def inspect(live, report):
     if any(before.get(k) is not None for k in ("panel", "object.inspection", "light.inspection")):
         raise ValueError("Editor proof needs an unused staging area")
     native = initial["viewport"] == [1920, 1080]
+    atlas_check = release.load_json(report / "inputs.json", {}).get("atlas_check") is True
 
     def change(patch=None, undo=None, who=actor, expected=None, retry=False):
         nonlocal rev
@@ -191,6 +207,8 @@ def inspect(live, report):
         presented(frame, rev)
         if frame["presented_frame"] <= state["presented_frame"]:
             raise ValueError("Editor frame predates status")
+        if atlas_check:
+            release.save_json(report / (name + ".atlas.json"), local_shadow_frame(frame))
         check_panel(frame.get("editor_panel"), page, expected)
         if page is not None:
             release.save_json(report / (name + ".panel.json"), frame["editor_panel"])

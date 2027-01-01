@@ -429,9 +429,11 @@ def path_trace_plan(task, args, frames, fixed_lighting):
 
 
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False,
-            editor_check=False, light_check=False, light_reference=False, pt_frames=None):
+            editor_check=False, light_check=False, light_reference=False, pt_frames=None, atlas_check=False):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     task = mode(args)
+    if atlas_check and not editor_check:
+        raise ValueError("--atlas-check requires --editor-check")
     pt = path_trace_plan(task, args, pt_frames, light_check or light_reference) if pt_frames is not None else None
     if editor_check and (task != "--play" or "--switch-report" in args or "--no-live-editor" in args
                          or "--no-smooth-time" not in args):
@@ -451,6 +453,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
     inputs = dict(commits=commits, args=args, against=against)
     if editor_check:
         inputs["editor_check"] = True
+        if atlas_check:
+            inputs["atlas_check"] = True
     if pt:
         inputs["path_trace"] = pt
     if task in ("--shots", "--clip"):
@@ -513,6 +517,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
                     if editor_check:
                         env.update(EO_EDITOR_CHECK="1", EO_LIVE="edit", EO_LIVE_TEST_SECONDS="600",
                                    EO_LIVE_WAIT_FOR_AGENTS="1", EO_LIVE_FRAME_EDGE="1920")
+                        if atlas_check:
+                            env["EO_VEHICLE_GROUND_EVIDENCE"] = "1"
                         from . import task_feed
                         env["EO_EDITOR_TASK_FEED"] = str(editor_home() / task_feed.FILE)
                         if "--devlogs" in args and "--no-devlogs" not in args:
@@ -560,6 +566,8 @@ def run(argv):
                         help="wait for the current release to finish, without polling or stopping a game")
     parser.add_argument("--editor-check", action="store_true",
                         help="capture and validate local edits in a private play session")
+    parser.add_argument("--atlas-check", action="store_true",
+                        help="observe local shadow tiles with individually requested native editor frames")
     lighting = parser.add_mutually_exclusive_group()
     lighting.add_argument("--pt-frames", type=int,
                           help="explicit path-traced still frames, 72 to 1024 in steps of 8")
@@ -582,6 +590,7 @@ def run(argv):
                        shlex.split(opts.against) if opts.against else None,
                        opts.base_root.resolve() if opts.base_root else None,
                        wait_for_worker=opts.wait_for_worker, editor_check=opts.editor_check,
-                       light_check=opts.light_check, light_reference=opts.light_reference, pt_frames=opts.pt_frames)
+                       light_check=opts.light_check, light_reference=opts.light_reference, pt_frames=opts.pt_frames,
+                       atlas_check=opts.atlas_check)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))
