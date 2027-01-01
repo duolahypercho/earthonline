@@ -112,8 +112,14 @@ or use Enter for an action. The center of the game stays playable.
   presentation of a scene revision. A superseded edit can disappear before
   presentation. A presentation alone cannot prove a visible effect.
 - Technology shows observed activation and available fallback reasons.
-  Performance includes wall intervals and GPU passes retain their sample's
-  frame number. Missing readings appear as a dash.
+  Performance plots up to 120 wall, CPU, presentation and GPU intervals
+  using the same scale. A blank means no measurement for that frame.
+  GPU passes ranks serial intervals separately from nested Lumen intervals.
+- Lumen coverage shows the surface cache, page reuse and fallback. With
+  `EO_LUMEN_EVIDENCE=1` and `--devlogs` at startup, opening the page
+  requests a bounded GPU counter sample once per second. Check the sample's
+  frame and revision. A lookup count measures cache use, not visible area.
+  Closing the page stops requests. Keep diagnostic samples out of FPS runs.
 - Tasks, Activity and Sessions share one snapshot under `EO_PERF_HOME`.
   The supervisor and dashboard coordinate a single writer. A standalone
   live game without a supervisor can use `tools/one_engine.sh tasks serve`.
@@ -124,7 +130,12 @@ or use Enter for an action. The center of the game stays playable.
   `tools/one_engine.sh bench proof --report target/editor-proof --editor-check -- --play --no-smooth-time`.
   This private session records the play viewport, validates scene revisions,
   changes and restores the camera, light and placed model, and verifies a
-  rejected request. Inspect the resulting PNGs alongside `editor.json`.
+  rejected request. When two vehicle assets are available it checks that
+  two sessions can edit and restore them independently. Add `--devlogs`
+  to the play arguments to request card counters in the private process.
+  Inspect the resulting PNGs alongside `editor.json`, `editor-scopes.json`
+  and `editor-lumen.json`. A waiting or unavailable result leaves GPU
+  verification open.
 
 ## Shared task manager
 

@@ -374,6 +374,9 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
                         env.update(EO_EDITOR_CHECK="1", EO_LIVE="edit", EO_LIVE_TEST_SECONDS="90",
                                    EO_LIVE_WAIT_FOR_AGENTS="1", EO_LIVE_FRAME_EDGE="1920")
                         env["EO_EDITOR_TASK_FEED"] = str(home / "editor-work.json")
+                        if "--devlogs" in args and "--no-devlogs" not in args:
+                            # Capture-only counters must stay out of timing and regular play.
+                            env["EO_LUMEN_EVIDENCE"] = "1"
                     elif "--switch-report" in args:
                         env["EO_LIVE_WAIT_FOR_AGENTS"] = "1"
                 else:

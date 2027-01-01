@@ -182,6 +182,19 @@ def inspect(live, report):
     for n, page in enumerate(("Properties", "Tasks", "Performance", "Errors"), 7):
         change({"panel": page})
         capture(f"{n:02}-{page.lower()}", page)
+    change({"panel": "Lumen coverage"})
+    capture("10a-coverage", "Lumen coverage")
+    observed = status()
+    presented(observed, rev)
+    sample = observed["rendering"].get("lumen_observation", {})
+    if sample.get("state") == "recorded":
+        if (sample.get("revision") != int(rev.rsplit("-", 1)[1])
+                or sample["frame"] > observed["presented_frame"]
+                or sample["submissions"]["shot_frame"] != sample["frame"]):
+            raise ValueError("Lumen observation mixed frames or revisions")
+    release.save_json(report / "editor-lumen.json", sample or {"state": "waiting"})
+    change({"panel": "GPU passes"})
+    capture("10b-passes", "GPU passes")
     change({"panel": None})
     after = status()["values"]
     for key in ("light.inspection", "object.inspection", "panel", "fov"):
