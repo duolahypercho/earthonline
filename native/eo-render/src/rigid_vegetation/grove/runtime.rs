@@ -16,6 +16,7 @@ use crate::{
 use crate::rt_scene::grove as traced;
 use eo_props::survey_models::GroveCook;
 use std::{
+    collections::BTreeMap,
     mem::size_of,
     sync::{
         Arc, Mutex,
@@ -218,6 +219,7 @@ impl Arena {
                 changes: 0,
                 issued: [0; 4],
                 worker_lost: false,
+                blocker: Some("awaiting first view"),
                 parked: false,
             }),
         }
@@ -279,6 +281,7 @@ struct State {
     changes: u64,
     issued: [usize; 4],
     worker_lost: bool,
+    blocker: Option<&'static str>,
     parked: bool,
 }
 
@@ -291,6 +294,72 @@ struct Draw {
     camera: bool,
     c0: bool,
     history: bool,
+    /// An owner can be submitted many times across virtual pages. Remember
+    /// each consumer once, only after its page test and actual draw.
+    submitted: u8,
+}
+
+impl Draw {
+    fn record(&mut self, consumer: Consumer) {
+        self.submitted |= 1 << consumer as u8;
+    }
+
+    fn issued(&self, consumer: Consumer) -> bool {
+        self.submitted & (1 << consumer as u8) != 0
+    }
+}
+
+#[derive(Default)]
+struct Coverage {
+    requested: usize,
+    owners: Vec<serde_json::Value>,
+    camera: Vec<u32>,
+    sun: Vec<u32>,
+    pages: Vec<u32>,
+    velocity: Vec<u32>,
+}
+
+impl Coverage {
+    fn report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "requested": self.requested, "original_fallback": self.requested - self.owners.len(),
+            "pairs": self.owners, "camera_sources": self.camera, "c0_sources": self.sun,
+            "virtual_page_sources": self.pages, "velocity_sources": self.velocity,
+        })
+    }
+}
+
+// Called only on inspection. The draw list is already ordered by source,
+// and all per-owner lists together cover at most MAX_SLOTS distinct pairs.
+fn coverage<'a>(
+    sources: impl Iterator<Item = (&'static str, &'a Demand)>,
+    draws: &[Draw],
+    parked: bool,
+) -> BTreeMap<&'static str, Coverage> {
+    let mut by_species = BTreeMap::new();
+    if parked {
+        return by_species;
+    }
+    let mut active = draws.iter().peekable();
+    for (id, (species, demand)) in sources.enumerate() {
+        if demand.camera == 0 && demand.c0 == 0 {
+            continue;
+        }
+        let group = by_species.entry(species).or_insert_with(Coverage::default);
+        group.requested += 1;
+        let Some(d) = active.next_if(|d| d.source as usize == id) else {
+            continue;
+        };
+        group.owners.push(serde_json::json!({
+            "source": d.source, "slot": d.pair.slot, "generation": d.pair.generation,
+            "camera": d.camera, "c0": d.c0, "history": d.history,
+        }));
+        if d.issued(Consumer::Camera) { group.camera.push(d.source); }
+        if d.issued(Consumer::Sun) { group.sun.push(d.source); }
+        if d.issued(Consumer::Page) { group.pages.push(d.source); }
+        if d.issued(Consumer::Velocity) { group.velocity.push(d.source); }
+    }
+    by_species
 }
 
 impl Runtime {
@@ -340,13 +409,24 @@ impl Runtime {
             || (look.options.stable_car_shadows
                 && crate::look::one_cascade().is_none()
                 && look.encoded_shadow_mask() & 1 != 0);
-        let ready = allowed
-            && compatible
-            && (self.trace.is_none() || snapshot.is_some())
-            && !state.worker_lost
-            && paired
-            && super::enabled()
-            && crate::lab::toggle_u32("rest_meas", 0) & 2 == 0;
+        state.blocker = if !allowed {
+            Some("props disabled or empty")
+        } else if !compatible {
+            Some("ray scene and grove owners differ")
+        } else if self.trace.is_some() && snapshot.is_none() {
+            Some("outside the grove trace bounds or missing a current ray snapshot")
+        } else if state.worker_lost {
+            Some("grove worker unavailable")
+        } else if !paired {
+            Some("near shadow cascade is unpaired")
+        } else if !super::enabled() {
+            Some("grove handoff disabled")
+        } else if crate::lab::toggle_u32("rest_meas", 0) & 2 != 0 {
+            Some("measurement excludes grove handoff")
+        } else {
+            None
+        };
+        let ready = state.blocker.is_none();
         state.demand.fill(Demand::default());
         if ready {
             let rules = &eo_landmarks::LandmarksJs::get().rules;
@@ -451,6 +531,7 @@ impl Runtime {
                 camera,
                 c0: sun,
                 history: previous[i] == Some(pair),
+                submitted: 0,
             });
             previous[i] = camera.then_some(pair);
         }
@@ -551,7 +632,8 @@ impl Runtime {
         let mut state = self.inner.lock().unwrap();
         if state.parked { return (0, 0); }
         let (mut issued, mut left_out) = (0, 0);
-        for draw in &state.draws {
+        let State { stream, draws, .. } = &mut *state;
+        for draw in draws {
             let active = match consumer {
                 Consumer::Camera => draw.camera,
                 Consumer::Velocity => draw.camera && draw.history,
@@ -562,7 +644,7 @@ impl Runtime {
             }
             // (`--posed-page-cull`) no vertex of this plant can lie on the page
             if let Some(test) = page
-                && !test.meets(draw.pair.reach, state.stream.sources[draw.source as usize].tree.at.map(|x| x as f32))
+                && !test.meets(draw.pair.reach, stream.sources[draw.source as usize].tree.at.map(|x| x as f32))
             {
                 left_out += 1;
                 continue;
@@ -575,6 +657,7 @@ impl Runtime {
                 draw.base,
                 draw.source..draw.source + 1,
             );
+            draw.record(consumer);
             issued += 1;
         }
         if issued != 0 {
@@ -647,32 +730,26 @@ impl Runtime {
 
     pub(crate) fn diagnostics(&self) -> serde_json::Value {
         let state = self.inner.lock().unwrap();
-        let requested = state
-            .demand
-            .iter()
-            .filter(|d| d.camera != 0 || d.c0 != 0)
-            .count();
         let stream = &state.stream;
         let [camera, sun, pages, velocity] = state.issued;
-        // Report only submitted owners, excluding empty and parked frames.
-        let mut blades_camera = Vec::new();
-        let mut blades_sun = Vec::new();
-        let mut blades_pages = Vec::new();
-        if !state.parked && state.sources.ovate_blades {
-            for d in &state.draws {
-                if stream.sources[d.source as usize].tree.species.name != eo_landmarks::grove::UNDERSTORY.name {
-                    continue;
-                }
-                if camera > 0 && d.camera { blades_camera.push(d.source); }
-                if sun > 0 && d.c0 { blades_sun.push(d.source); }
-                if pages > 0 && d.c0 { blades_pages.push(d.source); }
-            }
-        }
+        let species = coverage(
+            stream.sources.iter().map(|s| s.tree.species.name).zip(&state.demand),
+            &state.draws,
+            state.parked,
+        );
+        let requested: usize = species.values().map(|c| c.requested).sum();
+        let empty = Coverage::default();
+        let blades = species.get(eo_landmarks::grove::UNDERSTORY.name)
+            .filter(|_| state.sources.ovate_blades)
+            .unwrap_or(&empty);
+        let reports: BTreeMap<_, _> = species.iter().map(|(&name, c)| (name, c.report())).collect();
         serde_json::json!({
+            "species": reports,
+            "handoff_blocker": if state.parked { Some("city parked") } else { state.blocker },
             "ovate_blades": state.sources.ovate_blades,
-            "ovate_camera_sources": blades_camera,
-            "ovate_c0_sources": blades_sun,
-            "ovate_page_sources": blades_pages,
+            "ovate_camera_sources": blades.camera,
+            "ovate_c0_sources": blades.sun,
+            "ovate_page_sources": blades.pages,
             "sources": stream.sources.len(), "serial": state.serial,
             "completed_serial": self.completed.load(Ordering::Acquire),
             "slots": stream.slots.len(), "geometry_bytes": stream.slots.len() * SLOT_BYTES,
@@ -704,4 +781,51 @@ pub(crate) enum Consumer {
     Sun,
     Page,
     Velocity,
+}
+
+#[test]
+fn nanite_foliage_grove_species_track_actual_replays_and_generation() {
+    use eo_landmarks::grove::{TEA_TREE, UNDERSTORY};
+    let mut draws = [1, 2].map(|source| Draw {
+        pair: Pair {
+            slot: source as usize,
+            generation: 7,
+            indices: 3,
+            vertices: 3,
+            wood_vertices: 1,
+            reach: None,
+        },
+        source,
+        first: 0,
+        base: 0,
+        count: 3,
+        camera: true,
+        c0: true,
+        history: source == 2,
+        submitted: 0,
+    });
+    let names = [TEA_TREE.name, TEA_TREE.name, UNDERSTORY.name];
+    let demand = [Demand { camera: 1, c0: 2 }; 3];
+    let read = |draws: &[Draw], parked| coverage(names.into_iter().zip(&demand), draws, parked);
+    for draw in &mut draws {
+        draw.record(Consumer::Camera);
+        draw.record(Consumer::Sun);
+    }
+    draws[0].record(Consumer::Page);
+    draws[0].record(Consumer::Page);
+    draws[1].record(Consumer::Velocity);
+    let current = read(&draws, false);
+    let tea = current[TEA_TREE.name].report();
+    assert_eq!(tea["requested"], 2);
+    assert_eq!(tea["original_fallback"], 1);
+    assert_eq!(tea["pairs"][0]["generation"], 7);
+    assert_eq!(tea["virtual_page_sources"], serde_json::json!([1]));
+    assert!(current[TEA_TREE.name].velocity.is_empty());
+    assert_eq!(current[UNDERSTORY.name].sun, [2]);
+    assert!(current[UNDERSTORY.name].pages.is_empty());
+    assert_eq!(current[UNDERSTORY.name].velocity, [2]);
+    assert!(read(&draws, true).is_empty());
+    let cold = read(&[], false);
+    assert_eq!(cold[TEA_TREE.name].report()["original_fallback"], 2);
+    assert!(cold[UNDERSTORY.name].camera.is_empty());
 }
