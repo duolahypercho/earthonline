@@ -267,7 +267,9 @@ fn restir_history_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
             let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
             previous_uv = uv;
             let dims = vec2<i32>(rdi.size.xy);
-            let f = uv * vec2<f32>(dims) - 0.5;
+            // rdi_load_surface reads full pixel 2 * hp. Invert its centre,
+            // including odd full extents, before bilinear interpolation.
+            let f = (uv * vec2<f32>(rdi.size.zw) - 0.5) * 0.5;
             let base = vec2<i32>(floor(f));
             let fr = f - floor(f);
             for (var k = 0; k < 4; k++) {

@@ -145,6 +145,8 @@ fn check_support(with_history: bool) {
         ("two stable", &overlaps[..], [0.; 2], 0, [2.; 2]),
         ("secondary replaced", &changed[..], [0.; 2], 1, [1.; 2]),
         ("secondary removed", &overlaps[..1], [0.; 2], 0, [1.; 2]),
+        ("left donor only", &overlaps[..1], [0., 5.], 0, [2., 0.]),
+        ("exposed odd cell", &overlaps[..1], [0.; 2], 0, [1.; 2]),
     ]);
     if !with_history {
         // In the fresh control use the same lamp, surface depth and normals.
@@ -180,9 +182,15 @@ fn check_support(with_history: bool) {
         let prev = 1 - cur;
         let lights = init(bytemuck::cast_slice(if list.is_empty() { &both[..1] } else { list }), B::STORAGE);
         let vp = glam::Mat4::IDENTITY.to_cols_array_2d();
+        let mut prev_vp = vp;
+        if rows[i].0 == "exposed odd cell" {
+            // Both points reproject to full pixel 30, the exact centre of
+            // half cell 15. Cell 14 had light, but 15 had no support.
+            prev_vp[3][0] = 2. * (30. + 0.5) / (2 * WH.0) as f32 - 1.;
+        }
         let params = RestirUniform {
             cur_vp: vp,
-            prev_vp: vp,
+            prev_vp,
             cam_pos_valid: [list.len() as f32, z[0], z[1], if i > 0 { 1. } else { 0. }],
             size: [WH.0, WH.1, 2 * WH.0, 2 * WH.1],
             params: [

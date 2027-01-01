@@ -132,7 +132,9 @@ struct Pipes {
 }
 
 struct History {
-    size: (u32, u32),
+    /// All three bind groups borrow views from the same Targets allocation.
+    /// A full-size resize can replace it without changing the half-size extent.
+    output: wgpu::TextureView,
     /// Reads of the last frame's history, the blend's and the resolve's, by parity.
     carry: [wgpu::BindGroup; 2],
     blend: [wgpu::BindGroup; 2],
@@ -140,6 +142,25 @@ struct History {
     // Views of the existing banks for opt-in, post-encode motion taps.
     carried: wgpu::TextureView,
     kept: [wgpu::TextureView; 2],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HistoryAction {
+    Rebind,
+    Reset,
+    Carry,
+}
+
+fn history_action<T: PartialEq>(
+    previous: Option<Mode>, mode: Mode, bound: Option<&T>, output: &T, has_history: bool,
+) -> HistoryAction {
+    if bound != Some(output) {
+        HistoryAction::Rebind
+    } else if mode.history && previous == Some(mode) && has_history {
+        HistoryAction::Carry
+    } else {
+        HistoryAction::Reset
+    }
 }
 
 pub(super) struct Penumbra {
@@ -152,13 +173,13 @@ pub(super) struct Penumbra {
     bgl_blend: wgpu::BindGroupLayout,
     bgl_resolve: wgpu::BindGroupLayout,
     targets: Option<History>,
-    /// The last frame left a history.
-    kept: bool,
+    /// Which estimator produced the last shadow share, if any.
+    previous_mode: Option<Mode>,
 }
 
 impl Penumbra {
     pub(super) fn history_views(&self, parity: usize) -> Option<(&wgpu::TextureView, &wgpu::TextureView)> {
-        let h = self.targets.as_ref().filter(|_| self.kept)?;
+        let h = self.targets.as_ref().filter(|_| self.previous_mode.is_some())?;
         Some((&h.carried, &h.kept[parity]))
     }
 
@@ -232,19 +253,26 @@ impl Penumbra {
             bgl_blend,
             bgl_resolve,
             targets: None,
-            kept: false,
+            previous_mode: None,
         }
     }
 
     /// Makes the history's textures when a frame first needs them. True when the last frame's
     /// history is there to carry.
     pub(super) fn begin(&mut self, device: &wgpu::Device, mode: Mode, targets: &Targets, has_history: bool) -> bool {
-        let valid = mode.history && self.kept && has_history && self.targets.as_ref().is_some_and(|h| h.size == targets.half_size);
-        self.kept = mode.history;
-        if mode.history && self.targets.as_ref().is_none_or(|h| h.size != targets.half_size) {
-            self.targets = Some(self.history(device, targets));
+        let previous = self.previous_mode;
+        self.previous_mode = mode.history.then_some(mode);
+        let bound = self.targets.as_ref().map(|h| &h.output);
+        // A tube ray and a centre ray, or a top-three and a single-leader
+        // estimate, can disagree even with the same ranked lamp payloads.
+        match history_action(previous, mode, bound, &targets.rad_out, has_history) {
+            HistoryAction::Rebind => {
+                self.targets = mode.history.then(|| self.history(device, targets));
+                false
+            }
+            HistoryAction::Reset => false,
+            HistoryAction::Carry => true,
         }
-        valid
     }
 
     fn history(&self, device: &wgpu::Device, targets: &Targets) -> History {
@@ -263,7 +291,7 @@ impl Penumbra {
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lamp-history"), layout, entries: &entries })
         };
         History {
-            size,
+            output: targets.rad_out.clone(),
             carry: [0, 1].map(|p: usize| group(&self.bgl_carry, &[(3, &targets._surf[p]), (4, &targets._surf[1 - p]), (8, &kept[1 - p]), (9, &carried)], Some(&targets._res_init))),
             blend: [0, 1].map(|p: usize| group(&self.bgl_blend, &[(3, &targets._surf[p]), (6, &targets._rad_raw), (8, &carried), (9, &kept[p])], None)),
             resolve: [0, 1].map(|p: usize| group(&self.bgl_resolve, &[(3, &targets._surf[p]), (6, &targets._rad_raw), (7, &targets.rad_out), (8, &kept[p])], None)),
@@ -308,6 +336,30 @@ mod tests {
     use super::*;
     use crate::look::{ShaderFeatures, with_shader_features};
     use wgpu::naga;
+
+    #[test]
+    fn lamp_shadow_history_follows_attachments_and_sampling_mode() {
+        use HistoryAction::*;
+        let base = Mode::of(true, true, false);
+        let modes = [base, Mode { top: true, ..base }, Mode { tube: true, ..base },
+            Mode { tube: true, top: true, ..base }];
+        // The full view can switch from 64 to 65 pixels and back, all
+        // with 32 half-rate pixels. Each allocation has a distinct output.
+        let outputs = [1u32, 2, 3];
+        for old in modes {
+            for mode in modes {
+                let action = history_action(Some(old), mode, Some(&outputs[0]), &outputs[0], true);
+                assert_eq!(action, if old == mode { Carry } else { Reset });
+            }
+            for pair in outputs.windows(2) {
+                assert_eq!(history_action(Some(old), old, Some(&pair[0]), &pair[1], true), Rebind);
+            }
+            assert_eq!(history_action(None, old, None, &1, false), Rebind);
+            assert_eq!(history_action(None, old, Some(&1), &1, true), Reset);
+            assert_eq!(history_action(Some(old), old, Some(&1), &1, false), Reset);
+            assert_eq!(history_action(Some(old), Mode::default(), Some(&1), &1, true), Reset);
+        }
+    }
 
     #[test]
     fn the_lamp_switches_follow_the_last_form_and_history_needs_the_fresh_pick() {
