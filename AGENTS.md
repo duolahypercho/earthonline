@@ -109,6 +109,19 @@ tie code, a switch or a bake to one building, street or city.
 4. **Create it** only when it is truly missing. Say where you looked and why
    the existing system cannot do the job, then build it as a shared system.
 
+Before adding a capability, run `tools/one_engine.sh work find "search terms"`
+from `native/` and inspect the existing reader and output owner, including
+disabled paths. Record what you will reuse or why it cannot serve the task.
+Keep scene edits in scoped project data. Use a reusable template for a class
+of interiors and a project extension for optional authoring behavior. A room
+or garden edit must leave the global look and unrelated places unchanged.
+
+For concurrent changes, inspect `tools/one_engine.sh session` and coordinate
+the exact files or scoped fields with the other writers. Use
+[work reservations and previews](Docs/ENGINE-PERFORMANCE-PLAN.md#agent-workflow-and-project-boundaries)
+where supported. A reservation coordinates participating agents. It grants
+no approval to publish and does not cover edits made outside the tool.
+
 **Make settings live and scoped.** Expose each new tunable value through
 `earth_features` and `earth_apply` with its unit, range and default. If it
 needs a restart, say so there. A feature is not finished until it can be found

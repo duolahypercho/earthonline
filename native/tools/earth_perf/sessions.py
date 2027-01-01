@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import ab, discovery, sync, sync_client
+from . import ab, discovery, sync, sync_client, work as coordination
 
 
 def selection(state):
@@ -36,7 +36,7 @@ def status(home, root):
     work = [row for row in rows.decode(errors="replace").split("\0") if row]
     sessions = report.get("sessions", {})
     live = report["state"] not in ("offline", "revision preview", "restarting")
-    return dict(**info, verified=json.loads(verified)["commit"] if verified else None,
+    return dict(**info, claims=coordination.summary(home, root), verified=json.loads(verified)["commit"] if verified else None,
                 worktree=str(root), head=head, base=base, changes=work,
                 behind=int(git("rev-list", "--count", f"{head}..{info['pin']}")) if base else None,
                 state=report["state"], reported_at=report.get("updated"),

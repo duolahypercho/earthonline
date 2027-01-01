@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+import statistics
 import json
 import os
 from pathlib import Path
@@ -187,6 +189,77 @@ def assets():
         yield dict(name=f, kind="Shipped", bytes=path.stat().st_size)
 
 
+def repeated_code(path, source, groups):
+    """Find matching text, including tests. This cannot establish repeated execution."""
+    lines = source.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"^( *)(?:pub(?:\([^)]*\))? )?(?:async )?fn (\w+)\b.*\{\s*$", line)
+        if not m:
+            continue
+        body = []
+        for j in range(i + 1, min(i + 501, len(lines))):
+            raw = lines[j]
+            if raw.rstrip() == m[1] + "}":
+                if len(body) >= 12:
+                    digest = hashlib.sha256("\n".join(body).encode()).hexdigest()
+                    groups[(path.rsplit(".", 1)[1], m[2], len(body), digest)].append((path, i + 1, j + 1))
+                break
+            if not raw.strip() or raw.lstrip().startswith("//"):
+                continue
+            if not raw.startswith(m[1] + " "):
+                break
+            body.append(raw.strip())
+
+
+def work_snapshot(report, claims):
+    from earth_perf import health
+    historical = report["state"] in ("offline", "restarting", "revision preview")
+    peers = defaultdict(set)
+    sessions = report.get("sessions", {})
+    for root, r in sessions.items():
+        for path in r.get("observed_files", []):
+            peers[path].add(root)
+    result = [dict(name=f'#{r["id"]} · {r["task"]}', kind="Reserved", **r) for r in claims]
+    for root, row in sessions.items():
+        issue, path = health.problem(row["error"]) if row.get("error") else ("", "")
+        files = row.get("observed_files", [])
+        overlaps = {name: sorted(sessions[k]["branch"] for k in peers[name] - {root})
+                    for name in files if len(peers[name]) > 1}
+        result.append(dict(name=row["branch"], kind=("Past · " if historical else "") + row["state"],
+                           head=row.get("head"), observed=files, accepted=row.get("live_files", []),
+                           overlaps=overlaps, skipped=row.get("skipped", []), issue=issue, path=path))
+    return result
+
+
+def timing_snapshot(samples):
+    rows = []
+    for sample in reversed(samples):
+        tag = sample["tag"]
+        if tag not in ("cpu", "gpu") or not sample["frames"]:
+            continue
+        rate = str(sample["fps"]) + " FPS" if tag == "cpu" else str(sample["serial_median_ms"]) + " ms"
+        rows.append(dict(sample, kind=tag.upper(), name=f'{sample["elapsed_s"]} s · {tag.upper()} · {rate}'))
+    totals = {}
+    for tag, field in (("cpu", "fps"), ("gpu", "serial_median_ms")):
+        values = [r for r in rows if r["tag"] == tag]
+        if values:
+            totals[tag] = dict(count=len(values), frames=sum(s["frames"] for s in values),
+                               median=statistics.median(s[field] for s in values))
+    return rows, totals
+
+
+def include_sessions(data, home):
+    from contextlib import closing
+    from earth_perf import store, sync_client, telemetry, work
+    report = sync_client.live_status(home)
+    data["sessions"] = work_snapshot(report, work.summary(home, ROOT))
+    data["watcher"] = dict(state=report["state"], updated=report.get("updated"))
+    with closing(store.connect(home)) as db:
+        history = telemetry.read(db, home, "performance.history", {"limit": telemetry.HISTORY})
+    data["timings"], totals = timing_snapshot(history.get("samples", [])[-256:])
+    data["timing"] = dict(state=history["state"], totals=totals, session=history.get("session"))
+
+
 def program_index(rows, sites):
     """Find unregistered code too. A literal mention is only a lead for the reviewer."""
     bound = defaultdict(list)
@@ -196,8 +269,10 @@ def program_index(rows, sites):
             bound[path].append(row["name"])
     passes = Counter(s["file"] for s in sites)
     files = []
+    groups = defaultdict(list)
     for path in tracked("native/eo-*/src/*.rs", "native/eo-*/src/*.wgsl"):
         source = (ROOT / path).read_text(encoding="utf-8")
+        repeated_code(path, source, groups)
         doc = []
         for line in source.lstrip().splitlines()[:8]:
             if not line.startswith("//"):
@@ -210,7 +285,9 @@ def program_index(rows, sites):
         files.append(dict(name=path, crate=path.split("/")[1], kind=Path(path).suffix[1:],
                           summary=" ".join(doc)[:340], switches=bound[path], mentions=sorted(names),
                           sites=passes[path]))
-    return files
+    clones = [dict(name=name, kind=lang, count=count, sites=sites)
+              for (lang, name, count, _), sites in groups.items() if len({s[0] for s in sites}) > 1]
+    return files, sorted(clones, key=lambda r: -r["count"] * (len(r["sites"]) - 1))
 
 
 def sample(home):
@@ -253,7 +330,7 @@ def collect(observation=None):
     labels = Counter(site["label"] for site in timers["sites"] if site["label"])
     for site in timers["sites"]:
         site.update(name=site["label"] or "(dynamic label)", repeated=labels[site["label"]] > 1)
-    files = program_index(rows, timers["sites"])
+    files, clones = program_index(rows, timers["sites"])
     packed = list(assets())
     if observation:
         packed.extend(dict(name=k, kind="Live library") for k in observation["assets"])
@@ -269,7 +346,7 @@ def collect(observation=None):
                 for name, p in s["launch"]["profiles"].items()}
     return dict(revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT,
                                                  text=True).strip(),
-                profiles=profiles, controls=rows, counts=s["counts"], modules=files,
+                profiles=profiles, controls=rows, counts=s["counts"], modules=files, clones=clones,
                 board=board((ROOT / "Docs/ENGINE-INFRASTRUCTURE-BLUEPRINT.md").read_text(encoding="utf-8")),
                 recipes=tier_values(),
                 settings=settings(), materials=[dict(x, name=x["id"]) for x in
@@ -309,17 +386,20 @@ def html(data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=ROOT / "tmp/engine-inspector")
+    parser.add_argument("--sessions", action="store_true", help="Include local claims, watcher branches and retained timings")
     parser.add_argument("--live", action="store_true", help="Read the shared full renderer and model catalog")
     parser.add_argument("--home", type=Path, default=Path(os.environ.get("EO_PERF_HOME",
                                                     Path.home() / ".cache/earth-online/performance")))
     args = parser.parse_args()
     data = collect(sample(args.home) if args.live else None)
+    if args.sessions:
+        include_sessions(data, args.home.expanduser().absolute())
     args.out.mkdir(exist_ok=True, parents=True)
     (args.out / "index.html").write_text(html(data), encoding="utf-8")
     matrix(data, args.out / "quality.csv")
     print(args.out / "index.html")
     print({k: len(data[k]) for k in ("board", "controls", "modules", "assets", "profiles", "settings",
-                                      "materials", "passes", "migrations", "products")}, data["live"])
+                                      "materials", "passes", "migrations", "products", "clones", "sessions", "timings") if k in data}, data["live"])
 
 
 if __name__ == "__main__":

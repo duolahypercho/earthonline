@@ -43,6 +43,11 @@ nav p{margin:24px 10px;font-size:12px}aside label{display:block;color:var(--mute
 details{margin-top:16px}summary{color:var(--accent);cursor:pointer}.summary{margin:10px 0 2px}.mini{font-size:12px;padding:4px 7px;margin:2px;max-width:calc(100% - 4px);overflow-wrap:anywhere;text-align:left}
 @media(max-width:1100px){.shell{grid-template-columns:156px minmax(380px,1fr) 318px}nav{padding:7px}.tier{width:49px}.role{display:none}aside{padding:14px}}
 @media(max-width:870px){header{padding:8px;height:auto;flex-wrap:wrap}header small{display:none}.shell{display:block;height:auto}nav{display:flex;overflow-x:auto;border:0}nav button{width:auto;white-space:nowrap}nav label,nav p{display:none}main{height:58vh}aside{border:0}.tools{padding:12px}.metric button{padding:6px}.metric{margin:9px 0}.bar{gap:4px}.bar select{max-width:140px}.tier{width:43px;padding:6px 1px}.metric small{font-size:10px}}
+.stats{display:flex;gap:18px;align-items:center;font-size:11px;color:var(--mute);margin:12px 0 18px}
+.stats b{display:block;color:var(--ink);font-size:19px}
+.spark{height:58px;align-items:end;display:flex;flex:1;gap:1px;min-width:0;overflow:hidden}
+.spark button{border:none;padding:0;background:#6bdbba;border-radius:2px 2px 0 0;flex:1}
+.spark button:hover{background:#fff}
 </style></head>
 <body>
 <header><svg width="28" height="28" viewBox="0 0 30 30" stroke="currentColor" stroke-width="1.6" fill="none"><circle cx="15" cy="15" r="13"/><ellipse cx="15" cy="15" rx="6" ry="13" transform="rotate(25 15 15)"/><path d="M3 10Q13 22 27 20M8 4Q14 11 28 13M2 17Q8 24 22 26"/></svg>
@@ -65,7 +70,7 @@ const badges=a=>a.map(x=>'<span class="badge">'+esc(x)+'</span>').join("")
 const files=a=>a.map(x=>'<code class="link">'+esc(x)+'</code>').join("")
 const jump=(tab,name)=>'<button class="mini" data-go="'+tab+'" data-name="'+esc(name)+'">'+esc(name)+'</button>'
 const links=(a,t="controls")=>a.map(x=>jump(t,x)).join(" ")
-const sections={board:"Engine plan",controls:"Controls",products:"Shared work",passes:"GPU passes",modules:"Source files",settings:"Parameters",materials:"Materials",assets:"Assets",migrations:"Migrations",documented:"Guide only",draft:"Layer edits"}
+const sections={board:"Engine plan",...(data.sessions?{sessions:"Agent sessions",timings:"Frame history"}:{}),clones:"Repeated code",controls:"Controls",products:"Shared work",passes:"GPU passes",modules:"Source files",settings:"Parameters",materials:"Materials",assets:"Assets",migrations:"Migrations",documented:"Guide only",draft:"Layer edits"}
 const tiers=["low","medium","high","hyper"], draft=new Map()
 let tab="controls", profile="high", selected=null, matches=[], page=0
 const size=120, pretty=s=>s[0].toUpperCase()+s.slice(1)
@@ -84,13 +89,25 @@ function nav(){
 }
 const key=r=>r.owner||r.crate||r.kind||r.state||r.timer||r.master
 function rows(){return tab==="draft"?Array.from(draft.values()):data[tab]}
+function performanceHeader(){
+ const t=data.timing, cpu=t.totals.cpu, gpu=t.totals.gpu
+ const items=data.timings.filter(x=>x.tag==="gpu").reverse()
+ const max=Math.max(1,...items.map(x=>x.serial_median_ms))
+ return note("Recorded intervals · "+t.state+" at export. Medians of interval readings. CPU and GPU clocks can overlap.")+
+  '<div class="stats">'+(cpu?'<div>CPU pacing<b>'+cpu.median.toFixed(1)+' FPS</b>'+cpu.count+' intervals · '+cpu.frames+' frames</div>':"")+
+  (gpu?'<div>GPU serial<b>'+gpu.median.toFixed(2)+' ms</b>'+gpu.count+' intervals · '+gpu.frames+' frames</div>':"")+
+  '<div class="spark">'+items.map(x=>'<button aria-label="'+esc(x.name)+'" data-go="timings" data-name="'+esc(x.name)+'" style="height:'+Math.max(2,100*x.serial_median_ms/max)+'%" title="'+esc(x.name)+'"></button>').join("")+'</div></div>'
+}
 function openTab(k,focus){
  tab=k;nav();$("q").value=focus||"";$("title").textContent=sections[tab]
  const c=tab==="controls", t=data.timers
  $("profile").hidden=!c
- $("metrics").innerHTML=c?'<div class="metric">'+tiers.map(k=>{
+ const watcher=data.watcher||{}
+ const asOf=watcher.updated?new Date(watcher.updated*1000).toLocaleString():"unavailable"
+ $("metrics").innerHTML=tab==="timings"?performanceHeader():c?'<div class="metric">'+tiers.map(k=>{
   let p=data.profiles[k];return '<button data-profile="'+k+'" class="'+(profile===k?"active":"")+'">'+pretty(k)+' <small>'+(data.recipes[k]?.budget??"—")+' ms</small><b>'+p.enabled+' <small>/ '+p.total+'</small></b><span class="meter"><i style="width:'+100*p.enabled/p.total+'%"></i></span></button>'
- }).join("")+"</div>":note(({board:"Implementation order and prerequisites. Select a task to trace dependencies. The blueprint is the editable record.",passes:t.timed+" timed · "+t.conditional+" conditional · "+t.untimed+" untimed · "+t.unknown+" unknown. Counts are static call sites.",
+ }).join("")+"</div>":note(({board:"Implementation order and prerequisites. Select a task to trace dependencies. The blueprint is the editable record.",sessions:"Reservations and watcher records at export. Watcher "+watcher.state+" · Last report "+asOf+". Shared files are hints. Past entries are historical.",
+ clones:"Matching source bodies across files. Includes tests. Matching text alone tells us nothing about runtime cost.",passes:t.timed+" timed · "+t.conditional+" conditional · "+t.untimed+" untimed · "+t.unknown+" unknown. Counts are static call sites.",
  products:"Review which outputs may be shared before adding a producer or removing a fallback.",
  settings:"Stage scoped edits for a new --settings-layer file. The game validates them when loaded.",
  assets:"Shipped files, optional pack entries and source records. File presence does not establish residency.",
@@ -123,11 +140,11 @@ function render(focus){
 }
 function paint(){
  const c=tab==="controls",keys=tiers.includes(profile)?tiers:[profile]
- const caption={board:"Area · State",passes:"Timing",assets:"Collection",modules:"Crate",migrations:"State",products:"Controls",settings:"Apply",materials:"Master",draft:"Value",documented:"Found in"}
+ const caption={sessions:"State at export",timings:"Samples",clones:"Sites",board:"Area · State",passes:"Timing",assets:"Collection",modules:"Crate",migrations:"State",products:"Controls",settings:"Apply",materials:"Master",draft:"Value",documented:"Found in"}
  $("columns").innerHTML="<tr><th>Name</th>"+(c?keys.map(k=>'<th class="tier">'+esc(k)+'</th>').join("")+'<th class="role">Decision</th>':'<th style="width:31%">'+caption[tab]+'</th>')+"</tr>"
  $("list").innerHTML=matches.slice(page*size,(page+1)*size).map((r,i)=>{
   const name=(r.id&&tab==="migrations"?r.id+" · ":"")+r.name
-  const label=tab==="board"?[r.owner,r.state==="open"?(r.waiting.length?"Waiting":"Ready"):r.state].join(" · "):r.timer||r.state||r.crate||r.apply||r.master||r.kind||r.docs?.join(" ")||r.controls?.length||asText(r.value)
+  const label=tab==="timings"?r.frames+" frames":tab==="clones"?r.sites.length+" · "+r.kind:tab==="board"?[r.owner,r.state==="open"?(r.waiting.length?"Waiting":"Ready"):r.state].join(" · "):r.timer||r.state||r.crate||r.apply||r.master||r.kind||r.docs?.join(" ")||r.controls?.length||asText(r.value)
   return '<tr tabindex="0" data-row="'+(page*size+i)+'" class="'+(r===selected?"active":"")+'"><td title="'+esc(name)+'">'+esc(name)+'</td>'+
    (c?keys.map(k=>'<td class="tier">'+pill(r,k)+'</td>').join("")+"<td class='role'>"+esc(r.decision?.decision||"—")+"</td>":"<td>"+esc(label)+"</td>")+"</tr>"
  }).join("")
@@ -160,6 +177,32 @@ function detail(){
   v+=heading("Acceptance test")+note(r.outcome)+heading("Task")+pair("Area",r.owner)+pair("State",r.state)+pair("Waiting on",r.waiting.join(", ")||"None")
   v+=heading("Prerequisites")+(taskLinks(r.needs)||note("None"))+heading("Dependents")+taskLinks(data.board.filter(x=>x.needs.includes(r.id)).map(x=>x.id))
   v+=heading("Evidence")+note(r.evidence)
+ }else if(tab==="sessions"){
+  v+=pair("State at export",r.kind)+pair("Head",r.head?.slice(0,12))
+  if(r.actor){
+   v+=pair("Agent",r.actor)+pair("Branch",r.branch)+pair("Route",r.route)+pair("Expiry",new Date(r.expires*1000).toLocaleString())+note(r.reason)
+   v+=heading("Reserved writes")+files(r.writes.map(x=>x.join(" · ")))+heading("Existing capabilities")
+   for(const use of r.uses){
+    const [type,...parts]=use.split(":")
+    v+=jump(({control:"controls",setting:"settings",output:"products",source:"modules"})[type],parts.join(":"))
+   }
+  }else{
+   v+=note(r.issue)+files(r.path?[r.path]:[])+heading("Shared file hints · "+Object.keys(r.overlaps).length)
+   for(const [path,others] of Object.entries(r.overlaps))v+=files([path])+note(others.join(", "))
+   v+=heading("Observed · "+r.observed.length)+files(r.observed)+heading("Accepted · "+r.accepted.length)+files(r.accepted)+heading("Skipped · "+r.skipped.length)+files(r.skipped)
+  }
+ }else if(tab==="timings"){
+  v+=pair("Clock",r.kind)+pair("Sample ID",r.id)+pair("Frames",r.frames)
+  const parts=(title,values)=>heading(title)+Object.entries(values||{}).map(([k,x])=>pair(k,x)).join("")
+  if(r.tag==="gpu"){
+   v+=pair("Skipped",r.skipped)+pair("Serial median (ms)",r.serial_median_ms)+parts("Total · ms",r.total_ms)+parts("Largest groups · ms",r.top_serial_ms)+parts("Lighting detail · ms",r.lighting_ms)
+  }else{
+   v+=pair("Reported FPS",r.fps)+pair("Work (ms)",r.work_ms)+pair("Present wait (ms)",r.present_wait_ms)+pair("Hitches",r.hitches)+parts("Wall · ms",r.wall_ms)+parts("Average phases · ms",r.avg_phases_ms)
+  }
+  v+=note("Interval summaries. Group and component timings may overlap. Missing counters are unknown. Session "+data.timing.session)
+ }else if(tab==="clones"){
+  v+=pair("Language",r.kind)+pair("Body lines",r.count)+note("Compare contracts, inputs and consumers before sharing an implementation.")
+  for(const [path,start,end] of r.sites)v+=heading("Lines "+start+"–"+end)+jump("modules",path)
  }else if(tab==="products"){
   v+=heading("Ownership")+files([r.owner])+note(r.contract)+heading("Quality check")+note(r.quality)+heading("Related controls")+links(r.controls)
  }else if(tab==="passes"){
@@ -178,8 +221,10 @@ function detail(){
   v+=note(r.about)+note(r.note)+pair("Apply",r.apply)+pair("Default",r.value??"Inherit")+pair("Unit",r.unit||"—")+pair("Bounds",r.bounds||"—")
   v+=heading("Stage a value")+note("Use a real scene ID for a local override. Preview validation checks type and range. The engine validates targets and coupled settings.")
   const scopes=[...new Set(r.scopes.flatMap(s=>s==="place"?["building","city","climate"]:[s]))]
+  if(scopes.includes("building"))for(const kind of ["asset","material"])if(scopes.includes(kind))scopes.unshift(kind+"@building")
+  scopes.sort((a,b)=>Number(!["object","building"].includes(a))-Number(!["object","building"].includes(b)))
   const choices=r.choices|| (r.kind==="flag"?["true","false"]:null)
-  v+='<form id="edit"><label>Scope<select id="scope">'+options(scopes)+'</select></label><label id="targetLabel">Target ID<input id="target" maxlength="200"></label><label>Value ('+esc(r.kind)+')'+(choices?'<select id="value">'+options(choices)+'</select>':'<input id="value" required autocomplete="off">')+'</label><button class="primary">Stage edit</button> <span class="maybe" id="error" role="status"></span></form>'
+  v+='<form id="edit"><label>Scope<select id="scope">'+options(scopes)+'</select></label><label id="targetLabel">Target ID<input id="target" maxlength="200"></label><label id="buildingLabel">Building ID<input id="building" maxlength="200"></label><label id="broadLabel" class="maybe"><input id="broad" type="checkbox" style="width:auto"> Stage an override beyond one building or object</label><label>Value ('+esc(r.kind)+')'+(choices?'<select id="value">'+options(choices)+'</select>':'<input id="value" required autocomplete="off">')+'</label><button class="primary">Stage edit</button> <span class="maybe" id="error" role="status"></span></form>'
  }else if(tab==="draft"){
   v+=pair("Scope",r.scope)+pair("Value",r.value)+jump("settings",r.param)+'<div class="actions"><button id="remove">Remove edit</button></div>'
  }else if(tab==="materials"){
@@ -190,7 +235,14 @@ function detail(){
  $("details").innerHTML=v;$("details").scrollTop=0
  if(tab==="settings"){
   $("value").value=r.value==null?($("value").value||""):asText(r.value)
-  $("scope").onchange=()=>{$("targetLabel").hidden=$("scope").value==="world"}
+  $("scope").onchange=()=>{
+   const scope=$("scope").value
+   $("targetLabel").hidden=scope==="world"
+   $("buildingLabel").hidden=!scope.endsWith("@building")
+   $("broadLabel").hidden=!["world","city","climate","asset","material"].includes(scope)
+   $("broad").checked=false
+   $("error").textContent=""
+  }
   $("scope").onchange()
   $("edit").onsubmit=stage
  }
@@ -200,8 +252,12 @@ function stage(event){
  event.preventDefault()
  const r=selected, str=$("value").value.trim(), id=$("target").value.trim(), scope=$("scope").value
  try{
-  if(scope!=="world"&&(!id||id.includes("@")||new TextEncoder().encode(id).length>200))throw Error("Invalid target")
-  const field=scope==="world"?"world":scope+"/"+id
+  const validId=s=>s&&!s.includes("@")&&new TextEncoder().encode(s).length<=200
+  if(scope!=="world"&&!validId(id))throw Error("Invalid target")
+  const building=$("building").value.trim()
+  if(!$("buildingLabel").hidden&&!validId(building))throw Error("Enter a building ID")
+  if(!$("broadLabel").hidden&&!$("broad").checked)throw Error("Choose a local target or explicitly enable the broader scope.")
+  const field=scope==="world"?"world":scope.split("@")[0]+"/"+id+($("buildingLabel").hidden?"":"@building/"+building)
   const v=["number","numbers","flag"].includes(r.kind)?JSON.parse(str):str
   const len=r.count||[r.value?.length,r.value?.length]
   const valid=x=>Number.isFinite(x)&&(!r.bounds||(x>=r.bounds[0]&&x<=r.bounds[1]))

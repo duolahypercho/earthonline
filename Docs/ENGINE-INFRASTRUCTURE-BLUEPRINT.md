@@ -4,9 +4,9 @@ This is the implementation plan for a reusable, agent-native engine for photorea
 
 **First deliverable.** Open an empty studio scene with no Earth files installed. A person and two agents can see the same task board, review two alternative looks from the same camera, change a lamp, and compare CPU time, GPU time and the resulting pictures. No application rebuild for a value change. Rejecting either proposal restores its predecessor without losing the other work.
 
-**Current state.** Proposed architecture with an initial inventory and review tool. Implementation and migration are tracked separately [below](#implementation-board). The engine extraction, live editor, task service and runtime measurements are still open.
+**Current state.** Proposed architecture with an initial inventory and review tool. Implementation and migration are tracked separately [below](#implementation-board). Local reservations and offline diagnostics are available. Engine extraction, a live native editor, enforcement at publication and fresh runtime comparisons remain open.
 
-Start with [engine and project boundaries](#what-belongs-where), [the source inventory](#first-inspection) or [the task board](#implementation-board). The first three independent jobs map dependencies, define the command interface and trace presented frames. Each has a separate acceptance test.
+Start with [engine and project boundaries](#what-belongs-where), [the source inventory](#first-inspection) or [the task board](#implementation-board). Follow the [performance and production plan](ENGINE-PERFORMANCE-PLAN.md) to reproduce severe lag in parallel with mapping dependencies, defining the command interface and tracing presented frames. Each has a separate acceptance test.
 
 ## What belongs where
 
@@ -223,8 +223,28 @@ This table is the initial task record. Until the shared service can import it, e
 | B34 | open | Project | B33, B25, B26 | Separate Earth gameplay and data | Move Earth simulation rules, city generators, packages, gameplay HUD, input and network policy behind project adapters. Re-run existing gameplay checks. | — |
 | B35 | open | Host | B34, B30 | Package the engine independently | Build and package the engine without Earth. Test project unload, two-way switching, missing assets, clean checkout and backward compatibility. | — |
 | B36 | open | Quality | B35, B28, B02 | Verify quality and migration coverage | Require coverage and replay evidence for every accepted product on each supported device and tier. Keep missing or contested results open. | — |
+| B37 | available | Tools | B01 | Reserve scoped proposals | Serialize competing file or field claims, compose distinct edits and reject broad local changes. Verify race, stale lease and template bounds. | [Reservation tests](../native/tools/tests/test_earth_work.py) |
+| B38 | available | Tools | B01 | Inspect retained sessions and performance | Show watcher history separately from claims, timing intervals and repeated code leads. Mark offline data. | [Inspector](../native/tools/engine_inspector.py) |
+| B39 | open | Performance | B38 | Reproduce the slow frame | Pin the revision and route. Capture real play cadence and frame detail on the same replay. Mark missing identities or unavailable hardware explicitly. | — |
+| B40 | open | Performance | B39 | Separate contention from renderer cost | Compare foreground play, idle editor, controlled save and multiple builders. Record CPU waits, GPU union, pressure and power. | — |
+| B41 | open | Render | B39 | Attribute late opaque cost | Identify the dominant receiver by splitting early and late draws, indirect work, shaded fragments and visibility changes. Check occlusion on turns. | — |
+| B42 | open | Render | B39 | Separate water and glass costs | Isolate water, glass, agents, lights, wires, copy and PPR. Compare whole frames when draws move between groups. | — |
+| B43 | open | Render | B42, B29 | Test shared pre-water HDR | Prove the frost and water copies read the same generation. Test active extent changes. Share if safe and beneficial, or document why separate copies are needed. | — |
+| B44 | open | Render | B39 | Evaluate AO copy reuse | Count eliminated copies for every eligible feed and contact combination. Verify next-frame history, contact and capture parity. | — |
+| B45 | open | Lighting | B39 | Trace every cache reader | Identify dead card, probe and cell work. Retain indoor, water and hero coverage through invalidation and re-entry. | — |
+| B46 | open | Lighting | B39 | Trace final reflection and GI ownership | Inspect contribution masks and misses for screen, traced, probe and fallback providers. Test cut, motion and unsupported devices. | — |
+| B47 | open | Lighting | B39 | Measure overlapping shadow work | Measure page updates and cascade sampling under static and moving casters. Protect uncovered receivers, motion and transitions. | — |
+| B48 | open | Render | B41 | Verify primitive ownership | Record exact, virtual and original camera geometry ranges. Check visible seams, doors, missing pages, ray proxies and collision. | — |
+| B49 | open | Render | B39 | Verify depth and history contracts | Separate early farthest, final nearest and previous colour resources. Catch stale reuse at cuts, resolution and view changes. | — |
+| B50 | open | Streaming | B39 | Audit residency and repeated uploads | Measure cold, warm and reverse traversal. Report cook keys, uploads, dropped jobs, memory and eviction loops. | — |
+| B51 | open | Simulation | B39 | Attribute gameplay and worker stalls | Trace fixed steps, posing, physics, sound, network and input. A private camera must not advance authoritative work twice. | — |
+| B52 | open | Build | B37, B40 | Bound coordination and rebuild overhead | Measure watcher scans, no-op plans, fallback retries and actual compiler calls under concurrent edits. Verify no duplicate identical builds. | — |
+| B53 | open | Tools | B37, B10 | Validate writes before promotion | Compare actual changes with scope, capability and read versions. Exercise crash, expiry and nonparticipating sessions without publishing a draft. | — |
+| B54 | open | Project | B53, B16 | Isolate templates and extensions | Prove interior and garden isolation, versioned membership, safe unload and independent undo with four competing agents. | — |
+| B55 | open | Quality | B40, B43, B44, B45, B46, B47, B48, B49, B50, B51, B52 | Decide each performance candidate | Record reuse, retain or retire decisions, timing noise, bytes, figures and parity evidence. Repeat the combined replay and roll back regressions. | — |
+| B56 | open | Integration | B36, B54, B55 | Qualify the engine and first game | Boot without Earth, then evaluate play, travel, input, visual cards and supported profile budgets. Keep the game verdict separate from engine readiness. | — |
 
-**Start in parallel.** B03, B08 and B27 can proceed independently once the inventory is available. B17 follows the command schema. B21 follows the dependency audit. Put the first experiment through B06, B13, B23 and B27 before investing in the full editor. Reuse existing comparison and reload paths. Avoid a repository split, wholesale renderer replacement, or speculative rewrite of every subsystem during extraction.
+**Start in parallel.** B03, B08, B27 and B39 can proceed independently with the available tools. B17 follows the command schema. B21 follows the dependency audit. Put the first experiment through B06, B13, B23 and B27 before investing in the full editor. Reuse existing comparison and reload paths. Avoid a repository split, wholesale renderer replacement, or speculative rewrite of every subsystem during extraction.
 
 ### Technology migration decisions
 

@@ -6,7 +6,11 @@
 # runs this checkout's existing tools/engine_build.sh build without a watcher.
 #   tools/one_engine.sh bench [status | plan | pause | resume | install | update | uninstall | tick]
 #   tools/one_engine.sh bench proof --report <new-folder> -- --bench --check-max
+#   tools/one_engine.sh work find QUERY | claim | list | renew | release | compose | template
 case "$1" in
+  work)
+    shift
+    exec /usr/bin/python3 -I "${0:A:h}/engine_work.py" "$@" ;;
   session)
     shift
     exec /usr/bin/python3 -I "${0:A:h}/earth_sync.py" session "$@" ;;

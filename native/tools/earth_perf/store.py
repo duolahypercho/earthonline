@@ -34,6 +34,11 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     ticket TEXT PRIMARY KEY, job TEXT REFERENCES jobs(id) ON DELETE CASCADE, actor TEXT,
     UNIQUE(job, actor)
 );
+CREATE TABLE IF NOT EXISTS work_claims (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT, root TEXT, branch TEXT, head TEXT,
+    task TEXT, actor TEXT, created REAL, expires REAL, released REAL, proposal TEXT
+);
+CREATE INDEX IF NOT EXISTS work_by_repo ON work_claims(repo, released, expires);
 CREATE UNIQUE INDEX IF NOT EXISTS active ON jobs(signature) WHERE state IN ('queued', 'running');
 """
 
