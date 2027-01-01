@@ -71,6 +71,15 @@ fn lumen_far_field_instruments_only_atlas_bound_draws() {
 
 #[test]
 fn lumen_far_field_detail_wins_and_distant_walls_replace_sky_gpu() {
+    inspect_walls(false);
+}
+
+#[test]
+fn lumen_far_field_probe_grid_reaches_low_walls_gpu() {
+    inspect_walls(true);
+}
+
+fn inspect_walls(grid: bool) {
     let Some(ctx) = crate::rt_scene::test_context() else {
         return;
     };
@@ -80,16 +89,24 @@ fn lumen_far_field_detail_wins_and_distant_walls_replace_sky_gpu() {
         custom: 0,
         mask,
     };
-    let acc = tlas(
-        &ctx,
-        &[
+    let walls = if grid {
+        // Two 2 m high walls around ±11.25° azimuth at 500 m. Only
+        // the right one has a foreground blocker along the same ray.
+        vec![
+            slab(-110., -90., 500., MASK),
+            slab(90., 110., 500., MASK),
+            slab(0.5, 1.1, 4., 1),
+        ]
+    } else {
+        vec![
             slab(-1., 1., 4., 1),
             slab(-1., 3., 500., MASK),
             slab(-1., 3., 700., MASK),
             slab(5., 7., 1700., MASK),
             slab(7., 9., 250., MASK),
-        ],
-    );
+        ]
+    };
+    let acc = tlas(&ctx, &walls);
     let mut source = with_lumen_surface_cache(true, || {
         with_lumen_radiosity(false, || far::observing(|| program(false)))
     });
@@ -112,6 +129,28 @@ fn inspect(@builtin(global_invocation_id) id: vec3u) {
     let radiance = fc_environment(o, d, vec3f(1.));
     result[id.x] = vec4f(0., select(0., far.t, far.kind == RAY_QUERY_INTERSECTION_TRIANGLE), radiance.xy);
 }
+
+@compute @workgroup_size(1)
+fn inspect_grid(@builtin(global_invocation_id) id: vec3u) {
+    let d = lrc_trace_ray(id.x);
+    let uv = (vec2f(f32(id.x%8u), f32(id.x/8u)) + .5) / 8.;
+    let error = max(abs(length(d)-1.), distance(uv, lrc_uv(d)));
+    // A boundary point can have two UVs. Both must recover the same direction.
+    let border = vec2f(f32(id.x%2u), f32(id.x/2u)/31.);
+    let edge = select(border, border.yx, (id.x&2u)!=0u);
+    let seam = lrc_basis(lrc_direction(edge), rc.scroll_offset[1].w);
+    let recovered = lrc_basis(lrc_direction(lrc_uv(seam)), rc.scroll_offset[1].w);
+    let o = vec3f(0.);
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, 0., 440., o, d));
+    while (rayQueryProceed(&rq)) {}
+    let near = rayQueryGetCommittedIntersection(&rq);
+    var light = -1.;
+    if (near.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
+        light = fc_environment(o, d, vec3f(1.)).x;
+    }
+    result[id.x] = vec4f(d.x, d.y, max(error, distance(seam, recovered)), light);
+}
 "#);
     let d = &ctx.device;
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -122,7 +161,7 @@ fn inspect(@builtin(global_invocation_id) id: vec3u) {
         label: None,
         layout: None,
         module: &module,
-        entry_point: Some("inspect"),
+        entry_point: Some(if grid { "inspect_grid" } else { "inspect" }),
         compilation_options: Default::default(),
         cache: None,
     });
@@ -145,7 +184,8 @@ fn inspect(@builtin(global_invocation_id) id: vec3u) {
     let vertices = buffer(bytemuck::cast_slice(&verts), U::STORAGE);
     let indices = buffer(bytemuck::cast_slice(&[0u32, 1, 2, 0, 1, 2]), U::STORAGE);
     let geos = buffer(bytemuck::cast_slice(&[0u32, 0, 0, 1 << 8]), U::STORAGE);
-    let out = buffer(&[0; 5 * 16], U::STORAGE | U::COPY_SRC);
+    let rays = if grid { 64 } else { 5 };
+    let out = buffer(&vec![0; rays * 16], U::STORAGE | U::COPY_SRC);
     let bind = |index, entries: &[wgpu::BindGroupEntry]| {
         d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -219,10 +259,41 @@ fn inspect(@builtin(global_invocation_id) id: vec3u) {
             pass.set_pipeline(&pipe);
             pass.set_bind_group(0, &scene, &[]);
             pass.set_bind_group(1, &view, &[]);
-            pass.dispatch_workgroups(5, 1, 1);
+            pass.dispatch_workgroups(rays as u32, 1, 1);
         }
         ctx.queue.submit([enc.finish()]);
         let rows = bytemuck::pod_collect_to_vec::<u8, [f32; 4]>(&read_buffer(&ctx, &out));
+        let data = read_buffer(&ctx, &observed);
+        let words: [u32; far::WORDS] = bytemuck::pod_read_unaligned(&data[far::START * 4..end * 4]);
+        if grid {
+            let mut horizon = 0;
+            let mut blockers = 0;
+            let mut walls = 0;
+            for [x, y, error, light] in rows {
+                assert!(error < 0.0002, "unit ray and inverse atlas mapping: {error}");
+                horizon += usize::from(y.abs() < 0.00001);
+                if !enabled {
+                    assert!(y.abs() > 0.19, "the original orientation stays in use");
+                }
+                if light == -1. {
+                    blockers += 1;
+                    assert!(x > 0.);
+                } else if light != 1. {
+                    walls += 1;
+                    assert!(x < 0. && y.abs() < 0.00001);
+                    let distance = 500. / (1. - x*x).sqrt();
+                    assert!((light - (1. - (-distance / 3600.).exp())).abs() < 1e-4);
+                }
+            }
+            assert_eq!(horizon, if enabled { 16 } else { 0 });
+            assert_eq!(walls, usize::from(enabled));
+            if enabled {
+                assert_eq!(blockers, 1);
+            }
+            let expected = if enabled && observe { [63, 1, 1, 1, 0, 0, 0, 0] } else { [0; far::WORDS] };
+            assert_eq!(words, expected, "detail blocker must never launch a far query");
+            continue;
+        }
         assert_eq!(rows[0], [4., 0., 0., 0.], "detail owns the overlap");
         let sky = [0., 0., 1., 1.];
         if enabled {
@@ -233,8 +304,6 @@ fn inspect(@builtin(global_invocation_id) id: vec3u) {
             assert_eq!(rows[1], sky);
         }
         assert_eq!(rows[2..], [sky; 3], "clear, too far, and too close");
-        let data = read_buffer(&ctx, &observed);
-        let words: [u32; far::WORDS] = bytemuck::pod_read_unaligned(&data[far::START * 4..end * 4]);
         // The fixture explicitly checks distance, then asks the native
         // probe for radiance. Only the latter uses the far wall lighting.
         let expected = if enabled && observe {

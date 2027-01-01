@@ -378,6 +378,20 @@ fn publish_trace_set(rebuild: bool, total: usize, was_live: bool, tracked: bool)
     rebuild && (total != 0 || (was_live && tracked))
 }
 
+// A distant miss and distant wall both have the same near depth tag.
+// Revoke retained probe light if the submitted far geometry changed.
+// Eye distance can reorder the same tiles without changing that geometry.
+fn far_probe_changed(previous: &[RtKey], next: &[RtKey], built: &HashSet<RtKey>) -> bool {
+    if previous.len() != next.len() || (!built.is_empty() && next.iter().any(|k| built.contains(k))) {
+        return true;
+    }
+    if previous == next {
+        return false;
+    }
+    let mut remaining: HashSet<_> = previous.iter().copied().collect();
+    next.iter().any(|k| !remaining.remove(k))
+}
+
 // A native Lumen view follows the same power switch as raster and the
 // history source key. Other views keep the launch policy for replay.
 fn interior_scale(
@@ -4742,7 +4756,8 @@ impl RtScene {
             // Instance membership and BLAS identity control hard resets. A
             // dynamic-only TLAS rebuild invokes per-segment checks instead.
             if st.lumen_ownership.is_some() && (!st.tlas_live || grove_changed || inst != st.instances
-                || inst.iter().any(|key| built_keys.contains(key))) {
+                || inst.iter().any(|key| built_keys.contains(key))
+                || crate::reflected_city::on() && far_probe_changed(&st.far_city.shown, &far_inst, &built_keys)) {
                 // (`--one-light-cache` bit 128) the sky's cells round what came and left
                 if st.tlas_live && crate::one_light_cache::launched() {
                     let came = inst.iter().filter(|k| built_keys.contains(*k) || st.instances.binary_search(k).is_err());
@@ -5283,6 +5298,21 @@ const RT_PASS_GI: bool = false;
         assert_eq!(params.sea, [2.0, 0.0, 10.0, 0.2]);
         assert!(params.update_sea(true, true, 1.0, 11.0, 0.2));
         assert_eq!(params.sea, [1.0, 1.0, 11.0, 0.2]);
+    }
+
+    #[test]
+    fn lumen_far_field_new_or_replaced_tiles_invalidate_lighting_but_sort_order_does_not() {
+        let a = RtKey::FarBox(1, 2);
+        let b = RtKey::FarAuthored(33);
+        let c = RtKey::FarBox(-1, 5);
+        let none = HashSet::new();
+        assert!(!far_probe_changed(&[a, b], &[a, b], &none));
+        assert!(!far_probe_changed(&[a, b], &[b, a], &HashSet::from([c])));
+        assert!(far_probe_changed(&[a, b], &[b, a], &HashSet::from([a])));
+        assert!(far_probe_changed(&[a, b], &[a, b], &HashSet::from([b])));
+        assert!(far_probe_changed(&[a, b], &[b, c], &none));
+        assert!(far_probe_changed(&[a], &[], &none));
+        assert!(far_probe_changed(&[], &[b], &none));
     }
 
     #[test]

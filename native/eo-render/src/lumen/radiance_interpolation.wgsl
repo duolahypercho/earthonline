@@ -6,6 +6,14 @@
 // 412–414,440–504. LumenIrradianceFieldInterpolation.ush:30–47,
 // 80–156,196–315,375–385. Earth keeps three rectangular, wrapped grids.
 // Missing resident data is ineligible; callers receive a zero confidence.
+// The equal-area map's equator is z=0. Sixteen of its 8x8 centers
+// lie on that diamond. With Y up, the original centers miss the horizon
+// by at least 11.25 degrees (80 m at 404 m). Orient that same diamond
+// toward distant walls. Swapping Y/Z preserves solid angles, is its own
+// inverse, and leaves the atlas border and filtering in map space.
+fn lrc_basis(v: vec3f, far_bits: i32) -> vec3f {
+    return select(v, v.xzy, far_bits != 0);
+}
 fn lrc_direction(uv: vec2f) -> vec3f {
     let q = uv * 2. - 1.;
     let d = 1. - (abs(q.x) + abs(q.y));
@@ -15,7 +23,7 @@ fn lrc_direction(uv: vec2f) -> vec3f {
     return vec3f(f * sign(q) * abs(vec2f(cos(phi), sin(phi))), sign(d)*(1.-r*r));
 }
 fn lrc_uv(v: vec3f) -> vec2f {
-    let n = v * inverseSqrt(max(dot(v,v),1e-20));
+    let n = lrc_basis(v, rc.scroll_offset[1].w) * inverseSqrt(max(dot(v,v),1e-20));
     let a = abs(n);
     let r = sqrt(max(1.-a.z,0.));
     let x = min(a.x,a.y)/(max(a.x,a.y)+5.42101086243e-20);

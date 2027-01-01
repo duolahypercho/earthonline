@@ -170,6 +170,21 @@ mod motion_tests {
     }
 
     #[test]
+    fn lumen_far_field_changes_reset_the_probe_basis_before_motion() {
+        let mut state = runtime();
+        assert!(!update(&mut state, (1, 1, 0), true));
+        for bounds in [[404., 1500.], [480., 1500.], [0.; 2]] {
+            state.observe_far_bounds(bounds);
+            assert!(!update(&mut state, (1, 2, 0), true));
+            assert_eq!(state.scratch_resets.len(), TOTAL_PROBES);
+            assert_eq!(state.native.as_ref().unwrap().source.reset_reason, Some("distant environment changed"));
+            state.observe_far_bounds(bounds);
+            assert!(update(&mut state, (1, 3, 0), true));
+            assert!(state.scratch_resets.is_empty());
+        }
+    }
+
+    #[test]
     fn lumen_radiance_cache_external_reset_skips_previous_world_motion() {
         let mut state = runtime();
         assert!(!update(&mut state, (1, 1, 0), true));
@@ -1398,6 +1413,15 @@ struct RcRuntimeState {
 }
 
 impl RcRuntimeState {
+    // This also switches the spherical frame. A held texel from the
+    // previous orientation is invalid even if both rays missed detail.
+    fn observe_far_bounds(&mut self, bounds: [f32; 2]) {
+        if self.far_bounds != bounds {
+            self.far_bounds = bounds;
+            self.invalidate("distant environment changed");
+        }
+    }
+
     fn invalidate(&mut self, reason: &'static str) {
         if let Some(grid) = &mut self.native {
             grid.source.forget_source();
@@ -2004,10 +2028,7 @@ impl RadianceCache {
             let [_, near, far, _] = crate::reflected_city::uniform(
                 rt_scene.regional, rt_scene.config.scene_radius_m,
             );
-            if st.far_bounds != [near, far] {
-                st.far_bounds = [near, far];
-                st.invalidate("distant environment changed");
-            }
+            st.observe_far_bounds([near, far]);
         }
         let far_bounds = st.far_bounds;
         if let Some(grid) = &mut st.native {

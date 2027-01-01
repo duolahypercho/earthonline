@@ -96,7 +96,9 @@ impl RadianceCache {
             "grids":super::CASCADE_DIMS,"first_cell":native.origins,
             "storage_bytes":self.target_bytes(),"directional_bytes":EXTRA_BYTES,
             "directional":"Unbiased surface coordinates, visibility rays from the biased trace origin. Earth retains hardware lighting for uncovered trilinear weight. Stale motion, moving owner, occlusion, projection and visibility failures veto the full replacement.",
-            "scope":"Resident Earth grid; fixed 8x8 uniform trace tiles. No adaptive child probes or far-field representation."})
+            "far_environment_bounds_m":state.far_bounds,
+            "horizon_directions":if state.far_bounds[1] > 0. {16} else {0},
+            "scope":"Resident Earth grid, fixed 8x8 equal-area tiles. Horizon direction count describes the configured grid. Only observed far-field counters establish distant hits."})
     }
 }
 pub(super) const MOTION_BYTES: u64 = super::MAX_ACTIVE_PROBES as u64 * 2 * 16;

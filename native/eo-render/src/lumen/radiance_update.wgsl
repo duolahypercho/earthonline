@@ -75,8 +75,17 @@ fn lrc_relocate(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index
         }
     }
 }
+// Trace and revalidation bind the same uniform in different groups.
+// Each sets its invocation's orientation before tracing. Convolution
+// and visibility use only dot products, so both stay in map space.
+var<private> lrc_far_bits: i32;
 fn lrc_ray(i:u32)->vec3f {
-    return lrc_direction((vec2f(f32(i%8u),f32(i/8u))+.5)/8.);
+    let uv=(vec2f(f32(i%8u),f32(i/8u))+.5)/8.;
+    return lrc_basis(lrc_direction(uv),lrc_far_bits);
+}
+fn lrc_trace_ray(i:u32)->vec3f {
+    lrc_far_bits=rc.scroll_offset[1].w;
+    return lrc_ray(i);
 }
 fn lrc_shade(h:RtHit,o:vec3f,d:vec3f,reach:f32)->vec3f {
     // lrc:card
@@ -105,7 +114,7 @@ fn rc_trace(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) i:
     let pidx=rc_probe_flat_idx(entry.x,entry.yzw);
     let o=rc_probe_base_world_u(rc,entry.x,entry.yzw)+rc_probe_state[pidx].published.xyz;
     let index=wid.y*32u+i;
-    let d=lrc_ray(index);
+    let d=lrc_trace_ray(index);
     let out=wid.x*64u+index;
 // sf:SOURCE_LIGHTING+
     rt_lamp_sequence=rt_pcg(pidx^rt_pcg(index^rt_pcg(rc.update_counts.z)));
