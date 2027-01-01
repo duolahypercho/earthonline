@@ -7435,7 +7435,14 @@ impl AgentRuntime {
     /// The player's body and cars in a tunnel's bore lit as the bore is (`--tunnels`; nothing without bores).
     pub fn mark_bores(&mut self) {
         for a in &mut self.extras {
-            eo_agents::feed::mark_in_bore(a, self.structures.as_deref());
+            if a.flags & eo_agents::AGENT_PLAYER != 0
+                && self.lib.as_deref().and_then(|lib| lib.models.get(a.model as usize))
+                    .is_some_and(|m| m.class == eo_agents::CLASS_VEHICLE)
+            {
+                eo_agents::feed::mark_vehicle_in_bore(a, self.structures.as_deref());
+            } else {
+                eo_agents::feed::mark_in_bore(a, self.structures.as_deref());
+            }
         }
     }
 

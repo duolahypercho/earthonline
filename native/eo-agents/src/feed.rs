@@ -548,7 +548,98 @@ pub fn in_bore(structures: Option<&eo_structures::StructureWorld>, level: i8, x:
     s.bore_at(x, y + 1.0, z).map(|h| h.depth)
 }
 
-/// The player's body or car (whose lane level nothing knows): marked
+// For player cars only, the lamp switch normally occupies bits 20..28.
+// In a bore the full 12 bits belong to distance. Pack the switch and four
+// damage bits into the high byte of this car's opaque RGB paint instead.
+// Pedestrians use that byte for fade. Emergency and turn flags stay put.
+const PLAYER_DRIVEN: u32 = 1 << 20;
+const PLAYER_MODES: [u32; 7] = [
+    0, 1 << 23, 5 << 21, 6 << 21, 1 << 28,
+    1 << 21, 1 << 22, // older low/high records without side lamps
+];
+
+/// The vehicle's original lamp word, with the bore marker retained for
+/// automatic lamps. Mirrors eo-render lamp_flags.wgsl.
+pub fn vehicle_lamp_flags(flags: u32, color: u32) -> u32 {
+    if flags & crate::AGENT_IN_BORE == 0 {
+        return flags;
+    }
+    let base = flags & ((1 << crate::BORE_DEPTH_SHIFT) - 1);
+    let tag = color >> 24;
+    if flags & crate::AGENT_PLAYER == 0 || tag & 128 == 0 || tag & 7 == 7 {
+        return base;
+    }
+    base | PLAYER_DRIVEN | PLAYER_MODES[(tag & 7) as usize] | (((tag >> 3) & 15) << 24)
+}
+
+/// Apply or clear a portal depth on a vehicle record, including a repeated
+/// update of the same car. A missing tunnel renderer uses the clearing path.
+pub fn vehicle_bore(a: &mut GpuAgent, depth: Option<f64>) {
+    if a.flags & crate::AGENT_IN_BORE != 0 {
+        a.flags = vehicle_lamp_flags(a.flags, a.color) & !crate::AGENT_IN_BORE;
+        if a.flags & PLAYER_DRIVEN != 0 {
+            a.color |= 0xff00_0000;
+        }
+    }
+    let Some(depth) = depth else { return };
+    if a.flags & crate::AGENT_PLAYER != 0 && a.flags & PLAYER_DRIVEN != 0
+        && a.color >> 24 == 255
+        && let Some(mode) = PLAYER_MODES.iter().position(|&m| m == a.flags & 0x10e0_0000)
+    {
+        let tag = 128 | (((a.flags >> 24) & 15) << 3) | mode as u32;
+        a.color = (a.color & 0x00ff_ffff) | (tag << 24);
+    }
+    a.flags = (a.flags & ((1 << crate::BORE_DEPTH_SHIFT) - 1)) | crate::bore_flags(depth);
+}
+
+pub fn mark_vehicle_in_bore(a: &mut GpuAgent, structures: Option<&eo_structures::StructureWorld>) {
+    let depth = structures.filter(|s| !s.bores().is_empty())
+        .and_then(|s| s.bore_at(a.pos[0] as f64, a.pos[1] as f64 + 1.0, a.pos[2] as f64))
+        .map(|h| h.depth);
+    vehicle_bore(a, depth);
+}
+
+#[cfg(test)]
+#[test]
+fn controlled_vehicle_bore_roundtrip_preserves_lights_depth_and_paint() {
+    let paint = crate::hex_packed("#0fab52");
+    let strobe = u32::from(eo_sim::output::FLAG_EMERGENCY_STROBE)
+        | crate::AGENT_STROBE_PHASE | crate::AGENT_STROBE_KIND_MASK;
+    for mode in PLAYER_MODES {
+        for damage in 0..16 {
+            for indicators in 0..4 {
+                for flashing in [0, crate::AGENT_BLINK_ON] {
+                    for other in [0, strobe, crate::CAR_EMPTY, 1 | 16] {
+                        let flags = crate::AGENT_PLAYER | PLAYER_DRIVEN | mode | (damage << 24)
+                            | (indicators << 2) | flashing | other;
+                        let mut a = GpuAgent { flags, color: paint, clip: 0xfeed_face, ..Default::default() };
+                        for d in [0., 0.25, 12.75, 1023.75, f64::INFINITY] {
+                            vehicle_bore(&mut a, Some(d));
+                            assert_eq!(vehicle_lamp_flags(a.flags, a.color), flags | crate::AGENT_IN_BORE);
+                            assert_eq!(a.flags, (flags & 0x000f_ffff) | crate::bore_flags(d));
+                            assert_eq!(a.color & 0xffffff, paint & 0xffffff);
+                            assert_eq!(a.clip, 0xfeed_face);
+                        }
+                        vehicle_bore(&mut a, None);
+                        assert_eq!((a.flags, a.color), (flags, paint));
+                    }
+                }
+            }
+        }
+    }
+    for flags in [0, strobe, crate::AGENT_PLAYER, crate::AGENT_PLAYER | crate::CAR_EMPTY] {
+        for q in 0..=crate::BORE_DEPTH_MAX_Q {
+            let mut a = GpuAgent { flags, color: paint, ..Default::default() };
+            vehicle_bore(&mut a, Some(q as f64 / crate::BORE_DEPTH_QUANT));
+            assert_eq!(vehicle_lamp_flags(a.flags, a.color), flags | crate::AGENT_IN_BORE);
+            vehicle_bore(&mut a, None);
+            assert_eq!((a.flags, a.color), (flags, paint));
+        }
+    }
+}
+
+/// The player's body or an uncontrolled extra. Player vehicles use
+/// mark_vehicle_in_bore to preserve their lamp controls. Marked
 /// `AGENT_IN_BORE` with its depth when a point a metre over its datum lies
 /// inside a tunnel's bore. Nothing without bores.
 pub fn mark_in_bore(a: &mut GpuAgent, structures: Option<&eo_structures::StructureWorld>) {

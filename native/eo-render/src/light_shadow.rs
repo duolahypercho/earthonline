@@ -378,6 +378,7 @@ fn compute_source_for_beams(records: RecordLayout, car_beams: bool) -> String {
     use crate::lamp_beams::{AUTO, BROKEN_SHIFT, DRIVEN, HIGH, HIGH_REACH_M, LOW, LOW_REACH_M};
     let mode = DRIVEN | LOW | HIGH | AUTO;
     let beams = format!(r#"
+{lamp_flags}
 const LS_CAR_BEAMS: bool = {car_beams};
 const LS_HEAD_MODE: u32 = {mode}u;
 const LS_DRIVEN: u32 = {DRIVEN}u;
@@ -385,7 +386,7 @@ const LS_HIGH: u32 = {HIGH}u;
 const LS_BROKEN_SHIFT: u32 = {BROKEN_SHIFT}u;
 const LS_LOW_REACH: f32 = {LOW_REACH_M:?};
 const LS_HIGH_REACH: f32 = {HIGH_REACH_M:?};
-"#);
+"#, lamp_flags = crate::wgsl!("lamp_flags.wgsl"));
     format!("{}\n{}\n{}\n{}\n{}\n{}", crate::wgsl!("sky_common.wgsl"), crate::sky::sea_wgsl(), constants_wgsl(records), crate::shop_lights::wgsl() + &crate::sky::lamp_bounce_wgsl() + &crate::sky::night_kinds_wgsl(), beams, crate::wgsl!("light_shadow.wgsl"))
 }
 
@@ -2836,6 +2837,22 @@ mod tests {
                 pos: [x, 0., 0.], scale: 1., rot: [0., 0., 0., 1.], flags: DRIVEN | flags, ..Default::default()
             });
         }
+        let first_bore = cars.len() as u32;
+        for (flags, depth) in [
+            (0, 12.), // depth bits would otherwise report two broken headlamps
+            (0, 0.25), // depth bit 20 looks like the off switch
+            (eo_agents::AGENT_PLAYER | DRIVEN, 1.),
+            (eo_agents::AGENT_PLAYER | DRIVEN | AUTO, f64::INFINITY),
+            (eo_agents::AGENT_PLAYER | DRIVEN | LOW | (3 << BROKEN_SHIFT), 1.),
+            (eo_agents::AGENT_PLAYER | DRIVEN | HIGH | (1 << BROKEN_SHIFT), 12.),
+        ] {
+            let mut a = eo_agents::GpuAgent {
+                pos: [0., 0., -5.], scale: 1., rot: [0., 0., 0., 1.],
+                flags, color: 0xff00_0000, ..Default::default()
+            };
+            eo_agents::feed::vehicle_bore(&mut a, Some(depth));
+            cars.push(a);
+        }
         let n = cars.len() as u32;
         let make = |usage, contents: &[u8]| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, usage, contents });
         let module = validate("candidate uniforms", &compute_source());
@@ -2887,6 +2904,8 @@ mod tests {
             let words: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
             let mut owners: Vec<_> = words[1..].chunks_exact(2).take(words[0] as usize).map(|p| p[1]).collect();
             owners.sort_unstable();
+            let bore = owners.split_off(owners.partition_point(|&i| i < first_bore));
+            assert_eq!(bore, if enabled { vec![13, 14, 16, 18] } else { vec![13, 14, 15, 16, 17, 18] });
             let edge = owners.split_off(owners.partition_point(|&i| i < flags.len() as u32));
             assert_eq!(owners, if enabled { vec![3, 4, 5, 6] } else { vec![0, 1, 2, 3, 4, 5, 6] });
             assert_eq!(edge, if enabled { vec![8, 10, 12] } else { vec![] });

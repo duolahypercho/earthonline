@@ -30,7 +30,7 @@ fn ag_shadow_position(pos: vec3f, normal: vec4f, joints: vec4u, weights: vec4f, 
     ag_disc_wheels = AG_SHADOW_DISC_WHEELS;
     let pose = ag_pose(ag_visible[inst], pos, normal.xyz, joints, weights, tag);
     if (SF_NPC_FADE) {
-        let fade_u = (ag_agents[pose.agent].color >> 24u) & 255u;
+        let fade_u = ag_fade_byte(ag_agents[pose.agent]);
         if (fade_u < 96u) {
             return vec4<f32>(0.0, 0.0, 2.0, 1.0);
         }

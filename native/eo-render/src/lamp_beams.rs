@@ -131,6 +131,9 @@ pub(crate) fn splice_for(src: String, enabled: bool) -> String {
         return src;
     }
     let mut out = src.replace("// car-beam-site: ", "");
+    if out.contains("// car-lamp-flags\n") {
+        out = out.replace("// car-lamp-flags\n", crate::wgsl!("lamp_flags.wgsl"));
+    }
     if out.contains("// car-beam-fns\n") {
         out = out.replace("// car-beam-fns\n", &format!("{}{}", consts_wgsl(), crate::wgsl!("lamp_beam.wgsl")));
     }
@@ -203,6 +206,57 @@ pub fn consts_wgsl() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controlled_vehicle_bore_lamp_inputs_and_fade_gpu() {
+        let mut cases = Vec::new();
+        for mode in [0, SIDE, LOW | SIDE, HIGH | SIDE, AUTO, LOW, HIGH] {
+            for broken in 0..16 {
+                for d in [0., 0.25, 12., f64::INFINITY] {
+                    let flags = eo_agents::AGENT_PLAYER | DRIVEN | mode | (broken << BROKEN_SHIFT)
+                        | eo_agents::AGENT_BLINK_ON | 0x271d;
+                    let mut a = eo_agents::GpuAgent { flags, color: 0xff123456, ..Default::default() };
+                    eo_agents::feed::vehicle_bore(&mut a, Some(d));
+                    cases.push([a.flags, a.color, flags | eo_agents::AGENT_IN_BORE, 255u32]);
+                }
+            }
+        }
+        for q in 0..=eo_agents::BORE_DEPTH_MAX_Q {
+            cases.push([eo_agents::AGENT_IN_BORE | (q << 20), 0xab123456, eo_agents::AGENT_IN_BORE, 171]);
+        }
+        let common = crate::wgsl!("agents_common.wgsl");
+        let fade = &common[common.find("fn ag_fade_byte(").unwrap()..];
+        let fade = &fade[..fade.find("\n}").unwrap() + 2];
+        let probe = format!(r#"
+{}
+const AG_VEHICLE = 0u;
+struct AgAgent {{ model: u32, flags: u32, color: u32 }}
+struct Model {{ model_class: u32 }}
+const ag_models = array(Model(0u), Model(1u));
+{fade}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@group(0) @binding(1) var<storage, read> cases: array<vec4u>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) gid: vec3u) {{
+    let i = gid.x;
+    let v = cases[i];
+    let f = vehicle_lamp_flags(v.x, v.y);
+    let vehicle = ag_fade_byte(AgAgent(0u, v.x, v.y));
+    let person = ag_fade_byte(AgAgent(1u, v.x, v.y));
+    results[2u*i] = vec4f(f32(f & 65535u), f32(f >> 16u), f32(vehicle), f32(person));
+    results[2u*i+1u] = vec4f(0.);
+}}
+"#, crate::wgsl!("lamp_flags.wgsl"));
+        let Some(rows) = crate::metal_energy_tests::read_grid_with_input(
+            probe, cases.len() as u32, 1, Some((1, bytemuck::cast_slice(&cases)))
+        ) else { return };
+        for (row, [word, color, expected, fade]) in rows.iter().zip(cases) {
+            assert_eq!(row[0] as u32 | ((row[1] as u32) << 16), expected, "{word:#x} / {color:#x}");
+            assert_eq!(row[2] as u32, fade);
+            assert_eq!(row[3] as u32, color >> 24);
+        }
+        eprintln!("{} checked bore lamp payloads and opaque / fading draws", rows.len());
+    }
 
     /// Every FMVSS 108 test point of both records, on the design beam (the zones written
     /// as their end points; a test point's minimum or maximum of 0 is none).

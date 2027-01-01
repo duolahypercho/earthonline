@@ -17,6 +17,17 @@
 @group(2) @binding(4) var<storage, read> ag_bones: array<vec4<f32>>;
 @group(2) @binding(5) var<storage, read> ag_visible: array<u32>;
 
+// Only player vehicles in a bore can carry lamp controls in the high
+// paint byte. NPCs and the player body still use their actual fade.
+fn ag_fade_byte(a: AgAgent) -> u32 {
+    let alpha = a.color >> 24u;
+    if ((a.flags & 0x50000u) == 0x50000u && alpha >= 128u && (alpha & 7u) != 7u
+            && ag_models[a.model].model_class == AG_VEHICLE) {
+        return 255u;
+    }
+    return alpha;
+}
+
 struct AgPose {
     world: vec3<f32>,
     normal: vec3<f32>,

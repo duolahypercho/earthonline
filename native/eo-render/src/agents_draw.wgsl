@@ -118,7 +118,7 @@ fn ag_person_vrole(in: AgOut) -> u32 { return 0u; }
 // through the hole is lost.
 fn ag_holes(mi: u32, a: AgAgent) -> bool {
     let m = materials[mi];
-    if (SF_NPC_FADE && (m.flags & AG_M_CONTACT) == 0u && (a.color >> 24u) < 255u) {
+    if (SF_NPC_FADE && (m.flags & AG_M_CONTACT) == 0u && ag_fade_byte(a) < 255u) {
         return true; // the dithered fade
     }
     if (ag_pipe_people() && (m.flags & AG_M_ATLAS) != 0u) {
@@ -718,6 +718,13 @@ fn ag_car_empty(flags: u32) -> bool {
 // The lamp channels (`heroLampState` with `HERO_LAMP`): intensity for the
 // agent's state between the day and night values (`--car-lamps`: none on a
 // parked car).
+// car-lamp-flags
+fn ag_lamp_input(a: AgAgent) -> u32 {
+    var flags = a.flags;
+    // car-beam-site: flags = vehicle_lamp_flags(flags, a.color);
+    return flags;
+}
+
 fn ag_lamp(flags: u32, lamps: u32, local_x: f32) -> f32 {
     // (with nobody in it the hazards alone)
     let mflags = select(lamps, lamps & AG_M_INDICATOR, ag_car_empty(flags));
@@ -1357,7 +1364,10 @@ fn ag_step(d: vec3f, a: AgAgent) -> vec3f {
 
 fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     var m = materials[in.material];
-    let a = ag_agents[in.agent];
+    var a = ag_agents[in.agent];
+    if (ag_pipe_cars() && ag_models[a.model].model_class == AG_VEHICLE) {
+        a.flags = ag_lamp_input(a);
+    }
     if (ag_pipe_cars() && m.params.w < 0. && ag_models[a.model].model_class == AG_VEHICLE) {
         m = ag_vehicle_instance(m,a);
     }
@@ -1404,7 +1414,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     // (`--npc-fade`; compiled out unless enabled) Smooth screen-space IGN dither fade from
     // `a.color`'s high byte (skip ground-contact patches whose `color` carries weight/sun bits).
     if (SF_NPC_FADE && (m.flags & AG_M_CONTACT) == 0u) {
-        let fade_u = (a.color >> 24u) & 255u;
+        let fade_u = ag_fade_byte(a);
         if (fade_u < 255u) {
             let fade = f32(fade_u) / 255.0;
             let ign = fract(52.9829189 * fract(dot(floor(in.clip.xy), vec2<f32>(0.06711056, 0.00583715))));
@@ -3626,7 +3636,7 @@ fn ag_lm_state(a: AgAgent, local_x: f32) -> vec4<f32> {
         select(0.0, 1.0, (a.flags & AG_BLINK_ON) != 0u && side),
         select(0.0, 1.0, (a.flags & AG_FLAG_REVERSE) != 0u),
     );
-    // car-beam-site: st.x = ag_car_side_on(a.flags, st.x);
+    // car-beam-site: st.x = ag_car_side_on(ag_lamp_input(a), st.x);
     return st;
 }
 
@@ -3698,7 +3708,7 @@ fn ag_lm_emit(a: AgAgent, mflags: u32, local: vec3<f32>, v: vec3<f32>, st: vec4<
     if (!front && (mflags & AG_M_REVERSE) != 0u) {
         out = max(out, AG_LM_WHITE * (st.w * ag_lm_cd(4u, h, vd) * k / select(tail_a, r.w, r.w > 0.0)));
     }
-    // car-beam-site: out = out * ag_car_lamp_whole(a.flags, front, local.x);
+    // car-beam-site: out = out * ag_car_lamp_whole(ag_lamp_input(a), front, local.x);
     return out;
 }
 // sf:CAR_SIGNALS&CAR_LAMP_MASTER+
@@ -5294,7 +5304,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
                 // record's design, `AG_CAR_PLATE_LX`: twice FMVSS 108 S7.7.13.2's 8 lx), a diffuse
                 // face's luminance E rho / pi, lit with the tail lamps
                 (*g).m.emissive = vec4<f32>(p.rgb * (ag_lamp_night() * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units() * (1.0 - look.sources.x)), 0.0);
-                // car-beam-site: (*g).m.emissive = vec4<f32>(p.rgb * (ag_car_side_on(a.flags, ag_lamp_night()) * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units() * (1.0 - look.sources.x)), 0.0);
+                // car-beam-site: (*g).m.emissive = vec4<f32>(p.rgb * (ag_car_side_on(ag_lamp_input(a), ag_lamp_night()) * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units() * (1.0 - look.sources.x)), 0.0);
 // sf:end
             }
         }
@@ -5336,7 +5346,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             if (role == AG_ROLE_REFLECTOR && !parked) {
                 let front = local.z > md.center.z;
                 // (`--car-lamps`: a front bowl glows with the headlamps alone, not the running lamps' strip)
-                let i = ag_lamp(a.flags, select(AG_M_TAIL, select(AG_M_HEAD | AG_M_DRL, AG_M_HEAD, ag_car_lamps_on()), front), local.x);
+                let i = ag_lamp(ag_lamp_input(a), select(AG_M_TAIL, select(AG_M_HEAD | AG_M_DRL, AG_M_HEAD, ag_car_lamps_on()), front), local.x);
                 let col = select(AG_CAR_LED_RED, select(vec3<f32>(1.0, 0.97, 0.92), vec3<f32>(0.90, 0.97, 1.16), SF_AAA_BRDF), front);
                 let ring = 0.6 + 0.4 * sin(length(local.xy - vec2<f32>(sign(local.x) * abs(piv.x) * 0.75, piv.y + 0.28)) / AG_CAR_LED_PITCH * 3.14159);
                 (*g).m.emissive = vec4<f32>(col * i * 0.3 * mix(1.0, ring, 1.0 - smoothstep(0.004, 0.012, d.px)) * (1.0 - look.sources.x), 0.0);
@@ -5594,8 +5604,8 @@ fn ag_car_lens_flat(tinted: bool, red: bool, local: vec3<f32>, md: AgModel, a: A
         lf = select(AG_M_HEAD | AG_M_DRL, AG_M_HEAD, ag_car_lamps_on());
     }
     // (`--car-lights`) a clear front cover is glass, not a lit panel: its own optics and LEDs show the lamp
-    // car-beam-site: if (!tinted && local.z > md.center.z) { return col * ag_lamp(a.flags, lf, local.x) * hold * car_cover_fill(); }
-    return col * ag_lamp(a.flags, lf, local.x) * hold * select(AG_CAR_LENS_FILL_CLEAR, AG_CAR_LENS_FILL, tinted);
+    // car-beam-site: if (!tinted && local.z > md.center.z) { return col * ag_lamp(ag_lamp_input(a), lf, local.x) * hold * car_cover_fill(); }
+    return col * ag_lamp(ag_lamp_input(a), lf, local.x) * hold * select(AG_CAR_LENS_FILL_CLEAR, AG_CAR_LENS_FILL, tinted);
 }
 
 // After look_light: thin glass's reflection (with the lamps' glints the

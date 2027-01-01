@@ -884,7 +884,8 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (lt.counts.w == 0u || i >= lt.counts.y || (lt.scale.y <= 0.0 && !rail_on)) {
         return;
     }
-    let a = lt_agents[i];
+    var a = lt_agents[i];
+    // car-beam-site: a.flags = vehicle_lamp_flags(a.flags, a.color);
     let m = lt_models[a.model];
     if (m.model_class != LT_VEHICLE || !lt_carries_lamps(m)) {
         return;
@@ -1365,6 +1366,7 @@ const LT_CAR_HIGH: u32 = 4194304u;
 const LT_CAR_SIDE: u32 = 8388608u;
 const LT_CAR_AUTO: u32 = 268435456u;
 const LT_CAR_BROKEN_SHIFT: u32 = 24u;
+// car-lamp-flags
 // car-lamp-cd
 // sf:end
 // sf:CLUSTER_FIT+

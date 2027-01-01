@@ -531,8 +531,9 @@ fn ls_vehicles(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     // Match lights_agents before competing for a limited shadow slot.
     // A single intact beam still needs the shared vehicle map.
-    let broken = select(0u, (a.flags >> LS_BROKEN_SHIFT) & 3u, LS_CAR_BEAMS);
-    if (broken == 3u || (LS_CAR_BEAMS && (a.flags & LS_HEAD_MODE) == LS_DRIVEN)) {
+    let lamp_flags = vehicle_lamp_flags(a.flags, a.color);
+    let broken = select(0u, (lamp_flags >> LS_BROKEN_SHIFT) & 3u, LS_CAR_BEAMS);
+    if (broken == 3u || (LS_CAR_BEAMS && (lamp_flags & LS_HEAD_MODE) == LS_DRIVEN)) {
         return;
     }
     let d = distance(a.pos, skyu.eye.xyz);
@@ -542,7 +543,7 @@ fn ls_vehicles(@builtin(global_invocation_id) gid: vec3<u32>) {
     let h = ls_headlamps(a, m);
     // Visibility follows each emitted beam's reach. The map's own far
     // plane stays at lt.scale.w. h[0] is the right lens (damage bit 1).
-    let r = select(lt.scale.w, select(LS_LOW_REACH, LS_HIGH_REACH, (a.flags & LS_HIGH) != 0u), LS_CAR_BEAMS);
+    let r = select(lt.scale.w, select(LS_LOW_REACH, LS_HIGH_REACH, (lamp_flags & LS_HIGH) != 0u), LS_CAR_BEAMS);
     let centre = h[2] * (r * 0.5);
     if (((broken & 2u) != 0u || !ls_in_clusters(h[0] + centre, r * 0.6))
             && ((broken & 1u) != 0u || !ls_in_clusters(h[1] + centre, r * 0.6))) {

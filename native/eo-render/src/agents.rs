@@ -2302,8 +2302,8 @@ pub struct AgentsGpu {
     pub(crate) turning: Option<crate::wheel_blur::Turning>,
     rt_lib: Option<crate::rt_scene::RtDynLibrary>,
     rt_vehicle_models: Vec<bool>,
-    /// By model: it carries vehicle lamps (`GpuModel::carries_lamps`).
-    rt_lamp_models: Vec<bool>,
+    /// By model: vehicle class, carries lamps. Also available without ray queries.
+    rt_lamp_models: Vec<(bool, bool)>,
     rt_rail_doors: Vec<Option<[Option<u32>; 4]>>,
     rt_vehicles: Mutex<Vec<crate::rt_scene::RtAgentInstance>>,
     /// (`--rt-reflect`, `--rt-gi`, `--rt-shadows`, `--glass-rt`) pre-skinned pedestrian models for `RtScene::set_person_library` (None when RT off).
@@ -4367,7 +4367,7 @@ impl AgentsGpu {
             turning: crate::wheel_blur::enabled().then(|| crate::wheel_blur::Turning::new(lib)),
             rt_lib,
             rt_vehicle_models,
-            rt_lamp_models: lib.models.iter().map(eo_agents::GpuModel::carries_lamps).collect(),
+            rt_lamp_models: lib.models.iter().map(|m| (m.class == eo_agents::CLASS_VEHICLE, m.carries_lamps())).collect(),
             rt_rail_doors,
             rt_vehicles: Mutex::new(Vec::new()),
             rt_person_lib,
@@ -4766,6 +4766,11 @@ impl AgentsGpu {
         if n > 0 {
             if bored && self.bore.get().is_none() {
                 let plain: Vec<GpuAgent> = agents[..n].iter().map(|a| {
+                    if self.rt_lamp_models.get(a.model as usize).is_some_and(|m| m.0) {
+                        let mut car = *a;
+                        eo_agents::feed::vehicle_bore(&mut car, None);
+                        return car;
+                    }
                     let flags = if a.flags & eo_agents::AGENT_IN_BORE != 0 {
                         a.flags & !(eo_agents::AGENT_IN_BORE | (eo_agents::BORE_DEPTH_MAX_Q << eo_agents::BORE_DEPTH_SHIFT))
                     } else {
@@ -4834,7 +4839,7 @@ impl AgentsGpu {
                         rt_flags |= FLAG_PARKED;
                     }
                     // a bicycle is traced as a vehicle and has no headlamps (`GpuModel::carries_lamps`)
-                    if lamp_owners && !self.rt_lamp_models.get(a.model as usize).copied().unwrap_or(false) {
+                    if lamp_owners && !self.rt_lamp_models.get(a.model as usize).is_some_and(|m| m.1) {
                         rt_flags |= FLAG_PARKED;
                     }
                     let instance = crate::rt_scene::RtAgentInstance {
