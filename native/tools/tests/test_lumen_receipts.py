@@ -39,9 +39,15 @@ def observation():
                     coverage_by_class=classes, gi_contact=correction)
     cache = dict(ready=True, observed=True, bound=True, generation=4, frames=31, cards=2, side_texels=16,
                  lifecycle=dict(visibility=dict(active=True), awaiting_sync=False),
-                 multiview=dict(active=True), registration_by_class={
-                     kind: dict(submitted=n, admitted=n, fallback=0)
-                     for kind, n in (("static", 1), ("rigid", 0), ("skinned", 0))})
+                 multiview=dict(active=True), mesh_cards=1, rigid_dynamic=0, supported_candidates=1,
+                 population=dict(submitted=1, capacity=50, over_capacity=0, unavailable=0,
+                                 leaf_instances=0, skinned_instances=0, skinned_admitted=0,
+                                 shadow_leaf_twins=0, geometric_blades=0, admitted_blades=0,
+                                 posed_figures_and_groves=0, invalid_bounds_or_unsupported=0),
+                 registration_by_class={
+                     kind: dict(submitted=int(kind == "static"), admitted=int(kind == "static"), fallback=0)
+                     for kind in ("static", "rigid", "skinned", "leaf", "posed_people",
+                                  "skinned_figures_and_groves", "other_or_invalid")})
     radio = dict(rays=32, cache_hits=6, sky_misses=24, uncached_hits=2, integrated=12,
                  temporal=dict(active=True, retained=1, new_or_dynamic=1, capture_changed=0, ray_changed=0))
     split = dict(cache_sum=[65536, 0], cache_y=[32768, 0], hardware_before_y=[65536, 0], hardware_residual_y=[0, 0])
@@ -54,6 +60,69 @@ def observation():
     return dict(state="recorded", frame=72, regional=False, submissions=draw, revision=23, cards=cache,
                 counters=counters, radiosity=radio, radiance=radiance, gi_card_matches=1,
                 final_gather=dict(lite_receivers=0, lite_fallback=0, restir_receivers=4, restir_fallback=1))
+
+
+def surfaces(*kinds):
+    s = observation()
+    cache, counters = s["cards"], s["counters"]
+    reg, population = cache["registration_by_class"], cache["population"]
+    # A pose proxy and a shadow-only twin are always fallback, even near the eye.
+    reg["posed_people"].update(submitted=1, fallback=1)
+    reg["leaf"].update(submitted=1, fallback=1)
+    population.update(leaf_instances=1, shadow_leaf_twins=1, invalid_bounds_or_unsupported=1,
+                      unavailable=2, submitted=3 + len(kinds))
+    for kind in kinds:
+        reg[kind].update(submitted=reg[kind]["submitted"] + 1, admitted=1)
+        counters["coverage_by_class"][kind].update(captured_texels=1, lookups=2, matched=1, fallback=1)
+    cache.update(mesh_cards=1 + len(kinds), supported_candidates=1 + len(kinds),
+                 rigid_dynamic=int("rigid" in kinds))
+    if "skinned" in kinds:
+        population.update(skinned_instances=1, skinned_admitted=1)
+    if "leaf" in kinds:
+        population.update(leaf_instances=2, geometric_blades=1, admitted_blades=1)
+    counters["coverage_by_class"]["static"]["captured_texels"] -= len(kinds)
+    counters.update(lookups=3 + 2 * len(kinds), matched=2 + len(kinds),
+                    fallback=1 + len(kinds), no_coverage=len(kinds))
+    s["radiance"]["matched_cards"] += len(kinds)
+    return s
+
+
+def frozen_surfaces(folder, enabled, crowd=("skinned",)):
+    from earth_perf.light_receipts import digest
+
+    def save(path, data):
+        (folder / path).write_text(json.dumps(data))
+
+    (folder / "capture").mkdir(parents=True, exist_ok=True)
+    names = ["grove", "crowd"]
+    poses = [dict(name=k) for k in names]
+    save("capture/shots.json", poses)
+    camera = "capture/shots.json"
+    args = ["--shots", camera, "--play-look", "--scene-light-capture", "--light-samples",
+            "--restir-di", "--rt-gi", "--lumen-surface-cache" if enabled else "--no-lumen-surface-cache"]
+    save("inputs.json", dict(args=args, commits={"native": "a"*40},
+         camera=dict(path=camera, sha256=digest((folder / camera).read_bytes())),
+         light_check=dict(reference=False, poses=names, frames=72, probes="renderer defaults")))
+    checks = []
+    for i, spec in enumerate(poses):
+        name, frame = spec["name"], (i + 1)*72
+        sample = surfaces("rigid", "leaf") if i == 0 else surfaces(*crowd)
+        receipt = still(sample)
+        if not enabled:
+            draw = sample["submissions"]
+            draw["passes"]["surface_cache"] = draw["passes"]["probe_visibility"]
+            draw["passes"]["radiosity"] = draw["passes"]["probe_visibility"]
+            receipt = dict(status="no_surface_cache_or_gi", regional=False, shot_frame=72,
+                           draw_submissions=draw)
+        scene = dict(png=name + ".png", frames_noted=frame)
+        save(name + ".scene.json", scene)
+        save(name + ".json", dict(file=scene["png"], name=name, input=spec, weather="clear",
+             command_line=["eo-app", *args, "--out", str(folder)], time_of_day=21, width=32, height=18,
+             rt=dict(gi=dict(asked=True, live=True, config={}), shot=dict(gi=dict(frames=72, traced_frames=72))),
+             resolved=dict(eye=[0, i, 3], yaw_rad=0, pitch_rad=0, fov_y_deg=50),
+             taa=dict(frames=72, fixed_frames=72, scene_light=scene, lumen_evidence=receipt)))
+        checks.append(dict(name=name, frame=frame))
+    save("light-check.json", checks)
 
 
 def editor(s):
@@ -306,8 +375,9 @@ class LumenReceipts(unittest.TestCase):
     def test_real_declarations_and_delayed_editor_match_fixed_shot(self):
         registry = json.loads((TOOLS / "registry/migrations.json").read_bytes())
         tasks = {"P-" + item["id"] for item in registry["items"] if item["id"].startswith("L")}
-        row = verify.editor(editor(observation()))
-        shot = light(still(observation()))
+        sample = surfaces("rigid", "skinned", "leaf")
+        row = verify.editor(editor(sample))
+        shot = light(still(sample))
         self.assertEqual(row["tasks"], shot["tasks"])
         self.assertEqual(set(row["tasks"]), tasks)
         self.assertEqual((row["frame"], row["survey_frame"], shot["scene_frame"]), (72, 75, 144))
@@ -316,6 +386,110 @@ class LumenReceipts(unittest.TestCase):
         self.assertEqual(shot["tasks"]["P-L15"]["counters"]["bent_sample"]["pixel"], [3, 4])
         self.assertEqual([k for k, v in row["tasks"].items() if v["state"] == "measured"],
                          ["P-L06", "P-L07", "P-L08", "P-L09", "P-L10", "P-L12", "P-L13", "P-L15"])
+
+    def test_surface_registration_rejects_false_owners_and_unbalanced_population(self):
+        for path, wrong in (("cards.population.shadow_leaf_twins", 2),
+                            ("cards.population.admitted_blades", True),
+                            ("cards.population.skinned_instances", 3),
+                            ("cards.population.posed_figures_and_groves", 1),
+                            ("cards.population.over_capacity", 1), ("cards.population.submitted", 9),
+                            ("cards.mesh_cards", 3), ("cards.rigid_dynamic", 0),
+                            ("cards.registration_by_class.leaf.fallback", 0),
+                            ("cards.registration_by_class.skinned_figures_and_groves.fallback", 1),
+                            ("cards.registration_by_class.other_or_invalid.fallback", -1)):
+            s = surfaces("rigid", "skinned", "leaf")
+            mutate(s, path, wrong)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                light(still(s))
+        s = surfaces("leaf")
+        s["cards"]["population"].update(geometric_blades=0, shadow_leaf_twins=2)
+        with self.assertRaisesRegex(ValueError, "Shadow-only"):
+            light(still(s))
+        s = surfaces("skinned")
+        s["cards"]["registration_by_class"]["posed_people"].update(admitted=1, fallback=0)
+        with self.assertRaisesRegex(ValueError, "posed_people"):
+            light(still(s))
+        for kind in ("posed_person", "other", "leaf"):
+            s = surfaces("skinned")
+            classes = s["counters"]["coverage_by_class"]
+            classes[kind], classes["skinned"] = classes["skinned"], classes[kind]
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "attribution"):
+                light(still(s))
+
+    def test_legacy_twins_never_supply_leaf_coverage(self):
+        for has_blades in (False, True):
+            s = surfaces("leaf") if has_blades else surfaces("rigid")
+            for key in ("geometric_blades", "admitted_blades", "shadow_leaf_twins"):
+                del s["cards"]["population"][key]
+            if has_blades:
+                with self.assertRaisesRegex(ValueError, "blade registration"):
+                    light(still(s))
+            else:
+                self.assertEqual(light(still(s))["tasks"]["P-L08"]["matched_classes"], ["rigid"])
+
+    def test_surface_classes_need_captured_matches_gather_activity_and_fallback(self):
+        self.assertEqual(light(still(observation()))["tasks"]["P-L08"]["state"], "partial")
+        s = surfaces("rigid", "skinned", "leaf")
+        s.update(gi_card_matches=0)
+        s["radiance"]["matched_cards"] += 1
+        self.assertEqual(light(still(s))["tasks"]["P-L08"]["matched_classes"], [])
+        s = surfaces("rigid", "skinned", "leaf")
+        classes = s["counters"]["coverage_by_class"]
+        classes["leaf"].update(lookups=1, fallback=0)
+        classes["static"].update(lookups=4, fallback=2)
+        self.assertEqual(light(still(s))["tasks"]["P-L08"]["state"], "partial")
+        classes["leaf"]["captured_texels"] = 0
+        classes["static"]["captured_texels"] += 1
+        with self.assertRaisesRegex(ValueError, "leaf attribution"):
+            light(still(s))
+
+    def test_only_matching_camera_sets_can_cover_surface_classes_across_poses(self):
+        with tempfile.TemporaryDirectory() as temp:
+            on, off = Path(temp) / "cards", Path(temp) / "direct"
+            frozen_surfaces(on, True)
+            frozen_surfaces(off, False)
+
+            def run(*extra):
+                with redirect_stdout(io.StringIO()) as stream:
+                    code = verify.main([str(on), "--against", str(off), "--require", "P-L08", *extra])
+                return code, json.loads(stream.getvalue())
+
+            code, report = run()
+            self.assertEqual(code, 0)
+            self.assertTrue(report["surface_classes"]["paired"])
+            self.assertEqual(report["surface_classes"]["classes"]["skinned"]["matched_poses"], ["crowd"])
+            for pose in report["observations"]:
+                self.assertNotIn("P-L08", pose["measured"])
+                self.assertEqual(pose["surface_control"]["surface_cache"], "disabled")
+            self.assertEqual(run("--require", "P-L01")[0], 1)
+            frozen_surfaces(on, True, crowd=())
+            code, report = run()
+            self.assertEqual((code, report["surface_classes"]["missing"]), (1, ["skinned"]))
+            with self.assertRaisesRegex(ValueError, "complete surface"):
+                verify.verify(on / "grove.json", off)
+            for file, key, wrong in (("inputs", "commits.native", "b"*40),
+                                     ("crowd", "resolved.yaw_rad", .5),
+                                     ("grove", "time_of_day", 11),
+                                     ("grove", "rt.shot.gi.traced_frames", 0),
+                                     ("grove", "taa.lumen_evidence.draw_submissions.trace_scene_live", False),
+                                     ("grove", "taa.lumen_evidence.draw_submissions.passes.surface_cache.requested", True)):
+                frozen_surfaces(off, False)
+                path = off / (file + ".json")
+                data = verify.read(path)
+                mutate(data, key, wrong)
+                path.write_text(json.dumps(data))
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    verify.verify(on, off)
+            frozen_surfaces(off, False)
+            shot = off / "crowd.json"
+            data = verify.read(shot)
+            data["command_line"].insert(-2, "--no-rt-people-receivers")
+            shot.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "command changed"):
+                verify.verify(on, off)
+            frozen_surfaces(off, True)
+            with self.assertRaisesRegex(ValueError, "explicit surface-cache"):
+                verify.verify(on, off)
 
     def test_stale_survey_counters_and_wrong_scene_or_shot_frame(self):
         for path, wrong in (("sample.revision", 22), ("sample.frame", 76),

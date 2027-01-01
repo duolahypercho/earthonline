@@ -3,6 +3,9 @@
 From native: python3 -m tools.earth_perf.lumen_receipts REPORT [--require P-L15]
 REPORT is a directory or one of its NAME.json / NAME.lumen.json receipts.
 For fixed native path captures use REF --against CONTROL --require P-L21.
+For matched surface registration use CARDS --against DIRECT --require P-L08.
+Each required class needs a captured match on a GI-active draw and an observed
+lookup fallback across the selected still poses. Matches include updater hits.
 A single capture reports receiver weights without a comparison.
 Exit 2 for invalid data, 1 for missing required measurements or no functional
 measurements. Draw evidence cannot approve tickets, attribute final pixels
@@ -231,6 +234,86 @@ def far_field(c, directional, passes, regional):
     return result
 
 
+SURFACES = ("rigid", "skinned", "leaf")
+CARD_OWNERS = ("static", *SURFACES)
+FALLBACK_OWNERS = ("posed_people", "skinned_figures_and_groves", "other_or_invalid")
+
+
+def surface_classes(cache, counters, gi):
+    """Reconcile per-instance registration and per-lookup GPU counters separately."""
+    reg, population = cache["registration_by_class"], cache["population"]
+    check(set(reg) == set(CARD_OWNERS + FALLBACK_OWNERS), "Missing or unknown registration class")
+    for kind, row in reg.items():
+        submitted, admitted, rejected = counts(row, "submitted admitted fallback")
+        check(submitted == admitted + rejected and (kind in CARD_OWNERS or not admitted),
+              f"Invalid {kind} card registration")
+    meshes, rigid, supported = counts(cache, "mesh_cards rigid_dynamic supported_candidates")
+    total, capacity, excess, unavailable = counts(population, "submitted capacity over_capacity unavailable")
+    check(sum(row["submitted"] for row in reg.values()) == total == supported + unavailable
+          and sum(row["admitted"] for row in reg.values()) == meshes == min(capacity, supported)
+          and meshes + excess == supported and reg["rigid"]["admitted"] == rigid,
+          "Inconsistent surface population or capacity")
+    check(counts(population, "leaf_instances skinned_instances skinned_admitted "
+                 "posed_figures_and_groves invalid_bounds_or_unsupported") == [
+                     reg["leaf"]["submitted"], reg["skinned"]["submitted"], reg["skinned"]["admitted"],
+                     reg["skinned_figures_and_groves"]["submitted"],
+                     reg["posed_people"]["submitted"] + reg["other_or_invalid"]["submitted"]],
+          "Surface registration disagrees with instance classes")
+    split = ("shadow_leaf_twins", "geometric_blades", "admitted_blades")
+    if any(k in population for k in split):
+        check(all(k in population for k in split), "Incomplete geometric blade population")
+        twins, blades, admitted = counts(population, " ".join(split))
+        check(twins + blades == reg["leaf"]["submitted"] and admitted == reg["leaf"]["admitted"] <= blades,
+              "Shadow-only leaf twins cannot own cards")
+    else:
+        # Pre-blade archives counted only shadow twins, never geometric owners.
+        check(not reg["leaf"]["admitted"], "No geometric blade registration")
+        blades = 0
+    skin = supported - reg["static"]["submitted"] - reg["rigid"]["submitted"] - blades
+    check(reg["skinned"]["admitted"] <= skin <= reg["skinned"]["submitted"],
+          "Unsupported instances counted as card candidates")
+
+    classes = counters["coverage_by_class"]
+    check(set(classes) == set(CARD_OWNERS + ("posed_person", "other")), "Missing or unknown coverage class")
+    rows = []
+    for kind, data in classes.items():
+        row = counts(data, "captured_texels lookups matched fallback")
+        captured, lookups, hits, missed = row
+        check(lookups == hits + missed and (not hits or captured)
+              and (not captured or kind in CARD_OWNERS and reg[kind]["admitted"]),
+              f"Bad {kind} attribution")
+        rows.append(row)
+    check(list(map(sum, zip(*rows))) == counts(counters, "valid_texels lookups matched fallback"),
+          "Card class totals disagree")
+    # Matches include radiance updater rays. GI use is known for this draw
+    # only, never for an individual class or the final visible pixels.
+    matched = [k for k in SURFACES if classes[k]["matched"] and gi]
+    fallback = [k for k in SURFACES if classes[k]["fallback"]]
+    result = evidence(len(matched) == len(fallback) == len(SURFACES),
+                      "Card matches include updater hits. GI gather use is draw-wide",
+                      dict(registration=reg, population=population, coverage=classes),
+                      counters["fallback"])
+    result.update(matched_classes=matched, fallback_classes=fallback)
+    if result["state"] != "measured" and counters["matched"]:
+        result["state"] = "partial"
+    return result
+
+
+def surface_summary(poses):
+    """A pose set may span a street, a person and a grove in the same run."""
+    rows = [(p["name"], p["tasks"]["P-L08"]) for p in poses]
+    classes = {}
+    for kind in SURFACES:
+        matches = [name for name, row in rows if kind in row.get("matched_classes", ())]
+        fallbacks = [name for name, row in rows if kind in row.get("fallback_classes", ())]
+        classes[kind] = dict(state="measured" if matches and fallbacks else "partial",
+                             matched_poses=matches, fallback_poses=fallbacks)
+    missing = [k for k, v in classes.items() if v["state"] != "measured"]
+    incomplete = [p["name"] for p in poses if p["state"] != "recorded"]
+    return dict(state="partial" if missing or incomplete else "measured",
+                missing=missing, unrecorded_poses=incomplete, classes=classes)
+
+
 def cards(out, sample, cache, draw, c, radio, directional, gather):
     tasks = out["tasks"]
     passes = out["submissions"]
@@ -267,20 +350,6 @@ def cards(out, sample, cache, draw, c, radio, directional, gather):
                               "New or retained card samples. Confirmed hits also used a ray",
                               dict(multiview=m, source=cache["multiview"], pages=pages, valid=valid,
                                    settings=selected), fallback)
-    classes = c["coverage_by_class"]
-    rows = []
-    for name in ("static", "rigid", "skinned", "leaf", "posed_person", "other"):
-        row = counts(classes[name], "captured_texels lookups matched fallback")
-        check(row[1] == row[2] + row[3], f"Bad {name} attribution")
-        rows.append(row)
-    check(list(map(sum, zip(*rows))) == [valid, lookups, hits, missed], "Card class totals disagree")
-    registration = cache["registration_by_class"]
-    for kind in ("static", "rigid", "skinned"):
-        submitted, admitted, rejected = counts(registration[kind], "submitted admitted fallback")
-        check(submitted == admitted + rejected and (not classes[kind]["matched"] or admitted),
-              f"Invalid {kind} card registration")
-    tasks["P-L08"] = evidence(hits, "All card matches by class, including updater hits",
-                              dict(registration=registration, coverage=classes), missed)
     tiles = c["direct_lighting"]
     binned, other, shared, point, prepared, stale = counts(
         tiles, "binned_tiles unbinned_tiles shared_word_reads point_word_reads prepared_words stale_words")
@@ -313,6 +382,7 @@ def cards(out, sample, cache, draw, c, radio, directional, gather):
     tasks["P-L15"] = contact(c.get("gi_contact"), gather)
     gi, = counts(sample, "gi_card_matches")
     check(gi + updates == hits, "GI card matches include updater hits")
+    tasks["P-L08"] = surface_classes(cache, c, gi)
     out["cards"] = dict(generation=gen, pages=pages, captured_texels=valid, lookups=lookups,
                         matched=hits, updater_matches=updates, gi_gather_matches=gi, fallback=missed)
 
@@ -865,6 +935,42 @@ def regional_cards(folder, info):
     return dict(mode="regional", commit=commit, observations=poses)
 
 
+def surface_args(args, enabled):
+    toggles = ("--no-lumen-surface-cache", "--lumen-surface-cache")
+    check([arg for arg in args if arg in toggles] == [toggles[enabled]],
+          "Expected one explicit surface-cache switch")
+    check(args.count("--shots") == 1, "Expected one surface camera")
+    return [arg for arg in args if arg not in toggles]
+
+
+def surface_view(data, enabled, frames):
+    command = data["command_line"]
+    check(command[-2] == "--out" and command.count("--out") == 1, "Unknown capture command")
+    args = surface_args(command[1:-2], enabled)
+    args[args.index("--shots") + 1] = "<frozen camera>"
+    camera = {**data["resolved"], **data.get("resolved_framed", {})}
+    values = [*camera["eye"], camera["yaw_rad"], camera["pitch_rad"], camera["fov_y_deg"],
+              data["time_of_day"]]
+    check(len(values) == 7 and all(map(number, values)) and all(counts(data, "width height")),
+          "Invalid surface camera")
+    rt = data["rt"]
+    check(rt["gi"]["asked"] is True and rt["gi"]["live"] is True
+          and counts(rt["shot"]["gi"], "frames traced_frames") == [frames, frames]
+          and data["taa"]["lumen_evidence"]["regional"] is False,
+          "Surface comparison needs traced GI on both sides")
+    return args, values, data["width"], data["height"], data["weather"], rt["gi"]["config"]
+
+
+def fixed_light(run, index, frames):
+    spec, entry, folder = run["poses"][index], run["checks"][index], run["folder"]
+    name = spec["name"]
+    data = read(folder / (name + ".json"))
+    check(data["file"] == data["taa"]["scene_light"]["png"] == name + ".png"
+          and read(folder / (name + ".scene.json")) == data["taa"]["scene_light"],
+          "Wrong light-check sidecar")
+    return data, light(data, spec, entry, frames)
+
+
 def verify(path, against=None):
     path = Path(path)
     folder = path if path.is_dir() else path.parent
@@ -884,8 +990,8 @@ def verify(path, against=None):
                 row["state"] == "measured", row["reason"], row["shot"]["history"],
                 row["state"] == "fallback")
         return report
-    check(against is None, "--against needs a fixed path-tracer report")
     if info.get("editor_check") is True:
+        check(against is None, "Cannot pair live editor observations")
         files = sorted(folder.glob("*.lumen.json")) if path == folder else [path]
         check(files and all(p.name.endswith(".lumen.json") for p in files), "Missing named editor observations")
         commit, = info["commits"].values()
@@ -899,34 +1005,62 @@ def verify(path, against=None):
     # contract. This report is independent of the DI and image verifier.
     from .light_receipts import FRAMES, plan
     run = plan(folder)
+    other = None
+    if against is not None:
+        check(path == folder and Path(against).is_dir(), "Use complete surface capture folders")
+        other = plan(Path(against))
+        check(all(run[k] == other[k] for k in ("poses", "settings", "commit", "reference", "requested"))
+              and surface_args(run["common"], True) == surface_args(other["common"], False),
+              "Unmatched surface control inputs")
     poses = []
-    for spec, entry in zip(run["poses"], run["checks"]):
+    previous = 0
+    for i, spec in enumerate(run["poses"]):
         name = spec["name"]
-        shot = folder / (name + ".json")
-        if path != folder and path != shot:
+        if path != folder and path != folder / (name + ".json"):
             continue
-        data = read(shot)
-        check(data["file"] == data["taa"]["scene_light"]["png"] == name + ".png"
-              and read(folder / (name + ".scene.json")) == data["taa"]["scene_light"],
-              "Wrong light-check sidecar")
-        poses.append(light(data, spec, entry, FRAMES))
+        data, pose = fixed_light(run, i, FRAMES)
+        check(pose["scene_frame"] >= previous + FRAMES, f"{name} overlapping frame window")
+        previous = pose["scene_frame"]
+        if other:
+            control, off = fixed_light(other, i, FRAMES)
+            check(pose["scene_frame"] == off["scene_frame"]
+                  and surface_view(data, True, FRAMES) == surface_view(control, False, FRAMES),
+                  f"{name} surface draw, conditions or command changed")
+            draw = control["taa"]["lumen_evidence"]["draw_submissions"]
+            check(pose["state"] == "recorded" and off["state"] == "no_surface_cache_or_gi"
+                  and off["submissions"]["surface_cache"] == "disabled"
+                  and off["submissions"]["radiosity"] != "submitted"
+                  and draw["passes"]["surface_cache"]["requested"] is False
+                  and all(draw[k] is True for k in ("trace_scene_attached", "trace_camera_supported", "trace_scene_live")),
+                  f"{name} missing live surface-cache contrast")
+            pose["surface_control"] = dict(state=off["state"], surface_cache="disabled",
+                                           scene_frame=off["scene_frame"], gi_traced_frames=FRAMES)
+        poses.append(pose)
     check(poses, "Undeclared light-check pose")
-    return dict(mode="light", commit=run["commit"], observations=poses)
+    return dict(mode="light", commit=run["commit"], observations=poses,
+                surface_classes=dict(surface_summary(poses), paired=against is not None))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--against", type=Path, help="Matched clip control or real-time path control without --pt-reference")
+    parser.add_argument("--against", type=Path, help="Matched clip, real-time path or cache-disabled fixed-light control")
     parser.add_argument("--require", choices=TASKS, action="append", default=[],
-                        help="Require this functional counter on every selected draw (repeatable)")
+                        help="Require each draw, except P-L08 uses class coverage over the selected light poses")
     args = parser.parse_args(argv)
     try:
         report = verify(args.report, args.against)
         for pose in report["observations"]:
             pose["measured"] = [k for k, v in pose["tasks"].items() if v["state"] == "measured"]
         print(json.dumps(report, indent=2, allow_nan=False))
-        return int(any(not p["measured"] or set(args.require) - set(p["measured"])
+        required = set(args.require)
+        if "P-L08" in required and "surface_classes" in report:
+            if report["surface_classes"]["state"] != "measured":
+                return 1
+            required.remove("P-L08")
+            if not required:
+                return 0
+        return int(any(not p["measured"] or required - set(p["measured"])
                        for p in report["observations"]))
     except (OSError, EOFError, ValueError, KeyError, TypeError, OverflowError, AttributeError, IndexError, ImportError) as exc:
         print(f"Invalid Lumen receipt: {exc}", file=sys.stderr)
