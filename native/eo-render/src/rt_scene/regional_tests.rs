@@ -50,7 +50,10 @@ fn regional_cards_gpu_rebase_rejects_recycled_local_owners() {
             upload(bytemuck::cast_slice(&vertices), B::STORAGE | B::BLAS_INPUT)
         };
         let ib = upload(bytemuck::cast_slice(&[0u32, 1, 2]), B::STORAGE | B::BLAS_INPUT);
-        let mat = upload(bytemuck::cast_slice(&[0.8f32; 64]), B::STORAGE);
+        // Use the native opaque material. Filling every word with the same
+        // float also sets glass flags and metalness in the packed table.
+        let materials = [crate::authored::GpuMaterial::vertex_colour(); 4];
+        let mat = upload(bytemuck::cast_slice(&materials), B::STORAGE);
         let mut uniform = vec![0f32; look::LOOK_UNIFORM_BYTES / 4];
         uniform[2] = 1.;
         uniform[4..8].copy_from_slice(&[1., 1.5, 2., 1.]);
@@ -81,7 +84,7 @@ fn regional_cards_gpu_rebase_rejects_recycled_local_owners() {
             let valid = report["counters"]["valid_texels"].as_u64().unwrap();
             let pages = report["cards"].as_u64().unwrap();
             let texels = pages * 16 * 16;
-            assert!(pages > 0 && valid > 0);
+            assert!(pages > 0 && valid > 0, "regional capture warm={warm}, eye={eye:?}: {report}");
             assert_eq!(history["first_capture"]["reused_pages"], 0);
             assert_eq!(history["first_capture"]["recaptured_pages"], pages);
             assert_eq!(history["last_capture"]["reused_pages"], if warm { pages } else { 0 });
