@@ -78,7 +78,7 @@ pub(crate) fn gather(mut s: String) -> String {
     swap(
         &mut s,
         texel,
-        "incident += gc_read(textureLoad(rt_in_a, vec2i(p), 0), saturate(nl) * stencil.weights[j]) * stencil.weights[j];",
+        "incident += gc_sample(textureLoad(rt_in_a, vec2i(p), 0), saturate(nl) * stencil.weights[j], d) * stencil.weights[j];",
     );
     let start = "    let result = lp_integral(";
     let mut_result = "    var result = lp_integral(";
@@ -98,16 +98,19 @@ pub(crate) fn gather(mut s: String) -> String {
         &format!(
             "    gc_bins = vec4f(0.);
     gc_weight = 0.;
+    gc_light = vec4f(0.);
+    gc_basis = vec3f(0.);
 {integral}
     if (gc_weight > 0. && rt.jitter.x >= 1.{opaque}) {{
         let covered = gc_bins.w / gc_weight;
         let local = gc_contact(pixel, c, n, covered);
-        let replace = gc_residual(local, covered);
-        if (replace > 0.) {{
+        let residual = gc_residual(local.w, covered);
+        if (residual > 0.) {{
+            let replace = gc_replace(residual, local.xyz, n);
             let before = result.irradiance;
             let near = gc_return(before, gc_bins, gc_weight);
             result.irradiance = mix(before, near, replace);
-            result.open *= 1. - replace;
+            result.open *= 1. - residual;
             result.angular *= lk_luma(result.irradiance) / max(lk_luma(before), 1e-8);
         }}
     }}"
@@ -193,6 +196,59 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
         assert_eq!(&rows[1][1..4], &[0., 0., 1.]);
         assert!((rows[1][4] - std::f32::consts::PI).abs() < 1e-5);
         assert_eq!(rows[1][7], 0.);
+    }
+
+    #[test]
+    fn gi_contact_gpu_bends_away_from_a_corner_and_only_shades_the_residual() {
+        let body = crate::wgsl!("gi_contact.wgsl");
+        let src = math()
+            + &body[..body.find("fn gc_tap(").unwrap()]
+            + r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x != 0u) { return; }
+    let n = vec3f(0.,1.,0.);
+    let right = vec4f(1.,0.,0.,1.);
+    let forward = vec4f(0.,0.,1.,1.);
+    let bent = gc_bent(n, .125 * (gc_visible(right,1.) + gc_visible(forward,1.)), .75);
+    let flat = gc_bent(n,gc_visible(right,0.),1.);
+    let lit = vec4f(1.,1.,1.,0.);
+    let black = vec4f(0.);
+    let a = normalize(vec3f(1.,1.,0.));
+    let b = normalize(vec3f(-1.,1.,0.));
+    _ = gc_sample(lit,.5,a);
+    _ = gc_sample(lit,.5,b);
+    results[0] = vec4f(bent,gc_replace(.25,bent,n));
+    results[1] = vec4f(flat,gc_replace(.25,flat,n));
+    gc_light = vec4f(0.);
+    gc_basis = vec3f(0.);
+    gc_weight = 0.;
+    _ = gc_sample(lit,.5,a);
+    _ = gc_sample(black,.5,b);
+    results[2] = vec4f(gc_replace(.25,bent,n),gc_replace(.25,flat,n),
+                      gc_replace(gc_residual(.25,.25),bent,n),gc_replace(1.,bent,n));
+    gc_light = vec4f(0.);
+    gc_basis = vec3f(0.);
+    gc_weight = 0.;
+    _ = gc_sample(black,.5,a);
+    _ = gc_sample(lit,.5,b);
+    results[3] = vec4f(gc_replace(.25,bent,n),gc_residual(.25,0.),0.,0.);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 2, 1) else {
+            return;
+        };
+        let [x, y, z] = [rows[0][0], rows[0][1], rows[0][2]];
+        assert!(x < 0. && z < 0. && y > 0.);
+        assert!((x * x + y * y + z * z - 1.).abs() < 1e-5);
+        assert_eq!(&rows[0][3..], &[0.25, 0., 1., 0., 0.25]);
+        let [wall, flat, covered, closed, open, scalar, _, _] = rows[1];
+        eprintln!(
+            "contact removed light: wall {wall}, scalar {scalar}, open {open}, covered {covered}"
+        );
+        assert!(wall > scalar && scalar > open && open > 0.);
+        assert_eq!([flat, covered, closed, scalar], [0.25, 0., 1., 0.25]);
     }
 
     #[test]
