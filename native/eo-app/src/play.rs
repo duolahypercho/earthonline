@@ -45,6 +45,29 @@ use std::time::Instant;
 const PLAYER_MEDIAN_BUDGET_MS: f64 = 0.5;
 const PLAYER_HITCH_BUDGET_MS: f64 = 2.0;
 
+/// Ordinary offscreen play keeps one submission in flight. Waiting for
+/// the survey itself also completes the previous submission on this queue.
+fn offscreen_wait_target<T>(previous: &mut Option<T>, submitted: T, survey: bool) -> Option<T> {
+    if survey {
+        *previous = None;
+        Some(submitted)
+    } else {
+        previous.replace(submitted)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn nanite_survey_waits_for_this_submission_and_resumes_normal_offscreen_queuing() {
+    let mut pending = None;
+    assert_eq!(offscreen_wait_target(&mut pending, 1, false), None);
+    assert_eq!(offscreen_wait_target(&mut pending, 2, false), Some(1));
+    assert_eq!(offscreen_wait_target(&mut pending, 3, true), Some(3));
+    assert_eq!(offscreen_wait_target(&mut pending, 4, true), Some(4));
+    assert_eq!(offscreen_wait_target(&mut pending, 5, false), None);
+    assert_eq!(offscreen_wait_target(&mut pending, 6, false), Some(5));
+}
+
 /// (game_lane.rs test) The game lane's switches as the `--play` line's parser reads them.
 #[cfg(test)]
 pub(crate) fn parse_game(raw: &[String]) -> Result<crate::game_lane::GameSwitches> {
@@ -7505,12 +7528,16 @@ mod window {
                 g.window.pre_present_notify();
                 g.ctx.queue.present(surface);
             } else {
-                // No swapchain to bound queued frames: two at most, as in the window. The
-                // frame before this one is done here (one queue: they share the output in
-                // order), which also services the map callbacks.
+                // Bound the queue and service map callbacks with the same wait.
+                // Only a private, paired Nanite survey needs this frame's copy.
                 detail!("offscreen_gpu_wait");
-                let before = self.offscreen_sent.replace(submitted);
-                if let Some(before) = before && let Err(e) = g.ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(before), timeout: None }) {
+                #[cfg(unix)]
+                let survey = self.live.as_ref().is_some_and(|s|
+                    s.nanite_survey_requested(&g.renderer, self.counters.presented_frames));
+                #[cfg(not(unix))]
+                let survey = false;
+                let target = offscreen_wait_target(&mut self.offscreen_sent, submitted, survey);
+                if let Some(index) = target && let Err(e) = g.ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None }) {
                     eprintln!("offscreen GPU submission failed: {e}");
                     el.exit();
                     return;

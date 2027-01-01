@@ -132,6 +132,62 @@ struct Pending {
     image: Option<Result<frame::Readback>>,
 }
 
+/// A paired editor survey can inspect only its own mapped camera copy.
+/// Check the submitted identity even when the last consumed copy is older.
+fn paired_nanite_survey(
+    pending: &[Pending], frame: u64, revision: &str, runtime: impl FnOnce() -> Value,
+) -> bool {
+    if !pending.iter().any(|p| matches!(p.request.command, Command::Status { include_features: true, .. })
+        && p.data["revision"] == revision)
+    {
+        return false;
+    }
+    let runtime = runtime();
+    let feedback = &runtime["feedback"];
+    let Some(serial) = feedback["submitted_serial"].as_u64() else { return false };
+    matches!(feedback["state"].as_str(), Some("measured" | "unmeasured"))
+        && feedback["submitted_frame"] == frame
+        && feedback["submitted_revision"] == revision
+        && feedback["submitted_copy_skipped"] == false
+        && feedback["consumed_serial"].as_u64().is_some_and(|s| s < serial)
+        && feedback["retired_through"].as_u64().is_some_and(|s| s < serial)
+}
+
+#[cfg(test)]
+#[test]
+fn nanite_survey_requires_a_paired_request_and_the_current_pending_copy() {
+    let request = |command| Pending {
+        request: Request { command, deadline: Instant::now(), reply: mpsc::channel().0 },
+        data: json!({"revision":"view-7"}),
+        image: None,
+    };
+    let status = |include_features| request(Command::Status { actor: "editor".into(), include_features });
+    let unrelated = [status(false), request(Command::Features {}),
+        request(Command::Frame { revision: None, native_frame: true })];
+    assert!(!paired_nanite_survey(&unrelated, 42, "view-7", || panic!("unexpected survey")));
+    let pending = [status(true)];
+    assert!(!paired_nanite_survey(&pending, 42, "view-8", || panic!("stale request")));
+    let runtime = json!({"feedback":{
+        "state":"measured", "submitted_serial":33, "submitted_frame":42,
+        "submitted_revision":"view-7", "submitted_copy_skipped":false,
+        "consumed_serial":31, "retired_through":0, "source_frame":40,
+    }});
+    let requested = |r| paired_nanite_survey(&pending, 42, "view-7", || r);
+    assert!(requested(runtime.clone()));
+    let mut first = runtime.clone();
+    first["feedback"]["state"] = json!("unmeasured");
+    assert!(requested(first));
+    for (key, value) in [
+        ("submitted_frame", json!(40)), ("submitted_revision", json!("view-6")),
+        ("state", json!("unavailable")), ("submitted_copy_skipped", json!(true)),
+        ("consumed_serial", json!(33)), ("retired_through", json!(33)),
+    ] {
+        let mut stale = runtime.clone();
+        stale["feedback"][key] = value;
+        assert!(!requested(stale), "{key}");
+    }
+}
+
 /// Only the attached renderer can establish a return. A pending jump may
 /// still be presenting the previous route for several frames.
 #[derive(Default)]
@@ -1048,6 +1104,18 @@ impl Session {
             look.sky
                 .set_editor_lights(queue, self.city_lights.unwrap(), &lamps);
         }
+    }
+
+    pub(super) fn nanite_survey_requested(&self, renderer: &eo_render::Renderer, frame: u64) -> bool {
+        if self.pending.is_empty() || !self.offscreen || !self.enabled || !self.timed_test()
+            || std::env::var("EO_EDITOR_CHECK").as_deref() != Ok("1")
+            || crate::last_switch("cluster-view") != Some(true)
+            || renderer.planet_scene().is_some()
+        {
+            return false;
+        }
+        let Some(draw) = renderer.cluster_draw.as_ref() else { return false };
+        paired_nanite_survey(&self.pending, frame, &self.scene.revision(), || draw.stats().nanite_runtime())
     }
 
     pub(super) fn regional_observation_requested(&self) -> bool {
