@@ -95,7 +95,7 @@ fn paired_writer_keeps_opaque_sample_graph_and_ownership_without_lighting_or_col
                 src = crate::rt_composite::ensure_rt_gbuf_wgsl(src, true, true, false);
                 let owns = crate::live_game::owns_camera_faces(class, look::shader_features().park_aaa);
                 if owns {
-                    src = crate::cluster_draw::raster::ownership::source(src);
+                    src = crate::cluster_draw::raster::ownership::class_source(src, class);
                 }
                 let writer = variant::feedback_only(src);
                 variant::check_control(&writer, true, true);
@@ -116,6 +116,12 @@ fn paired_writer_keeps_opaque_sample_graph_and_ownership_without_lighting_or_col
                     assert!(names.contains(required), "class {class} missing {required}");
                 }
                 assert_eq!(names.contains("nanite_owns_fragment"), owns);
+                if class == look::CITY_SPECIAL {
+                    assert!(!names.contains("nanite_kit_paint"));
+                    assert!(!names.contains("nanite_record_paint"));
+                } else if class == look::CITY_GENERAL {
+                    assert!(names.contains("nanite_kit_paint"));
+                }
                 assert!(!names.contains("look_light") && !names.contains("rtg_pack"));
                 assert!(graph.iter().any(|h| {
                     module.functions[*h]

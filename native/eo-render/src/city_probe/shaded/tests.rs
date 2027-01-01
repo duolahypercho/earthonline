@@ -63,7 +63,7 @@ fn face_keys_validate_on_real_material_and_vt_reader_variants() {
                         true,
                         false,
                     );
-                    let src = if routed { ownership::source(src) } else { src };
+                    let src = if routed { ownership::class_source(src, class) } else { src };
                     let tagged = source(&src, 6, routed);
                     let module = naga::front::wgsl::parse_str(&tagged).unwrap();
                     let info = naga::valid::Validator::new(

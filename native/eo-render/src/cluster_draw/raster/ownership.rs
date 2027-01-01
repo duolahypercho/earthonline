@@ -130,7 +130,25 @@ pub(crate) fn camera_source(src: String) -> String {
     )
 }
 
-fn owned_source(mut src: String, paint_counts: bool) -> String {
+/// The culler routes every kit object to GENERAL or GLASS. A mask-only
+/// SPECIAL list can reuse CITY_ALL shader text, so use the actual list
+/// here. Neither the camera nor a replay needs kit state in this class.
+pub(crate) fn class_source(mut src: String, class: u32) -> String {
+    if class != crate::look::CITY_SPECIAL {
+        return source(src);
+    }
+    guard_entries(&mut src);
+    let (guard, _) = ownership_parts();
+    format!("enable primitive_index;\n{src}\n{guard}")
+}
+
+fn ownership_parts() -> (&'static str, &'static str) {
+    crate::wgsl!("ownership.wgsl")
+        .split_once("// BEGIN KIT PAINT")
+        .expect("kit paint section")
+}
+
+fn guard_entries(src: &mut String) {
     for entry in ["fs", "fs_ids", "fs_rtg"] {
         let pattern = format!("@fragment\nfn {entry}(in: VOut)");
         let Some(start) = src.find(&pattern) else {
@@ -150,6 +168,10 @@ fn owned_source(mut src: String, paint_counts: bool) -> String {
             &format!("@fragment\nfn {entry}(in: VOut, @builtin(primitive_index) triangle: u32)"),
         );
     }
+}
+
+fn owned_source(mut src: String, paint_counts: bool) -> String {
+    guard_entries(&mut src);
     // Keep the ordinary expression in unguarded shaders. The optional kit
     // paint branch can be absent from specialized material variants.
     // Sign paint comes from its field. Never evaluate the encoded UV
@@ -162,7 +184,8 @@ fn owned_source(mut src: String, paint_counts: bool) -> String {
         "vcol = pow(in.color, vec3<f32>(2.2));",
         "let resolved_kit_paint = nanite_kit_paint(in.color); vcol = resolved_kit_paint.rgb;",
     );
-    let shader = crate::wgsl!("ownership.wgsl");
+    let (guard, shader) = ownership_parts();
+    let (head, tail) = guard.split_once("// STORE KIT SLOT").expect("kit slot");
     let (begin, rest) = shader
         .split_once("// BEGIN PAINT FEEDBACK")
         .expect("paint accounting");
@@ -170,5 +193,5 @@ fn owned_source(mut src: String, paint_counts: bool) -> String {
         .split_once("// END PAINT FEEDBACK")
         .expect("paint accounting");
     let account = if paint_counts { account } else { "" };
-    format!("enable primitive_index;\n{src}\n{begin}{account}{end}")
+    format!("enable primitive_index;\n{src}\n{head}nanite_paint_slot = hit.x >> 8u;{tail}{begin}{account}{end}")
 }

@@ -203,7 +203,7 @@ mod tests {
                     let src = look::city_shader_source_class(class);
                     let src = crate::rt_composite::ensure_rt_gbuf_wgsl(src, true, true, false);
                     let src = if crate::live_game::owns_camera_faces(class, look::shader_features().park_aaa) {
-                        crate::cluster_draw::raster::ownership::source(src)
+                        crate::cluster_draw::raster::ownership::class_source(src, class)
                     } else {
                         src
                     };

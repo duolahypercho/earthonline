@@ -129,13 +129,17 @@ fn nanite_cutout_special_reads_winners_in_forward_and_traced_camera() {
         let src = look::with_shader_features(features, || {
             let city = look::city_material_source(&[leaf], class, false);
             let src = rt_composite::ensure_rt_gbuf_wgsl(city, true, true, false);
-            ownership::source(src)
+            ownership::class_source(src, class)
         });
         let module = naga::front::wgsl::parse_str(&src)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         let info = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all(),
         ).validate(&module).unwrap();
+        // The mask-only fallback uses combined shader text. The actual
+        // list never contains kit paint and needs no feedback binding.
+        assert!(!module.global_variables.iter().any(|(_, v)|
+            v.binding.is_some_and(|b| b.group == 2 && b.binding == 2)));
         for name in ["fs", "fs_rtg"] {
             let entry = module.entry_points.iter().position(|e| e.name == name).unwrap();
             let uses = info.get_entry_point(entry);
@@ -383,7 +387,7 @@ impl CityRecipe {
             if class == look::CITY_GENERAL && !probe && !visible {
                 ownership::camera_source(csrc)
             } else {
-                ownership::source(csrc)
+                ownership::class_source(csrc, class)
             }
         } else { csrc };
         let csrc = match variant {

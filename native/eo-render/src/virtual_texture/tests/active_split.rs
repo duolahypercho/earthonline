@@ -133,7 +133,7 @@ fn production_city_source(class: u32, free: bool, routed: bool) -> String {
     let src = if free { look::volume_free(src) } else { src };
     let src = rt_composite::ensure_rt_gbuf_wgsl(src, true, true, false);
     if routed {
-        crate::cluster_draw::raster::ownership::source(src)
+        crate::cluster_draw::raster::ownership::class_source(src, class)
     } else {
         src
     }
