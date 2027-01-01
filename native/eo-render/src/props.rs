@@ -240,6 +240,61 @@ struct PrFrame {
     copy_step: [f32; 4],
 }
 
+/// CPU pose of one rooted plant, driven by the same clock and weather as
+/// pr_wind. The existing prop instance pipeline owns its own deformation.
+#[derive(Clone, Copy)]
+pub struct PlantWind {
+    t: f32,
+    wd: [f32; 2],
+    amp: f32,
+    ws: f32,
+    weather: bool,
+}
+
+impl PlantWind {
+    /// Rigid tilt for an imported plant with no per-vertex flex data.
+    /// A unit-height crown gives the same lean at every authored scale.
+    pub fn tilt(self, root: glam::Vec3) -> glam::Quat {
+        let d = self.offset(root, glam::Vec3::Y, 1., 1., 0);
+        let up = glam::Vec3::new(d.x, 1., d.z).normalize_or_zero();
+        if up.y <= 0. { return glam::Quat::IDENTITY; }
+        glam::Quat::from_rotation_arc(glam::Vec3::Y, up)
+    }
+
+    fn offset(self, pos: glam::Vec3, p: glam::Vec3, w: f32, scale_y: f32, variant: u8) -> glam::Vec3 {
+        let Self { t, wd, amp, ws, weather } = self;
+        let phase = pos.x * 0.071 + pos.z * 0.113 + f32::from(variant) * 0.37;
+        if !weather {
+            let gust = (t * 0.9 + phase).sin() * 0.6 + (t * 2.1 + phase * 1.3).sin() * 0.3;
+            let flutter = (t * 5.3 + phase * 2.9 + (p.x + p.z) * 3.0).sin() * 0.1 * w;
+            let a = (gust + flutter) * w * amp * scale_y;
+            return glam::Vec3::new(wd[0] * a, -a.abs() * 0.05, wd[1] * a);
+        }
+        let perp = [-wd[1], wd[0]];
+        let adv = (pos.x * wd[0] + pos.z * wd[1]) * 0.042;
+        let cross_p = (pos.x * perp[0] + pos.z * perp[1]) * 0.029;
+        let wave_spd = 1.15 + 2.35 * ws;
+        let squall = 0.5 + 0.5 * (adv * 0.45 - t * (0.42 + 0.65 * ws) + cross_p * 0.7).sin();
+        let g1 = (adv - t * wave_spd + phase * 0.35).sin();
+        let g2 = (adv * 1.75 - t * (wave_spd * 1.95) + phase * 1.15).sin();
+        let gust_along = (0.30 + 0.58 * squall) * (0.55 * ws) + (g1 * 0.62 + g2 * 0.34) * (0.55 + 0.55 * squall);
+        let sway_cross = ((t * (1.05 + 1.45 * ws) + phase * 1.7).sin() * 0.36
+            + (t * (2.6 + 2.1 * ws) + phase * 2.3 + p.y * 0.4).sin() * 0.16)
+            * (0.35 + 0.65 * ws);
+        let leaf_freq = 4.6 + 6.5 * ws;
+        let f_arg = t * leaf_freq + phase * 2.9 + (p.x * 2.7 + p.z * 3.1 + p.y * 1.9);
+        let flutter_a = f_arg.sin() * (0.12 + 0.24 * ws) * w;
+        let flutter_c = (f_arg * 1.27 + 1.1).cos() * (0.09 + 0.19 * ws) * w;
+        let flutter_y = (f_arg * 1.63 + 2.4).sin() * (0.04 + 0.10 * ws) * w * w;
+        let scale = w * amp * scale_y;
+        let dx = wd[0] * ((gust_along + flutter_a) * scale) + perp[0] * ((sway_cross + flutter_c) * scale);
+        let dz = wd[1] * ((gust_along + flutter_a) * scale) + perp[1] * ((sway_cross + flutter_c) * scale);
+        let approx_h = (p.y * scale_y).max(2.5);
+        let droop = -(dx * dx + dz * dz) / (2.0 * approx_h) + flutter_y * amp * scale_y;
+        glam::Vec3::new(dx, droop, dz)
+    }
+}
+
 /// Previous-frame prop wind/clock snapshot uploaded to the standalone velocity pass
 /// (`props_velocity.wgsl`, `props_leaf_fall_velocity.wgsl`, `@group(3)`).
 #[repr(C)]
@@ -4302,6 +4357,48 @@ impl PropsGpu {
         &self.stats
     }
 
+    /// Sample only when a visible, separately uploaded plant opts into wind.
+    pub fn placed_wind(&self, look: &LookGpu) -> Option<PlantWind> {
+        let mut feat = self.features.load(Ordering::Relaxed);
+        (self.enabled() && feat & F_WIND != 0).then(|| self.wind_inputs(&mut feat, look).0)
+    }
+
+    fn wind_inputs(&self, feat: &mut u32, look: &LookGpu) -> (PlantWind, u32, Option<[f64; 2]>) {
+        let mut t = f32::from_bits(self.phase().0);
+        // Default: a light westerly (the bay breeze), amplitude 6 cm at the crown of a 1x tree.
+        // Under `--weather-fx`, wind direction, gusting sway amplitude and normalized speed follow
+        // the live weather state (gentle bay breeze in clear air, brisk sway in rain, gale in storm).
+        let mut fig_air = None;
+        let (wind_dir, wind_amp, wind_speed_norm, rain_milli) = if (*feat & F_WIND) != 0 && look.sky.options().weather_fx {
+            *feat |= F_WEATHER_WIND;
+            if t == 0.0 {
+                t = look.sky.world_time().rem_euclid(3600.0) as f32;
+            }
+            let wx = look.sky.weather();
+            // WeatherState.wind already includes the gust. Only the phase
+            // clock uses sustained wind in continuous weather.
+            fig_air = Some(wx.wind);
+            let (d, a, mut sn) = weather_wind_params(&wx);
+            // (continuous weather) the sway's rates (`pr.wire.w`, phases on the clock) from the
+            // sustained wind, the gust in its amplitude only (sky.rs `clock_wind`)
+            let (wind, gust) = crate::sky::clock_wind(&look.sky.options(), &wx);
+            if gust != wx.gust {
+                sn = weather_wind_params(&eo_sky::WeatherState { wind, gust, ..wx }).2;
+            }
+            let rm = ((wx.rain_mm_h / 22.0).clamp(0.0, 1.0) * 1000.0).round() as u32;
+            (d, a, sn, rm)
+        } else {
+            ([0.94f32, 0.34], 0.06, 0.0, 0)
+        };
+        // (`plant/wind.sway`, a live setting; 1.0 unset, so the number is the one before)
+        let wind_amp = wind_amp * crate::veg_family::catalog::plant_settings::sway();
+        let wind = PlantWind {
+            t, wd: wind_dir, amp: wind_amp, ws: wind_speed_norm,
+            weather: *feat & F_WEATHER_WIND != 0,
+        };
+        (wind, rain_milli, fig_air)
+    }
+
     /// The camera's uniforms (after the look's update). `occlusion`: whether
     /// this frame's camera view is culled in the occlusion pass (Hi-Z).
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, look: &LookGpu, occlusion: bool) {
@@ -4345,35 +4442,9 @@ impl PropsGpu {
             return;
         }
         let mut feat = self.features.load(Ordering::Relaxed);
-        let mut t = f32::from_bits(self.phase().0);
         let w = self.wire_look;
-        // Default: a light westerly (the bay breeze), amplitude 6 cm at the crown of a 1x tree.
-        // Under `--weather-fx`, wind direction, gusting sway amplitude and normalized speed follow
-        // the live weather state (gentle bay breeze in clear air, brisk sway in rain, gale in storm).
-        let mut fig_air = None;
-        let (wind_dir, wind_amp, wind_speed_norm, rain_milli) = if (feat & F_WIND) != 0 && look.sky.options().weather_fx {
-            feat |= F_WEATHER_WIND;
-            if t == 0.0 {
-                t = look.sky.world_time().rem_euclid(3600.0) as f32;
-            }
-            let wx = look.sky.weather();
-            // WeatherState.wind already includes the gust. Only the phase
-            // clock uses sustained wind in continuous weather.
-            fig_air = Some(wx.wind);
-            let (d, a, mut sn) = weather_wind_params(&wx);
-            // (continuous weather) the sway's rates (`pr.wire.w`, phases on the clock) from the
-            // sustained wind, the gust in its amplitude only (sky.rs `clock_wind`)
-            let (wind, gust) = crate::sky::clock_wind(&look.sky.options(), &wx);
-            if gust != wx.gust {
-                sn = weather_wind_params(&eo_sky::WeatherState { wind, gust, ..wx }).2;
-            }
-            let rm = ((wx.rain_mm_h / 22.0).clamp(0.0, 1.0) * 1000.0).round() as u32;
-            (d, a, sn, rm)
-        } else {
-            ([0.94f32, 0.34], 0.06, 0.0, 0)
-        };
-        // (`plant/wind.sway`, a live setting; 1.0 unset, so the number is the one before)
-        let wind_amp = wind_amp * crate::veg_family::catalog::plant_settings::sway();
+        let (wind, rain_milli, fig_air) = self.wind_inputs(&mut feat, look);
+        let PlantWind { t, wd: wind_dir, amp: wind_amp, ws: wind_speed_norm, .. } = wind;
         let mut grove_draws = (false, false);
         if let Some(f) = &self.foliage {
             let left = f.update(queue, &self.ibuf, &self.casters.meshes, cam.eye.to_array(), look.encoded_shadow_mask());
@@ -6021,35 +6092,7 @@ fn tv_main() {
             let p = glam::Vec3::new(1.5, 6.0, 0.8);
             let w = 0.75f32;
             let scale_y = 1.2f32;
-            let phase = pos.x * 0.071 + pos.z * 0.113 + 7.0 * 0.37;
-            if !weather {
-                let gust = (t * 0.9 + phase).sin() * 0.6 + (t * 2.1 + phase * 1.3).sin() * 0.3;
-                let flutter = (t * 5.3 + phase * 2.9 + (p.x + p.z) * 3.0).sin() * 0.1 * w;
-                let a = (gust + flutter) * w * amp * scale_y;
-                return glam::Vec3::new(wd[0] * a, -a.abs() * 0.05, wd[1] * a);
-            }
-            let perp = [-wd[1], wd[0]];
-            let adv = (pos.x * wd[0] + pos.z * wd[1]) * 0.042;
-            let cross_p = (pos.x * perp[0] + pos.z * perp[1]) * 0.029;
-            let wave_spd = 1.15 + 2.35 * ws;
-            let squall = 0.5 + 0.5 * (adv * 0.45 - t * (0.42 + 0.65 * ws) + cross_p * 0.7).sin();
-            let g1 = (adv - t * wave_spd + phase * 0.35).sin();
-            let g2 = (adv * 1.75 - t * (wave_spd * 1.95) + phase * 1.15).sin();
-            let gust_along = (0.30 + 0.58 * squall) * (0.55 * ws) + (g1 * 0.62 + g2 * 0.34) * (0.55 + 0.55 * squall);
-            let sway_cross = ((t * (1.05 + 1.45 * ws) + phase * 1.7).sin() * 0.36
-                + (t * (2.6 + 2.1 * ws) + phase * 2.3 + p.y * 0.4).sin() * 0.16)
-                * (0.35 + 0.65 * ws);
-            let leaf_freq = 4.6 + 6.5 * ws;
-            let f_arg = t * leaf_freq + phase * 2.9 + (p.x * 2.7 + p.z * 3.1 + p.y * 1.9);
-            let flutter_a = f_arg.sin() * (0.12 + 0.24 * ws) * w;
-            let flutter_c = (f_arg * 1.27 + 1.1).cos() * (0.09 + 0.19 * ws) * w;
-            let flutter_y = (f_arg * 1.63 + 2.4).sin() * (0.04 + 0.10 * ws) * w * w;
-            let scale = w * amp * scale_y;
-            let dx = wd[0] * ((gust_along + flutter_a) * scale) + perp[0] * ((sway_cross + flutter_c) * scale);
-            let dz = wd[1] * ((gust_along + flutter_a) * scale) + perp[1] * ((sway_cross + flutter_c) * scale);
-            let approx_h = (p.y * scale_y).max(2.5);
-            let droop = -(dx * dx + dz * dz) / (2.0 * approx_h) + flutter_y * amp * scale_y;
-            glam::Vec3::new(dx, droop, dz)
+            PlantWind { t, wd, amp, ws, weather }.offset(pos, p, w, scale_y, 7)
         };
         let wd = [0.94f32, 0.34];
         for (weather, amp, ws) in [(false, 0.06, 0.0), (true, 0.25, 0.45), (true, 0.55, 0.95)] {
@@ -6058,6 +6101,13 @@ fn tv_main() {
             assert_eq!(d0 - d0_same, glam::Vec3::ZERO, "zero dt must yield exact zero delta");
             let d1 = eval_wind(12.5 + 1.0 / 60.0, wd, amp, ws, weather);
             let delta = d1 - d0;
+            let wind = PlantWind { t: 12.5, wd, amp, ws, weather };
+            let root = glam::Vec3::new(120., 0., -45.);
+            let a = wind.tilt(root);
+            assert!(a.is_normalized() && a != glam::Quat::IDENTITY);
+            assert_eq!(a, wind.tilt(root));
+            assert_ne!(a, PlantWind { t: 13., ..wind }.tilt(root));
+            assert_eq!(glam::Quat::IDENTITY, PlantWind { amp: 0., ..wind }.tilt(root));
             assert!(delta.is_finite(), "delta must be finite: {delta:?}");
             let mag = delta.length();
             assert!(mag > 1e-6 && mag < 0.25, "weather={weather} amp={amp} ws={ws}: unexpected 60Hz sway delta {mag}");

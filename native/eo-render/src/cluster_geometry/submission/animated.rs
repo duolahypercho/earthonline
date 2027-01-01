@@ -10,12 +10,35 @@ use crate::{
 use glam::Vec3;
 use std::{collections::HashMap, ops::Range};
 
-/// One contiguous upload owned by a rigid rotation about the scene's Y axis.
-/// Indices, material, vertex addresses and UVs stay fixed throughout playback.
+/// One contiguous upload rotating about a fixed world pivot. Doors swing
+/// around Y, rooted plants can tilt in any direction. Indices, material,
+/// vertex addresses and UVs stay fixed throughout playback.
 pub struct Hinge<'a> {
     pub first: u32,
     pub rest: &'a [Vertex],
     pub pivot: [f32; 3],
+}
+
+impl Hinge<'_> {
+    /// The full sphere encloses a rooted plant in any gust. The ordinary
+    /// cull and exact leaves must use the same envelope, even on cache hits.
+    pub fn root_bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+        let pivot = Vec3::from(self.pivot);
+        let mut radius = 0f32;
+        for v in self.rest {
+            let r = Vec3::from(v.pos).distance(pivot);
+            if !r.is_finite() {
+                return None;
+            }
+            radius = radius.max(r);
+        }
+        let pad = (pivot.abs() + Vec3::splat(radius + 1.)) * (32. * f32::EPSILON);
+        let extent = Vec3::splat(radius) + pad;
+        let lo = pivot - extent;
+        let hi = pivot + extent;
+        (radius > 0. && (hi - lo).length_squared().is_finite())
+            .then_some((lo.to_array(), hi.to_array()))
+    }
 }
 
 #[derive(Default)]
@@ -55,10 +78,11 @@ impl Cutouts<'_> {
         rows: &[GpuMaterial],
         writes: &[Range<u32>],
     ) -> Option<([f32; 3], [f32; 3])> {
-        if o.kind != ObjectKind::Model as u32
-            || o.lod_role != scene::LOD_ALWAYS
-            || !camera_cutout(o, rows)
-        {
+        let rooted = o.kind == ObjectKind::Landmark as u32
+            && o.lod_role == scene::LOD_PARK_AAA
+            && o.far_index_count == 0;
+        let door = o.kind == ObjectKind::Model as u32 && o.lod_role == scene::LOD_ALWAYS;
+        if !(rooted || door) || !camera_cutout(o, rows) {
             return None;
         }
         let valid = if o.index_count == 6 {
@@ -111,6 +135,12 @@ impl Cutouts<'_> {
             radius = radius.max(d.x.hypot(d.z));
             lo = lo.min(p);
             hi = hi.max(p);
+        }
+        if rooted {
+            let (min, max) = hinge.root_bounds()?;
+            return (Vec3::from(o.min).cmple(Vec3::from(min)).all()
+                && Vec3::from(o.max).cmpge(Vec3::from(max)).all())
+            .then_some((min, max));
         }
         // Do not sample just the two end poses. An interior angle can be the
         // extremum. Include rounding in pivot + quaternion * (point - pivot).
