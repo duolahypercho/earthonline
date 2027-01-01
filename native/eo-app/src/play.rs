@@ -6954,8 +6954,10 @@ mod window {
             }
             detail!("props_pump");
             eo_render::hitch::timed(eo_render::hitch::Phase::PropsPump, || {
-                g.props.pump(&g.ctx, &g.renderer, &mut g.models.uploads, cam.eye, Some(g.agents.sim_time), wdt);
-                g.props.follow_breakaway(&g.ctx, &g.renderer, &g.models.uploads, &self.cw.breakaway, self.player.step_alpha());
+                g.props.pump_with_breakaway(
+                    &g.ctx, &g.renderer, &mut g.models.uploads, cam.eye,
+                    Some(g.agents.sim_time), wdt, &self.cw.breakaway, self.player.step_alpha(),
+                );
             });
             crate::tyre_fx::frame(&g.ctx, &g.renderer, &self.player, &self.cw, self.player.weather.wetness, wdt as f32);
             crate::car_strike::frame(&self.player, &mut self.cw);
