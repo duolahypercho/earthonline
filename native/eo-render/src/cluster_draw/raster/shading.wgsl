@@ -37,7 +37,7 @@ fn decode_paint(slot: u32, base: u32, src: u32) {
     for (var i = 0u; i < 3u; i++) {
         let index = indices[src + i];
         let vertex = index + offset;
-        if (select(vertex < index, vertex > index, bitcast<i32>(offset) < 0) ||
+        if (select((vertex < index), (vertex > index), bitcast<i32>(offset) < 0) ||
             vertex >= arrayLength(&vertices) / 5u) { return; }
         let color = vertices[vertex * 5u + 4u];
         if (i != 0u && color != raw) { return; }
