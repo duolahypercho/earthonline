@@ -71,6 +71,45 @@ class EditorProofTests(unittest.TestCase):
                     proof.editor_launch(wrapper, folder / "eo-app", folder, report, args)
                 admit.assert_not_called()
 
+    def test_interrupted_census_rechecks_in_release_window_and_refuses_stale_output(self):
+        import contextlib
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            wrapper = folder / "run-eo.sh"
+            wrapper.touch()
+            report = folder / "editor"
+            args = ["--play", "--no-smooth-time"]
+            attempts = []
+            window = []
+
+            @contextlib.contextmanager
+            def exclusive(*args):
+                window.append("inside")
+                try:
+                    yield
+                finally:
+                    window.clear()
+
+            def interrupt(*args, **kwargs):
+                attempts.append(bool(window))
+                if len(attempts) == 1:
+                    proof.release.save_json(report / "editor-launch.json", {"parser": "play"})
+                    return proof.subprocess.CompletedProcess([], -9, "", "")
+                return proof.subprocess.CompletedProcess([], 0, "", "")
+
+            with patch.object(proof, "revision", return_value="a" * 40), \
+                 patch.object(proof, "build", return_value=folder / "eo-app"), \
+                 patch.object(proof.subprocess, "run", side_effect=interrupt), \
+                 patch.object(proof.release, "take_lock", return_value=(contextlib.nullcontext(), None)), \
+                 patch.object(proof.release, "release_window", side_effect=exclusive), \
+                 patch.object(proof, "play_report") as play:
+                with self.assertRaisesRegex(ValueError, "did not resolve"):
+                    proof.execute(folder, wrapper, folder, report, args, editor_check=True, wait_for_worker=True)
+                self.assertEqual(attempts, [False, True])
+                play.assert_not_called()
+
     def test_fixed_tracer_capture_never_silently_clamps_or_loses_its_evidence(self):
         flags = ["--pt-reference", "--scene-light-capture"]
         plan = proof.path_trace_plan

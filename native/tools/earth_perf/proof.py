@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -332,16 +333,23 @@ def play_report(cmd, cwd, env, out, report):
         return rc
 
 
+class ParserKilled(ValueError):
+    """The play parser was killed before returning a diagnostic."""
+
+
 def editor_launch(wrapper, binary, root, report, args):
     """Reject capture-only options with the built play parser before taking the game."""
     plan = report / "editor-arguments.json"
     resolved = report / "editor-launch.json"
     release.save_json(plan, {"launch": args})
+    resolved.unlink(missing_ok=True)
     result = subprocess.run([wrapper, binary, "--switch-census", plan.resolve(), resolved.resolve()],
                             cwd=root / "native", env=release.run_env(dict(os.environ), root),
                             capture_output=True, text=True, errors="replace")
     if result.returncode:
         reason = (result.stderr or result.stdout or "").strip()[-600:]
+        if result.returncode == -signal.SIGKILL and not reason:
+            raise ParserKilled(f"Editor parser did not complete (exit {result.returncode}): no diagnostic")
         if result.returncode < 0 or not reason:
             raise ValueError(f"Editor parser did not complete (exit {result.returncode}): {reason or 'no diagnostic'}")
         raise ValueError(f"Editor play arguments rejected: {reason}")
@@ -470,8 +478,17 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
     if settings:
         shutil.copyfile(settings, report / "settings.json")
     binaries = {r: build(r) for r in roots}
+    retry_parser = False
     if editor_check:
-        editor_launch(wrapper, binaries[root], root, report, args)
+        try:
+            editor_launch(wrapper, binaries[root], root, report, args)
+        except ParserKilled as error:
+            if not wait_for_worker:
+                raise
+            # A killed census can overlap another release. Never retry a
+            # parser rejection, a termination request or the game itself.
+            print(f"{error}. Retrying the census once under the release window.", flush=True)
+            retry_parser = True
 
     def verify():
         if any(revision(r) != commits[str(r)] for r in roots):
@@ -487,6 +504,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
         # A worktree may have changed while another proof held the worker.
         if wait_for_worker:
             verify()
+        if retry_parser:
+            editor_launch(wrapper, binaries[root], root, report, args)
         game = Path.home() / ".cache/earth-online/performance/game.lock"
         game.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with game.open("a") as lease:
