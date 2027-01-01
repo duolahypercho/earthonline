@@ -69,21 +69,48 @@ fn sphere(c: &Cluster) -> [f32; 4] {
 pub(super) struct Level {
     // A non-manifold edge can include a neighbor outside the current
     // sibling packet. Never unlock it merely because two siblings touch.
-    incidence: HashMap<Edge, u8>,
+    incidence: HashMap<Edge, u32>,
     generated: HashMap<usize, Group>,
 }
 
 impl Level {
     fn rebuild_edges(&mut self, part: &Part<'_>, ids: &[usize], nodes: &[Cluster], arena: &[u32]) {
         self.incidence.clear();
-        for &id in ids {
+        for (owner, &id) in ids.iter().enumerate() {
             let c = nodes[id];
             let indices = &arena[c.coarse_first as usize..][..c.coarse_count as usize];
             for edge in edges(part, indices) {
-                let n = self.incidence.entry(edge).or_default();
-                *n = n.saturating_add(1);
+                self.incidence
+                    .entry(edge)
+                    .and_modify(|id| *id = u32::MAX)
+                    .or_insert(owner as u32);
             }
         }
+    }
+
+    fn owner(&self, edge: Edge) -> Option<usize> {
+        let id = *self.incidence.get(&edge)?;
+        (id != u32::MAX).then_some(id as usize)
+    }
+
+    // Only distances one and two can lie within a three-child packet.
+    // Count a manifold edge once, regardless of UV splits or hash order.
+    fn adjacency(&self, count: usize) -> Vec<[usize; 2]> {
+        let mut links = vec![[0; 2]; count];
+        for (&[a, b], &owner) in &self.incidence {
+            if a >= b || owner == u32::MAX {
+                continue;
+            }
+            let Some(other) = self.owner([b, a]) else {
+                continue;
+            };
+            let here = owner as usize;
+            let span = here.abs_diff(other);
+            if (1..=2).contains(&span) {
+                links[here.min(other)][span - 1] += 1;
+            }
+        }
+        links
     }
 
     fn locks(
@@ -110,7 +137,7 @@ impl Level {
             // Open borders and ambiguous adjacency stay locked. A reverse
             // edge in this child is already internal. The Nanite merge
             // removes references to neighbors in other children together.
-            if self.incidence.get(&[a, b]) != Some(&1) || self.incidence.get(&[b, a]) != Some(&1) {
+            if self.owner([a, b]).is_none() || self.owner([b, a]).is_none() {
                 continue;
             }
             if let Some(&other) = index.get(&[b, a]) {
@@ -203,7 +230,40 @@ impl Level {
     }
 }
 
+// Maximize the number of shared edges inside sibling packets. Preserve
+// spatial order, which also preserves triangle order and source ownership.
+// Equal scores keep the wider packet. Store the optimum for each suffix
+// so a failed simplification can advance one child without replanning.
+fn packet_widths(links: &[[usize; 2]]) -> Vec<usize> {
+    let n = links.len();
+    let mut widths = vec![1; n];
+    let mut best = vec![0; n + 1];
+    for i in (0..n.saturating_sub(1)).rev() {
+        widths[i] = 2;
+        best[i] = links[i][0] + best[i + 2];
+        if i + 3 <= n {
+            let triple = links[i][0] + links[i][1] + links[i + 1][0] + best[i + 3];
+            if triple >= best[i] {
+                best[i] = triple;
+                widths[i] = 3;
+            }
+        }
+    }
+    widths
+}
+
 pub(super) fn build(parts: &[Part<'_>], arena: &mut Vec<u32>, out: &mut Cooked) -> Result<()> {
+    group_with(parts, arena, out, |level, count| {
+        packet_widths(&level.adjacency(count))
+    })
+}
+
+fn group_with(
+    parts: &[Part<'_>],
+    arena: &mut Vec<u32>,
+    out: &mut Cooked,
+    mut partition: impl FnMut(&Level, usize) -> Vec<usize>,
+) -> Result<()> {
     let leaves = out.clusters.len();
     let mut begin = 0;
     for part in parts {
@@ -217,10 +277,11 @@ pub(super) fn build(parts: &[Part<'_>], arena: &mut Vec<u32>, out: &mut Cooked) 
                 break;
             }
             level.rebuild_edges(part, &ids, &out.clusters, arena);
+            let widths = partition(&level, ids.len());
             let mut next = Vec::new();
             let mut remaining = &ids[..];
             while remaining.len() >= 2 {
-                let width = remaining.len().min(3);
+                let width = widths[ids.len() - remaining.len()];
                 if let Some(id) = super::merge(
                     part,
                     false,
@@ -288,6 +349,103 @@ mod tests {
             -1,
         );
         (vertices, indices, object)
+    }
+
+    #[test]
+    fn nanite_partition_keeps_the_stronger_cross_packet_connection() {
+        // A fixed triple and a pair cut the 20-edge join. A pair and
+        // a triple cut just one edge. Ties retain the previous grouping.
+        let links = [[8, 0], [1, 0], [20, 0], [4, 0], [0, 0]];
+        let width = packet_widths(&links);
+        assert_eq!([width[0], width[width[0]]], [2, 3]);
+        assert_eq!(packet_widths(&[[0, 0]; 5])[0], 3);
+        // The edge skipping a child is internal only for the triple.
+        let mut connected = links;
+        connected[0][1] = 22;
+        assert_eq!(packet_widths(&connected)[0], 3);
+    }
+
+    #[test]
+    fn nanite_partition_compares_equal_input_error_cost_and_open_edges() {
+        use std::time::{Duration, Instant};
+        for mapped in [false, true] {
+            let (mut vertices, indices, object) = charts(mapped);
+            // A gently corrugated surface on both sides of the chart cut.
+            for v in &mut vertices {
+                v.pos[2] = 0.2 * (v.pos[0] * 0.35).sin() * (v.pos[1] * 0.31).cos();
+            }
+            let objects = [GpuObject {
+                min: [0., 0., -0.2],
+                max: [48., 48., 0.2],
+                ..object
+            }];
+            let mut parts = cluster_geometry::select(&vertices, &indices, &objects, &[0]);
+            parts[0].packed_uv0 = mapped;
+            let part = &parts[0];
+            for graph in [false, true] {
+                let begin = Instant::now();
+                let mut offsets = Vec::new();
+                let mut mesh =
+                    cluster_geometry::build(&parts, false, false, Some(&mut offsets)).unwrap();
+                let mut arena = std::mem::take(&mut mesh.coarse_indices);
+                let mut partition_time = Duration::ZERO;
+                group_with(&parts, &mut arena, &mut mesh, |level, count| {
+                    let start = Instant::now();
+                    let widths = if graph {
+                        packet_widths(&level.adjacency(count))
+                    } else {
+                        (0..count).map(|i| (count - i).min(3)).collect()
+                    };
+                    partition_time += start.elapsed();
+                    widths
+                })
+                .unwrap();
+                hierarchy::pin_roots(&arena, &mut mesh).unwrap();
+                let build_time = begin.elapsed();
+                assert!(same_boundary(part, part.indices, &mesh.coarse_indices));
+                assert!(mesh.coarse_indices.len() <= part.indices.len());
+                let root_error = mesh
+                    .clusters
+                    .iter()
+                    .filter(|c| c.parent == 0)
+                    .map(|c| c.error_m)
+                    .fold(0f32, f32::max);
+                // Measure the vertical residual of the coarsest triangles
+                // at every original grid vertex, including the shared seam.
+                let mut max_error = 0f32;
+                for v in &vertices {
+                    let p = glam::Vec3::from(v.pos);
+                    let mut covered = false;
+                    for face in mesh.coarse_indices.chunks_exact(3) {
+                        let [a, b, c] =
+                            [0, 1, 2].map(|k| glam::Vec3::from(part.vertex(face[k]).pos));
+                        let ab = b - a;
+                        let ac = c - a;
+                        let ap = p - a;
+                        let det = ab.cross(ac).z;
+                        if det == 0. {
+                            continue;
+                        }
+                        let u = ap.cross(ac).z / det;
+                        let w = ab.cross(ap).z / det;
+                        if u >= 0. && w >= 0. && u + w <= 1. {
+                            let error = (ap.z - u * ab.z - w * ac.z).abs();
+                            max_error = max_error.max(error);
+                            covered = true;
+                            break;
+                        }
+                    }
+                    assert!(covered, "uncovered source sample {p:?}");
+                }
+                assert!(root_error.is_finite() && max_error <= root_error);
+                eprintln!(
+                    "graph={graph} uv={mapped} roots={} max_height_m={max_error} bound_m={root_error} partition={partition_time:?} build={build_time:?}",
+                    mesh.coarse_indices.len() / 3
+                );
+                shared::pack(&mut mesh, &offsets).unwrap();
+                assert!(shared::valid_sources(&mesh, &parts));
+            }
+        }
     }
 
     #[test]
