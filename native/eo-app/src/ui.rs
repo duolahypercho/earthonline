@@ -830,7 +830,7 @@ pub(crate) fn apply_live_settings(
         wanted.look.sky.taa = true;
     }
 
-    let look = live_look(&start.look, &wanted.look);
+    let look = live_look_on_device(&start.look, &wanted.look, device.features());
     if format!("{look:?}") != format!("{:?}", renderer.look.options) {
         renderer.look.set_options(device, look);
         renderer.set_drs_config(eo_render::drs::DrsConfig {
@@ -1497,6 +1497,26 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     out.sky.render_scale = render_scale;
     out.lake_gusts = start.lake_gusts;
     out
+}
+
+fn live_look_on_device(
+    start: &eo_render::look::LookOptions,
+    wanted: &eo_render::look::LookOptions,
+    device: wgpu::Features,
+) -> eo_render::look::LookOptions {
+    let mut look = live_look(start, wanted);
+    if !device.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) {
+        // The software vehicle pass reads the GI request even without a
+        // compiled ray shader. The other requests explain fallback in the
+        // inspector. Keep launch opt-outs and subsequent user opt-outs.
+        look.lighting.rt_gi = start.lighting.rt_gi && wanted.lighting.rt_gi;
+        look.lighting.rt_reflect = start.lighting.rt_reflect && wanted.lighting.rt_reflect;
+        look.lighting.pt_reference = start.lighting.pt_reference && wanted.lighting.pt_reference;
+        look.glass_rt = start.glass_rt && wanted.glass_rt;
+        look.rt_shadows = start.rt_shadows && wanted.rt_shadows;
+        look.restir_di = start.restir_di && wanted.restir_di;
+    }
+    look
 }
 
 /// The app's defaults (`parse_args` in main.rs with no flags).
@@ -3646,6 +3666,48 @@ mod tests {
     #[test]
     fn the_live_data_kill_switch_parses() {
         assert!(Flags::parse_with(&line(&[eo_data::tables::NO_LIVE_DATA_SWITCH]), None).is_ok());
+    }
+
+    #[test]
+    fn lumen_software_gi_survives_pause_settings_without_enabling_ray_pipelines() {
+        use eo_render::look::{ShaderFeatures, with_shader_features};
+        let mut off = args(&["--ui", "--rt-gi", "--no-rt-gi"], None).look;
+        off.lighting.ambient_volume = 1;
+        assert!(!off.lighting.rt_gi);
+        off.lighting.pt_reference = false;
+        off.lighting.rt_reflect = false;
+        off.glass_rt = false;
+        off.rt_shadows = false;
+        off.restir_di = false;
+        let compiled = ShaderFeatures::of(&off, false, false, false);
+        let mut on = off;
+        on.lighting.rt_gi = true;
+        on.lighting.pt_reference = true;
+        on.lighting.rt_reflect = true;
+        on.glass_rt = true;
+        on.rt_shadows = true;
+        on.restir_di = true;
+        let requested = |l: &LookOptions| [
+            l.lighting.rt_gi, l.lighting.pt_reference, l.lighting.rt_reflect, l.glass_rt, l.rt_shadows, l.restir_di,
+        ];
+        let mut edited = on;
+        edited.shadows = !on.shadows;
+        with_shader_features(compiled, || {
+            let device = wgpu::Features::empty();
+            let live = live_look_on_device(&on, &edited, device);
+            assert_eq!(live.shadows, edited.shadows);
+            assert_eq!(live.lighting.ambient_volume, 1);
+            assert_eq!(requested(&live), [true; 6]);
+            let shaders = eo_render::look::shader_features();
+            assert_eq!([shaders.rt_gi, shaders.pt_reference, shaders.rt_reflect, shaders.glass_rt, shaders.rt_shadows, shaders.restir_di], [false; 6]);
+            for (launch, wanted) in [(&off, &on), (&on, &off)] {
+                assert_eq!(requested(&live_look_on_device(launch, wanted, device)), [false; 6]);
+            }
+            edited.lighting.ambient_volume = 0;
+            assert_eq!(live_look_on_device(&on, &edited, device).lighting.ambient_volume, 0);
+            let capable = live_look_on_device(&on, &on, wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+            assert!(!capable.lighting.rt_gi, "a query-capable device still needs compiled GI");
+        });
     }
 
     fn check_launch_switch(enable: &str, disable: &str, enabled: fn(&LookOptions) -> bool) {
