@@ -256,6 +256,11 @@ impl RestirDi {
 
 impl crate::Renderer {
     pub(super) fn invalidate_ordered_di(&self) {
+        // Unsupported camera, departed region, lost TLAS or skipped input.
+        // A later composite in this view will publish its own routes.
+        if let Some(comp) = &self.rt_composite {
+            comp.clear_direct_routes();
+        }
         if let Some(state) = &self.restir_di {
             let pass = &mut state.lock().unwrap().pass;
             pass.receivers = None;

@@ -426,7 +426,19 @@ struct RcHalfState {
     bg: Option<(wgpu::Texture, wgpu::BindGroup)>,
 }
 
+/// Other consumers of the same opaque lists. A compiled pipeline can
+/// miss this view, so keep only the inputs actually sent to composite.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DirectRoutes {
+    pub pt_direct: bool,
+    pub props: bool,
+    pub car_slots: u32,
+    pub people: bool,
+    pub reflection: Option<&'static str>,
+}
+
 struct State {
+    direct_routes: DirectRoutes,
     gbuf: Option<((u32, u32), Vec<wgpu::TextureView>)>,
     /// The bind group and what it was made over (depth, GI or half-res DDGI, half-res reflection, full-res glass reflection, shadow).
     bg: Option<(BgKey, wgpu::BindGroup)>,
@@ -578,6 +590,32 @@ pub fn shader_source() -> String {
 }
 
 impl RtComposite {
+    pub(crate) fn record_direct_routes(
+        &self,
+        props: bool,
+        car_slots: u32,
+        people: bool,
+        di: bool,
+        reflected: bool,
+        pt_specular: bool,
+    ) {
+        self.state.lock().unwrap().direct_routes = DirectRoutes {
+            pt_direct: self.pt_restir_di && di,
+            props,
+            car_slots,
+            people,
+            reflection: if pt_specular { Some("path_trace") } else { reflected.then_some("rt_reflect") },
+        };
+    }
+
+    pub(crate) fn clear_direct_routes(&self) {
+        self.state.lock().unwrap().direct_routes = DirectRoutes::default();
+    }
+
+    pub(crate) fn direct_routes(&self) -> DirectRoutes {
+        self.state.lock().unwrap().direct_routes
+    }
+
     /// (`--room-contact-shade`) What the next `encode_all_full` reads; none: the light as it is.
     pub(crate) fn set_room_shade(&self, view: Option<wgpu::TextureView>) {
         if !self.room_shade {
@@ -804,7 +842,7 @@ impl RtComposite {
             kept,
             room_shade,
             stand_in,
-            state: std::sync::Mutex::new(State { gbuf: None, bg: None, rc_half: None, active_size: None, kept_on: false, replacing: false, kept: None, room_shade: None }),
+            state: std::sync::Mutex::new(State { direct_routes: DirectRoutes::default(), gbuf: None, bg: None, rc_half: None, active_size: None, kept_on: false, replacing: false, kept: None, room_shade: None }),
         }
     }
 
