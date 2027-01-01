@@ -13,8 +13,9 @@ use eo_farshore::half::f16;
 use std::collections::BTreeMap;
 use wgpu::util::DeviceExt;
 
-// Two material counts, four hybrid raster counts, one paint count, four traversal counts.
-pub(super) const FEEDBACK: usize = 11;
+// Two material counts, four hybrid raster counts, one paint count,
+// two split-group counts and four traversal counts.
+pub(super) const FEEDBACK: usize = 13;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NaniteStats {
@@ -39,6 +40,9 @@ pub struct NaniteStats {
     pub tiny_samples: u32,
     pub hybrid_passes: u32,
     pub kit_paint_decodes: u32,
+    pub cross_page_groups: u32,
+    pub cross_page_selected: u32,
+    pub cross_page_fallback: u32,
     pub fallback: Option<&'static str>,
 }
 
@@ -72,13 +76,17 @@ impl NaniteStats {
             "tiny_triangles":self.tiny_triangles, "hardware_triangles":self.hardware_triangles,
             "tiny_samples":self.tiny_samples, "hybrid_passes": self.hybrid_passes,
             "kit_paint_decodes":self.kit_paint_decodes,
+            "cross_page_groups":self.cross_page_groups,
+            "cross_page_selected":self.cross_page_selected,
+            "cross_page_fallback":self.cross_page_fallback,
         })
     }
 
     pub(super) fn read(&mut self, counts: &[u32]) {
         [self.visibility_input, self.shading_triangles,
             self.tiny_triangles, self.hardware_triangles, self.tiny_samples, self.hybrid_passes,
-            self.kit_paint_decodes, self.visited, self.candidates, self.decoded, self.overflow] =
+            self.kit_paint_decodes, self.cross_page_selected, self.cross_page_fallback,
+            self.visited, self.candidates, self.decoded, self.overflow] =
             counts.try_into().expect("fixed traversal counters");
     }
 }
@@ -152,6 +160,9 @@ impl Prepared {
                 "in-memory fallback"
             });
         }
+        out.stats.cross_page_groups = mesh.clusters.iter()
+            .filter(|c| c.children != 0 && c.fine_first & (1 << 30) != 0)
+            .count() as u32;
         out.stats.encoded_bytes =
             4 * mesh.coarse_indices.len() as u64 + out.stats.encoded_page_bytes;
         if mesh.page_report.nanite_lod {

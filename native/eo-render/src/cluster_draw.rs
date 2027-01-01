@@ -1440,7 +1440,7 @@ mod tests {
         };
         // Inject both orders of partial installation and a slot swap.
         let missing = u32::MAX;
-        let states = [[missing, missing], [2, missing], [missing, 3], [2, 3], [3, 2]];
+        let states = [[missing, missing], [2, missing], [missing, 3], [2, 3], [3, 2], [2, 2]];
         let mut nodes = Vec::new();
         let mut expected = Vec::new();
         for (i, [a, b]) in states.into_iter().enumerate() {
@@ -1468,11 +1468,25 @@ mod tests {
                 error_m: 1.,
                 ..base
             });
-            if a == missing || b == missing {
+            if a == missing || b == missing || a == b {
                 expected.extend([0, 0, 0, 0, 0, 0, 3, 7]);
             } else {
                 expected.extend([3, 32 + a * 4096 + 4094, 3, 32 + a * 4096 + 4095, 3, 32 + b * 4096, 0, 0]);
             }
+        }
+        // A second-level page is present in every case. Check that the
+        // actual node pass still stops at an incomplete grandparent.
+        let mut resident: Vec<u32> = states.iter().flatten().copied().collect();
+        let child_page = resident.len() as u32;
+        resident.push(4);
+        let child_start = nodes.len() as u32;
+        for i in 0..states.len() as u32 {
+            let base = nodes[(4*i) as usize];
+            nodes.push(Cluster { parent: child_start + i*2 + 2, ..base });
+            nodes.push(Cluster {
+                parent: i*4 + 4, children: 2, page: child_page, error_m: 0.5,
+                fine_first: 0, fine_count: 6, source_or_cone: 6, ..base
+            });
         }
         let d = &ctx.device;
         let init = |bytes: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1488,22 +1502,39 @@ mod tests {
             (2, init(bytemuck::cast_slice(&nodes), Usage::STORAGE)),
             (3, init(&[0; 64], Usage::STORAGE)),
             (4, init(bytemuck::bytes_of(&2u32), Usage::STORAGE)),
-            (5, init(bytemuck::cast_slice(&states), Usage::STORAGE)),
+            (5, init(bytemuck::cast_slice(&resident), Usage::STORAGE)),
             (7, init(&[0; 512], Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST)),
             (8, init(&[0; 64], Usage::STORAGE)),
         ];
         for queued in [false, true] {
-            let read = d.create_buffer(&wgpu::BufferDescriptor {
-                label: None, size: expected.len() as u64 * 4,
-                usage: Usage::COPY_DST | Usage::MAP_READ, mapped_at_creation: false,
-            });
-            let source = selection_source(true, true, queued, false) + r#"
+            let mut want = expected.clone();
+            let mut source = selection_source(true, true, queued, false) + r#"
                 @compute @workgroup_size(1)
                 fn probe(@builtin(global_invocation_id) id: vec3u) {
                     let draw = select_one(id.x, true);
                     atomicStore(&feedback[64u + 2u*id.x], draw.x);
                     atomicStore(&feedback[65u + 2u*id.x], draw.y);
-                }"#;
+                "#;
+            if queued {
+                let rows = 64 + expected.len();
+                source.push_str(&format!(r#"
+                    if (id.x % 4u == 0u) {{
+                        var s: HierarchySlice;
+                        s.lod_bounds = vec4f(0.,0.,10.,0.);
+                        s.max_parent_error = .5;
+                        s.child_ref = {child_start}u + id.x/2u;
+                        s.range_key = 0x40000001u | ({child_page}u << 5u);
+                        atomicStore(&feedback[{rows}u + id.x/4u], u32(visit_group(s)));
+                    }}"#));
+                want.extend([0, 0, 0, 1, 1, 0]);
+            }
+            source.push('}');
+            let count_offset = want.len() as u64 * 4;
+            want.extend([2, 4]); // Two complete splits and four fallback cuts.
+            let read = d.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size: want.len() as u64 * 4,
+                usage: Usage::COPY_DST | Usage::MAP_READ, mapped_at_creation: false,
+            });
             let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: None, source: wgpu::ShaderSource::Wgsl(source.into()),
             });
@@ -1523,13 +1554,14 @@ mod tests {
                 let mut pass = enc.begin_compute_pass(&Default::default());
                 pass.set_pipeline(&pipeline);
                 pass.set_bind_group(0, &group, &[]);
-                pass.dispatch_workgroups(nodes.len() as u32, 1, 1);
+                pass.dispatch_workgroups(child_start, 1, 1);
             }
-            enc.copy_buffer_to_buffer(&buffers[6].1, 256, &read, 0, read.size());
+            enc.copy_buffer_to_buffer(&buffers[6].1, 256, &read, 0, count_offset);
+            enc.copy_buffer_to_buffer(&buffers[6].1, 58 * 4, &read, count_offset, 8);
             ctx.queue.submit([enc.finish()]);
             let bytes = crate::read_mapped(&ctx, &read).unwrap();
             let actual: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
-            assert_eq!(actual, expected, "queued={queued}");
+            assert_eq!(actual, want, "queued={queued}");
         }
     }
 

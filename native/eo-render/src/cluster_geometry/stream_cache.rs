@@ -178,6 +178,8 @@ fn layout(
     }
     let mut owners: HashMap<_, _> = parts.iter().map(|p| (p.id, (p, 0u32))).collect();
     let mut groups = vec![(0u32, 0u32, 0u32); nodes.len()];
+    // Bit zero is the request page, bit one its immediate predecessor.
+    let mut sides = vec![0u8; nodes.len()];
     let mut deps = Vec::new();
     for (i, c) in nodes.iter().enumerate() {
         let (part, total) = owners.get_mut(&c.object_id)?;
@@ -211,7 +213,11 @@ fn layout(
                 {
                     return None;
                 }
-                if c.fine_first & PREVIOUS != 0 {
+                let split = c.fine_first & PREVIOUS != 0;
+                if sides[i] != (if split { 3 } else { 1 }) || c.fine_first & COMPRESSED != 0 {
+                    return None;
+                }
+                if split {
                     deps.push((c.page, c.page.checked_sub(1)?));
                 }
             }
@@ -249,6 +255,10 @@ fn layout(
                 deps.push((c.page, p.page));
             }
             let g = &mut groups[j];
+            if g.0 == 0 && p.fine_first != (c.coarse_first & !COMPRESSED) {
+                return None;
+            }
+            sides[j] |= if previous { 2 } else { 1 };
             g.0 += 1;
             g.1 = g.1.checked_add(c.coarse_count)?;
             g.2 = g.2.checked_add(c.original_count())?;
@@ -389,6 +399,61 @@ pub(super) fn open(path: &Path, key: &[u8; 32], parts: &[Part<'_>]) -> Option<Co
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nanite_split_groups_reject_inconsistent_cached_sides() {
+        let (v, ix, obj) = super::super::tests::grid(2);
+        let objects = [obj];
+        let parts = super::super::select(&v, &ix, &objects, &[0]);
+        let leaf = Cluster {
+            min: obj.min,
+            max: obj.max,
+            coarse_count: 12,
+            page: MISSING,
+            parent: 3,
+            ..Cluster::zeroed()
+        };
+        let nodes = [
+            Cluster {
+                coarse_first: PREVIOUS,
+                ..leaf
+            },
+            leaf,
+            Cluster {
+                coarse_count: 3,
+                error_m: 1.,
+                fine_first: PREVIOUS,
+                fine_count: 24,
+                page: 1,
+                parent: 0,
+                children: 2,
+                source_or_cone: 24,
+                ..leaf
+            },
+        ];
+        let spans = [[0, 12, 0, 8], [12, 24, 0, 8], [0; 4]];
+        let frames = [Frame {
+            stored_bytes: 26,
+            words: 4,
+            digest: [0; 32],
+        }; 2];
+        let load = |groups: &[Cluster]| layout(groups, &[0, 1, 2], &spans, &frames, &parts);
+        let manager = load(&nodes).unwrap();
+        let mut table = super::super::Residency::new(2, 2);
+        assert_eq!(manager.update(&mut table, &[1], &[0, 1], 1)[0].page, 0);
+        assert_eq!(manager.update(&mut table, &[1], &[0, 1], 1)[0].page, 1);
+        // Each child may individually address a valid range, yet the group
+        // is incomplete if either page has no children assigned to it.
+        for (i, first) in [(0, 0), (1, PREVIOUS), (2, 0), (2, PREVIOUS | 1)] {
+            let mut corrupt = nodes;
+            if i == 2 {
+                corrupt[i].fine_first = first;
+            } else {
+                corrupt[i].coarse_first = first;
+            }
+            assert!(load(&corrupt).is_none(), "{i} {first}");
+        }
+    }
 
     #[test]
     fn nanite_gameplay_pinned_strip_uses_raw_fallback_and_opens_legacy_roots() {

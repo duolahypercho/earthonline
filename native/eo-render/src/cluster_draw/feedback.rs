@@ -108,6 +108,8 @@ impl super::ClusterDraw {
             "candidates": source.traversal.then_some(n.candidates),
             "overflow": source.traversal.then_some(n.overflow),
             "decoded": source.packed.then_some(n.decoded),
+            "cross_page_selected": source.packed.then_some(n.cross_page_selected),
+            "cross_page_fallback": source.packed.then_some(n.cross_page_fallback),
         }))
     }
 }
@@ -208,6 +210,8 @@ impl ClusterStats {
         }
         if !measured.packed {
             runtime["decoded"] = Value::Null;
+            runtime["cross_page_selected"] = Value::Null;
+            runtime["cross_page_fallback"] = Value::Null;
         }
         runtime["feedback"] = json!({
             "state": if !f.counters { "unavailable" }

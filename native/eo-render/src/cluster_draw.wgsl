@@ -51,7 +51,10 @@ fn group_slot(group: Cluster, child_first: u32) -> u32 {
     if (PACKED_PAGES && group.children != 0u && (group.fine_first & PREVIOUS_PAGE) != 0u) {
         if (slot == 0xffffffffu || group.page == 0u) { return 0xffffffffu; }
         let previous = resident[group.page - 1u];
-        if (previous == 0xffffffffu || (child_first & PREVIOUS_PAGE) != 0u) { return previous; }
+        // Aliased slots cannot contain two independent payloads. Keep
+        // every sibling on the parent until both mappings are usable.
+        if (previous == slot || previous == 0xffffffffu) { return 0xffffffffu; }
+        if ((child_first & PREVIOUS_PAGE) != 0u) { return previous; }
     }
     return slot;
 }
@@ -155,6 +158,10 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
                 atomicMax(&feedback[28u + c.page], bitcast<u32>(error_px));
             }
             let slot = group_slot(c, 0u);
+            if (PACKED_PAGES && c.children != 0u && (c.fine_first & PREVIOUS_PAGE) != 0u) {
+                let at = projection.sample_info.y - 6u + u32(slot == 0xffffffffu);
+                atomicAdd(&feedback[at], 1u);
+            }
             if (slot != 0xffffffffu && c.children != 0u) {
                 selection = 5u;
             } else if (slot != 0xffffffffu) {

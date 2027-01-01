@@ -147,6 +147,7 @@ fn visit_group(slice: HierarchySlice) -> bool {
     }
     var parent = clusters[slice.child_ref].parent;
     var priority = 0.;
+    var complete = true;
     // The scene stores draw fallback links, separate from the spatial BVH.
     // An independently uploaded child cannot bypass an out-of-cut ancestor.
     for (var level = 0u; parent != 0u; level++) {
@@ -155,11 +156,18 @@ fn visit_group(slice: HierarchySlice) -> bool {
         if (!decision.refine) { reject_candidate(slice.child_ref, REJECT_LOD); return false; }
         if (level == 0u) {
             priority = decision.pixels / projection.tolerance_px;
-        } else if (resident[p.page] == 0xffffffffu) { reject_candidate(slice.child_ref, REJECT_PAGE); return false; }
+            // Still issue demand when only the nearest group is missing.
+            complete = group_slot(p, 0u) != 0xffffffffu;
+        } else if (group_slot(p, 0u) == 0xffffffffu) {
+            // An older split group can have its last page installed while
+            // its preceding page is absent. Do not cross its pinned cut.
+            reject_candidate(slice.child_ref, REJECT_PAGE);
+            return false;
+        }
         parent = p.parent;
     }
     request_range(slice.range_key, priority);
-    if (resident[(slice.range_key >> 5u) & 0x1ffffffu] == 0xffffffffu) {
+    if (!complete || resident[(slice.range_key >> 5u) & 0x1ffffffu] == 0xffffffffu) {
         reject_candidate(slice.child_ref, REJECT_PAGE);
         return false;
     }
