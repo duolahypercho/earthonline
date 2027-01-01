@@ -425,6 +425,21 @@ pub(super) fn prefetch_pose(
     Ok(())
 }
 
+impl editor::Object {
+    pub(super) fn vehicle_body(&self) -> Option<&str> {
+        self.asset.strip_prefix("vehicle/")
+    }
+
+    fn drivable_body(&self) -> Result<&str> {
+        let body = self.vehicle_body().context("select a vehicle object")?;
+        if let Err(e) = eo_player::vehicle::profiled::player_spec(body) {
+            anyhow::bail!("this body is not one the player can drive: {e:#}");
+        }
+        ensure!(self.scale == 1., "restore 1x scale before activating a car");
+        Ok(body)
+    }
+}
+
 impl Session {
     pub(in crate::play) fn resume_for_prefetch(
         &mut self,
@@ -634,12 +649,8 @@ impl Session {
             .objects
             .get(key)
             .context("select a vehicle object")?;
-        let body = obj.asset.strip_prefix("vehicle/").context("select a vehicle object")?.to_owned();
-        if let Err(e) = eo_player::vehicle::profiled::player_spec(&body) {
-            anyhow::bail!("this body is not one the player can drive: {e:#}");
-        }
-        ensure!(obj.scale == 1., "restore 1x scale before activating a car");
-        self.vehicles.push((body, obj.clone()));
+        let body = obj.drivable_body()?;
+        self.vehicles.push((body.to_owned(), obj.clone()));
         // A transfer to gameplay is permanent for this play session. Drop
         // overlapping undo records so redo can never duplicate a physics body.
         self.scene.transfer(actor, &patch);
@@ -699,6 +710,18 @@ mod tests {
         tests::{grid, settle},
     };
     use eo_data::{Frame, geo::GeoFrame, planet::GeoPos};
+
+    #[test]
+    fn object_activation_still_refuses_nonvehicles_invalid_profiles_and_rescaling() {
+        let mut obj: editor::Object = serde_json::from_value(json!({"asset":"person/sedan"})).unwrap();
+        assert_eq!(obj.drivable_body().unwrap_err().to_string(), "select a vehicle object");
+        obj.asset = "vehicle/no-such-test-profile".into();
+        assert!(obj.drivable_body().unwrap_err().to_string().contains("not one the player can drive"));
+        obj.asset = "vehicle/sedan".into();
+        assert_eq!(obj.drivable_body().unwrap(), "sedan");
+        obj.scale = 1.5;
+        assert!(obj.drivable_body().unwrap_err().to_string().contains("restore 1x scale"));
+    }
 
     fn input(action: &str, ms: u64) -> Patch {
         serde_json::from_value(json!({"planet": action, "duration_ms":ms})).unwrap()

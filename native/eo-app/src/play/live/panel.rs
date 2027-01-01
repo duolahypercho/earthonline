@@ -3,6 +3,7 @@
 use super::*;
 use eo_agents::automotive::{SLOTS, choose::{self, Choice}};
 use eo_ui::photo::{PhotoPanel, PhotoRow};
+use std::borrow::Cow;
 use winit::keyboard::KeyCode;
 
 const GROUPS: &[&str] = &["vehicle/", "person/", "creature/", "prop/", "plant/", "planter/", ""];
@@ -161,9 +162,19 @@ pub(super) struct Drawer {
 /// The rows the Objects page adds for the selected car's parts: `part:<slot>`.
 const PART: &str = "part:";
 
-/// The roles of a placed car that the panel lists.
-fn part_slots(catalog: &editor::Catalog, obj: &editor::Object) -> Vec<usize> {
-    catalog.parts.get(&obj.asset).map(|p| p.keys().copied().collect()).unwrap_or_default()
+/// Display, clicks and key navigation must use the same compact row indices.
+fn object_fields<'a>(
+    base: &'static [&'static str],
+    catalog: &'a editor::Catalog,
+    selected: Option<&editor::Object>,
+) -> impl Iterator<Item = Cow<'static, str>> + 'a {
+    let vehicle = selected.filter(|obj| obj.vehicle_body().is_some());
+    let car = vehicle.is_some();
+    let parts = vehicle.and_then(|obj| catalog.parts.get(&obj.asset));
+    base.iter().copied()
+        .filter(move |&field| car || !matches!(field, "Finish" | "Make drivable"))
+        .map(Cow::Borrowed)
+        .chain(parts.into_iter().flat_map(|p| p.keys()).map(|slot| Cow::Owned(format!("{PART}{slot}"))))
 }
 
 /// A part's row: its name, and what it is now.
@@ -401,7 +412,7 @@ impl Session {
         } else if PAGES[idx].0 == "Flags" {
             base + crate::flags::matching(&self.drawer.flag_prefix()).len()
         } else if PAGES[idx].0 == "Objects" {
-            base + self.selected().map_or(0, |(_, o)| part_slots(&self.scene.catalog, o).len())
+            object_fields(PAGES[idx].1, &self.scene.catalog, self.selected().map(|(_, o)| o)).count()
         } else {
             base
         }
@@ -409,16 +420,16 @@ impl Session {
 
     fn field_at(&self, idx: usize, row: usize) -> Option<String> {
         let base = PAGES[idx].1;
+        if PAGES[idx].0 == "Objects" {
+            return object_fields(base, &self.scene.catalog, self.selected().map(|(_, o)| o))
+                .nth(row).map(Cow::into_owned);
+        }
         if let Some(f) = base.get(row) {
             return Some((*f).to_owned());
         }
         if PAGES[idx].0 == "Flags" {
             let i = *crate::flags::matching(&self.drawer.flag_prefix()).get(row - base.len())?;
             return crate::flags::live_name(i).map(str::to_owned);
-        }
-        if PAGES[idx].0 == "Objects" {
-            let slot = *part_slots(&self.scene.catalog, self.selected()?.1).get(row - base.len())?;
-            return Some(format!("{PART}{slot}"));
         }
         None
     }
@@ -785,7 +796,7 @@ impl Session {
                             o.color = colors[cycle(i, colors.len(), diff)].into();
                         }
                         "Finish" => {
-                            ensure!(o.asset.starts_with("vehicle/"), "Only a vehicle has a finish");
+                            ensure!(o.vehicle_body().is_some(), "Only a vehicle has a finish");
                             let names = paint::finish_names();
                             let i = o.finish.as_ref().and_then(|f| names.iter().position(|n| n == f)).map_or(0, |i| i + 1);
                             o.finish = cycle(i, names.len() + 1, diff).checked_sub(1).map(|i| names[i].clone());
@@ -1040,6 +1051,9 @@ impl eo_ui::photo::EditorProject for Session {
         }
         self.drawer.displayed = Some(self.drawer.intent(&self.scene, &self.properties, idx));
         let rows = self.rows(idx);
+        if PAGES[idx].0 == "Objects" && self.drawer.row >= rows.len() {
+            self.drawer.row = 0;
+        }
         let d = &self.drawer;
         PhotoPanel::editor(
             PAGES.iter().map(|(title, _)| *title),
@@ -1059,6 +1073,42 @@ mod tests {
 
     fn page(title: &str) -> usize {
         PAGES.iter().position(|(name, _)| *name == title).unwrap()
+    }
+
+    #[test]
+    fn object_rows_follow_selection_and_preserve_navigation_and_vehicle_parts() {
+        let mut scene = Scene::new("view".into());
+        let seat = choose::role("VehicleLeather").unwrap();
+        scene.catalog.parts.insert("vehicle/sedan".into(), [(seat, "leather")].into());
+        for (id, asset) in [("object.a", "person/sedan"), ("object.b", "vehicle/sedan")] {
+            scene.catalog.models.insert(asset.into(), 1);
+            let patch = Patch::from([(id.into(), json!({"asset":asset}))]);
+            scene.apply("player", &scene.revision(), &patch).unwrap();
+        }
+        let base = PAGES[page("Objects")].1;
+        let fields = |key| {
+            let obj = selection(&scene.objects, key).map(|(_, o)| o);
+            object_fields(base, &scene.catalog, obj).map(Cow::into_owned).collect::<Vec<_>>()
+        };
+        let person = fields(None);
+        assert_eq!(person, ["Select", "X", "Y", "Z", "Yaw", "Scale", "Paint", "Hidden", "Duplicate", "Remove"]);
+        assert_eq!(fields(Some("object.missing")), person);
+        assert_eq!(person[cycle(0, person.len(), -1)], "Remove");
+        assert!(!confirms(&person[9], KeyCode::ArrowRight));
+        assert!(confirms(&person[7], KeyCode::ArrowRight));
+        let next = cycle_key(&scene.objects, None, 1);
+        let car = fields(next.as_deref());
+        let part = format!("part:{seat}");
+        assert_eq!(car, [
+            "Select", "X", "Y", "Z", "Yaw", "Scale", "Paint", "Finish", "Hidden",
+            "Duplicate", "Make drivable", "Remove", part.as_str(),
+        ]);
+        assert_eq!(car[cycle(car.len() - 1, car.len(), 1)], "Select");
+        assert!(!confirms(&car[10], KeyCode::ArrowRight));
+        assert!(confirms(&car[10], KeyCode::Enter));
+        let bad = Patch::from([("object.a".into(), json!({"asset":"person/sedan","finish":"satin"}))]);
+        assert!(scene.apply("player", &scene.revision(), &bad).is_err());
+        assert!(scene.objects["object.a"].finish.is_none());
     }
 
     #[test]
