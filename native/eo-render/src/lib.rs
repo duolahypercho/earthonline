@@ -2160,7 +2160,7 @@ impl Renderer {
                 raw_src
             };
             let src = if cluster_draw.as_ref().and_then(|c| c.material_layout()).is_some() {
-                cluster_draw::raster::ownership::source(src)
+                cluster_draw::raster::ownership::camera_source(src)
             } else { src };
             let t0 = std::time::Instant::now();
             let m = d.create_shader_module(wgpu::ShaderModuleDescriptor {
