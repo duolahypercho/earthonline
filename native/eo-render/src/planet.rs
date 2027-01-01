@@ -38,6 +38,10 @@ pub struct Scene {
     lighting_requested: bool,
     cluster_request: Option<Result<buildings::spans::Plan, &'static str>>,
     terrain_plan: Option<clusters::terrain::Terrain>,
+    // Capture ownership at assembly. A later motion or debug suffix must not
+    // inherit the immutable exterior ranges from the public placement list.
+    terrain_indices: usize,
+    fixed_previews: usize,
     surface: Option<ground::Surface>,
     /// (`--planet-trees`) empty without it.
     plants: Vec<Plant>,
@@ -66,6 +70,8 @@ impl Scene {
             lighting_requested: false,
             cluster_request: None,
             terrain_plan: None,
+            terrain_indices: 0,
+            fixed_previews: 0,
             surface: None,
             plants: Vec::new(),
             plant_report: None,
@@ -111,6 +117,7 @@ impl Scene {
                 }
             }
         }
+        scene.terrain_indices = scene.indices.len();
         if let Some((kit, materials)) = palette {
             let offset = scene.indices.len() as u32;
             for exterior in objects {
@@ -155,6 +162,7 @@ impl Scene {
                 first..scene.indices.len() as u32,
             ));
         }
+        scene.fixed_previews = scene.objects.len();
         Ok(scene)
     }
     pub fn bytes(&self) -> usize {
@@ -198,7 +206,16 @@ fn planet_stitched_positions_and_normals_survive_cell_changes() -> anyhow::Resul
         let focus = CellId::at(eye, DETAIL_LEVEL).unwrap();
         assert!(stream.pump(eye, focus, 1280)?.settled);
         let frame = LocalFrame::at(eye);
-        let scene = Scene::new(&stream, frame, None, &[], None)?;
+        let scene = Scene::new(&stream, frame, None, &[], None)?.with_regional_clusters(None);
+        let plan = scene.terrain_plan.as_ref().expect("a settled terrain cut fits the leaf budget");
+        assert_eq!(plan.count() as usize, scene.indices.len());
+        for leaf in &plan.leaves {
+            let first = leaf.coarse_first as usize;
+            for &i in &scene.indices[first..first + leaf.coarse_count as usize] {
+                let p = scene.vertices[i as usize].pos;
+                assert!((0..3).all(|a| (leaf.min[a]..=leaf.max[a]).contains(&p[a])));
+            }
+        }
         let mut read = scene.vertices.iter();
         let origin = DVec3::from_array(frame.world([0.; 3]).0);
         for patch in stream.patches().values() {
@@ -328,8 +345,8 @@ impl Draw {
         }
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        // Only the stitched terrain prefix is immutable for this cut.
-        // Preserve direct submission for previews and moving pieces.
+        // Draw the selected terrain and complete fixed preview pieces once.
+        // Any unregistered, moving or over-cap suffix stays direct.
         let mut first = 0;
         if clusters_encoded
             && let (Some(plan), Some(selection)) = (&self._scene.terrain_plan, &self.terrain_selection)

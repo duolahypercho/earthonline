@@ -1,6 +1,7 @@
 //! The existing terrain draw uses one index buffer per immutable regional
 //! cut. Derive bounds from every stitched point, including the interior of
-//! bends. Any exterior preview after this prefix remains a direct draw.
+//! bends. Fixed exterior previews share the same vertex layout and camera
+//! transform. Split at placement boundaries and leave any other suffix direct.
 use super::{Gpu, Selection};
 use crate::{
     GpuContext,
@@ -13,50 +14,92 @@ use wgpu::util::DeviceExt;
 
 pub(in crate::planet) struct Terrain {
     object: GpuObject,
+    pub(super) previews: usize,
     pub(super) leaves: Vec<Cluster>,
 }
 
 impl Terrain {
     pub(super) fn plan(scene: &Scene) -> Option<Self> {
-        let end = scene
-            .objects
-            .first()
-            .map_or(scene.indices.len(), |(_, range)| range.start as usize);
-        Self::exact(&scene.vertices, &scene.indices, end)
+        let mut plan = Self::exact(&scene.vertices, &scene.indices, scene.terrain_indices)?;
+        // The registered Kit buffer has its own object IDs and draw owner.
+        // Only Scene::new's pretransformed previews live in this index stream.
+        for (_, range) in scene.objects.iter().take(scene.fixed_previews) {
+            if !plan.append(&scene.vertices, &scene.indices, range.clone()) {
+                break;
+            }
+            plan.previews += 1;
+        }
+        Some(plan)
     }
 
     fn exact(vertices: &[Vertex], indices: &[u32], end: usize) -> Option<Self> {
-        let terrain = indices.get(..end)?;
-        let chunk = 3 * CLUSTER_TRIANGLES;
-        let count = end.div_ceil(chunk);
-        if count < 2 || count > NATIVE_CAP || !end.is_multiple_of(3) {
+        let count = end.div_ceil(3 * CLUSTER_TRIANGLES);
+        if !(2..=NATIVE_CAP).contains(&count) {
             return None;
         }
-        let mut leaves = Vec::with_capacity(count);
-        let mut lo = [f32::INFINITY; 3];
-        let mut hi = [f32::NEG_INFINITY; 3];
-        for (id, part) in terrain.chunks(chunk).enumerate() {
+        let mut plan = Self {
+            object: GpuObject::new(
+                ObjectKind::Terrain,
+                [f32::INFINITY; 3],
+                [f32::NEG_INFINITY; 3],
+                0,
+                0,
+                0,
+            ),
+            leaves: Vec::with_capacity(count),
+            previews: 0,
+        };
+        plan.append(vertices, indices, 0..end.try_into().ok()?)
+            .then_some(plan)
+    }
+
+    /// Admission is atomic per placement. Never leave a partially covered
+    /// piece in the indirect list while also submitting it directly.
+    fn append(
+        &mut self,
+        vertices: &[Vertex],
+        indices: &[u32],
+        range: std::ops::Range<u32>,
+    ) -> bool {
+        if range.start != self.count() || range.is_empty() {
+            return false;
+        }
+        let Some(source) = indices.get(range.start as usize..range.end as usize) else {
+            return false;
+        };
+        let chunk = 3 * CLUSTER_TRIANGLES;
+        let before = self.leaves.len();
+        if !source.len().is_multiple_of(3) || source.len().div_ceil(chunk) > NATIVE_CAP - before {
+            return false;
+        }
+        let mut lo = self.object.min;
+        let mut hi = self.object.max;
+        for (id, part) in source.chunks(chunk).enumerate() {
             let mut min = [f32::INFINITY; 3];
             let mut max = [f32::NEG_INFINITY; 3];
             for &index in part {
-                let p = vertices.get(index as usize)?.pos;
+                let Some(v) = vertices.get(index as usize) else {
+                    self.leaves.truncate(before);
+                    return false;
+                };
                 for a in 0..3 {
-                    if !p[a].is_finite() {
-                        return None;
+                    if !v.pos[a].is_finite() {
+                        self.leaves.truncate(before);
+                        return false;
                     }
-                    min[a] = min[a].min(p[a]);
-                    max[a] = max[a].max(p[a]);
+                    min[a] = min[a].min(v.pos[a]);
+                    max[a] = max[a].max(v.pos[a]);
                 }
             }
             for a in 0..3 {
                 lo[a] = lo[a].min(min[a]);
                 hi[a] = hi[a].max(max[a]);
             }
-            leaves.push(Cluster {
+            self.leaves.push(Cluster {
                 min,
                 max,
                 object_id: 0,
-                coarse_first: (id * chunk) as u32,
+                coarse_first: range.start + (id * chunk) as u32,
                 coarse_count: part.len() as u32,
                 parent: 0,
                 children: 0,
@@ -67,10 +110,10 @@ impl Terrain {
                 source_or_cone: 0,
             });
         }
-        Some(Self {
-            object: GpuObject::new(ObjectKind::Terrain, lo, hi, 0, end as u32, 0),
-            leaves,
-        })
+        self.object.min = lo;
+        self.object.max = hi;
+        self.object.index_count = range.end;
+        true
     }
 
     pub(in crate::planet) fn count(&self) -> u32 {
@@ -147,6 +190,35 @@ mod tests {
     }
 
     #[test]
+    fn nanite_terrain_preview_rebase_and_partial_piece_fallback() {
+        let (mut vertices, mut indices, end) = fixture();
+        let at = end as u32;
+        let mut before = Terrain::exact(&vertices, &indices, end).unwrap();
+        assert!(!before.append(&vertices, &indices, at + 1..at + 3));
+        assert!(before.append(&vertices, &indices, at..at + 3));
+        let old = before.leaves.last().unwrap().min;
+        for vertex in &mut vertices {
+            vertex.pos[0] += 128.;
+        }
+        let mut next = Terrain::exact(&vertices, &indices, end).unwrap();
+        assert!(next.append(&vertices, &indices, at..at + 3));
+        let piece = next.leaves.last().unwrap();
+        assert_eq!(piece.coarse_first, at);
+        assert_eq!(piece.min[0], old[0] + 128.);
+        assert_eq!(before.leaves.last().unwrap().min, old);
+        let (first, leaves, bounds) = (next.count(), next.leaves.len(), next.object.max);
+        // An invalid final index must also undo the first valid leaf.
+        indices.extend(std::iter::repeat_n(0, 3 * CLUSTER_TRIANGLES + 2));
+        indices.push(u32::MAX);
+        assert!(!next.append(&vertices, &indices, first..indices.len() as u32));
+        assert_eq!(
+            (next.count(), next.leaves.len(), next.object.max),
+            (first, leaves, bounds)
+        );
+        assert_eq!(indices[first as usize..].len(), 3 * CLUSTER_TRIANGLES + 3);
+    }
+
+    #[test]
     fn nanite_terrain_gpu_changes_cuts_without_reusing_stale_commands() {
         let opts = GpuOptions::default();
         let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
@@ -193,6 +265,50 @@ mod tests {
             } else {
                 assert!(submitted.is_empty());
             }
+        }
+
+        // A detached preview crosses the camera edge independently of the
+        // terrain. The next immutable replacement places it on the other side.
+        let (mut vertices, mut indices, end) = fixture();
+        let start = vertices.len() as u32;
+        indices[end..].copy_from_slice(&[start, start + 1, start + 2]);
+        for x in [30., -30., 30.] {
+            vertices.truncate(start as usize);
+            for (y, z) in [(0., 0.), (1., 0.), (0., 1.)] {
+                vertices.push(Vertex {
+                    pos: [x, y, z],
+                    normal: [1., 0., 0.],
+                    albedo: [1.; 3],
+                });
+            }
+            let mut plan = Terrain::exact(&vertices, &indices, end).unwrap();
+            assert!(plan.append(&vertices, &indices, end as u32..end as u32 + 3));
+            let draw = plan.attach(&ctx, Some(&primary.gpu)).unwrap();
+            let read = d.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: draw.gpu.evidence_bytes(true),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut planes = [[0., 0., 0., 1.]; 6];
+            planes[0] = [1., 0., 0., -20.];
+            draw.gpu.update(&ctx.queue, planes, [0.; 3]);
+            let mut enc = d.create_command_encoder(&Default::default());
+            assert!(draw.gpu.encode_pair(&mut enc, None, None));
+            assert!(draw.gpu.copy_evidence(&mut enc, &read, 0, true));
+            ctx.queue.submit([enc.finish()]);
+            let words: Vec<u32> =
+                bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+            let runs = &words[words.len() - 15..];
+            assert_eq!(runs[..10], [0; 10]);
+            assert_eq!(
+                runs[10..],
+                if x > 0. {
+                    [3, 1, end as u32, 0, 0]
+                } else {
+                    [0; 5]
+                }
+            );
         }
     }
 }

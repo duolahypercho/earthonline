@@ -81,6 +81,12 @@ impl Draw {
         self.buildings.as_ref()?.selection.as_ref()
     }
 
+    // Keep the established Kit receipt when both routes exist. Cuts without
+    // Kit geometry can still export the terrain command list in the same ABI.
+    fn evidence_selection(&self) -> Option<&Selection> {
+        self.selection().or(self.terrain_selection.as_ref())
+    }
+
     pub(super) fn invalidate_clusters(&self) {
         for s in self.selection().into_iter().chain(&self.terrain_selection) {
             s.active.store(false, Ordering::Release);
@@ -114,7 +120,7 @@ impl Renderer {
         let plan = scene.cluster_plan();
         let selected = draw.selection();
         let active = selected.is_some_and(|s| s.active.load(Ordering::Acquire));
-        let reason = if scene.cluster_request.is_none() {
+        let kit_route = if scene.cluster_request.is_none() {
             "not requested for this cut"
         } else if draw.space {
             "orbital view"
@@ -127,21 +133,46 @@ impl Renderer {
         } else {
             "indirect"
         };
+        let ground = draw.terrain_selection.as_ref();
+        let terrain_active = ground.is_some_and(|s| s.active.load(Ordering::Acquire));
+        let terrain = scene.terrain_plan.as_ref();
+        let terrain_route = if scene.cluster_request.is_none() || draw.space {
+            kit_route
+        } else if terrain.is_none() {
+            "unsupported terrain or leaf cap exceeded"
+        } else if ground.is_none() {
+            "device or allocation unavailable"
+        } else if !terrain_active {
+            "no current camera draw"
+        } else {
+            "indirect"
+        };
+        let covered = terrain.map_or(0, |p| p.count() as usize);
+        let recorded = draw.evidence_selection();
+        let terrain_owner = selected.is_none() && ground.is_some();
         Some(serde_json::json!({
-            "requested":scene.cluster_request.is_some(), "attached":selected.is_some(),
-            "active":active, "route":reason,
-            "submissions":selected.map_or(0, |s| s.submissions.load(Ordering::Relaxed)),
-            "leaves":plan.map_or(0, |p| p.leaves.len()),
+            "requested":scene.cluster_request.is_some(), "attached":recorded.is_some(),
+            "active":active || terrain_active,
+            "route":if terrain_active && !active { "terrain indirect" }
+                else if terrain_owner { terrain_route } else { kit_route },
+            "kit":{"attached":selected.is_some(), "active":active, "route":kit_route},
+            "evidence_owner":recorded.map(|_| if terrain_owner { "terrain" } else { "kit" }),
+            "submissions":recorded.map_or(0, |s| s.submissions.load(Ordering::Relaxed)),
+            "leaves":if terrain_owner { terrain.map_or(0, |p| p.leaves.len()) }
+                else { plan.map_or(0, |p| p.leaves.len()) },
             "routed_objects":plan.map_or(0, |p| p.routes.iter().filter(|&&r| r == 2).count()),
             "glass_objects":scene.buildings.objects.iter().filter(|o| crate::kit::is_glass_part(o)).count(),
             "cpu_bytes":scene.cluster_bytes(),
             "gpu_bytes":selected.map_or(0, |s| s.gpu.bytes())
                 + draw.terrain_selection.as_ref().map_or(0, |s| s.gpu.bytes() + size_of::<crate::scene::GpuObject>() as u64),
             "terrain":{
-                "attached":draw.terrain_selection.is_some(),
-                "active":draw.terrain_selection.as_ref().is_some_and(|s| s.active.load(Ordering::Acquire)),
-                "leaves":scene.terrain_plan.as_ref().map_or(0, |p|p.leaves.len()),
-                "indices":scene.terrain_plan.as_ref().map_or(0, |p|p.count()),
+                "attached":ground.is_some(), "active":terrain_active, "route":terrain_route,
+                "submissions":ground.map_or(0, |s| s.submissions.load(Ordering::Relaxed)),
+                "leaves":terrain.map_or(0, |p| p.leaves.len()),
+                "indices":covered, "stitched_indices":scene.terrain_indices,
+                "preview_pieces":scene.fixed_previews,
+                "planned_preview_pieces":terrain.map_or(0, |p| p.previews),
+                "direct_indices":scene.indices.len() - if terrain_active { covered } else { 0 },
             },
         }))
     }
@@ -149,7 +180,7 @@ impl Renderer {
     /// With commands, the 28-word header is followed by two arrays of
     /// N DrawIndexedIndirect records: selected leaves, then submitted runs.
     pub fn planet_cluster_evidence_bytes(&self, commands: bool) -> Option<u64> {
-        Some(self.planet.as_ref()?.selection()?.gpu.evidence_bytes(commands))
+        Some(self.planet.as_ref()?.evidence_selection()?.gpu.evidence_bytes(commands))
     }
 
     /// Copy in the same encoder after the camera draw. No per-frame staging
@@ -157,7 +188,7 @@ impl Renderer {
     pub fn copy_planet_cluster_evidence(
         &self, enc: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer, offset: u64, commands: bool,
     ) -> bool {
-        self.planet.as_ref().and_then(Draw::selection).is_some_and(|s| {
+        self.planet.as_ref().and_then(Draw::evidence_selection).is_some_and(|s| {
             s.active.load(Ordering::Acquire) && s.gpu.copy_evidence(enc, dst, offset, commands)
         })
     }
