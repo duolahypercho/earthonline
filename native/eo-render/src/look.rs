@@ -2159,7 +2159,7 @@ pub struct LookGpu {
     /// (`--ao-chain`) this frame's occlusion between its passes.
     ao_chain: Mutex<crate::ao_chain::Chain>,
     cull_pipeline: wgpu::ComputePipeline,
-    cluster_views: bool,
+    pub(crate) cluster_views: bool,
     cull_bg: wgpu::BindGroup,
     model_lods: Option<std::sync::Arc<crate::model_lods::ModelLods>>, // (`--model-lods`)
     depth_pipeline: wgpu::RenderPipeline,

@@ -4195,7 +4195,7 @@ impl AgentsGpu {
         // (`--posed-page-cull`) the pages' own lists of the people
         let page_cull = per_page.then(|| {
             let skins = page_cull::Skins { models: &lib.models, meshes: &lib.meshes, indices: &lib.indices, vertices: &lib.vertices, bones: &lib.bones, clip_base: lib.meta.clip_base, clip_frames: lib.meta.clip_frames };
-            page_cull::PeopleCull::new(d, &skins, &agents, &cmds, &visible, look.shadow_view_buffer(), mesh_count, (n * VIEWS) as u32)
+            page_cull::PeopleCull::new(d, &skins, &agents, &cmds, &visible, look.shadow_view_buffer(), mesh_count, (n * VIEWS) as u32, look.cluster_views)
         });
         let register = |cast: &eo_agents::library::metahuman::Installed| -> Box<[PortraitRegistration]> {
             cast.models.iter().zip(&cast.names).filter_map(|(&model, name)| {

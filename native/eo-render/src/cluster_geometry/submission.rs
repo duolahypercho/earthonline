@@ -36,6 +36,7 @@ pub struct Primitive {
 }
 
 mod placed;
+pub(crate) mod skinned;
 pub use placed::{BakedPose, Frame, Registration, State};
 
 #[derive(Debug)]

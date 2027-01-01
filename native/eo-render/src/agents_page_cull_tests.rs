@@ -143,3 +143,91 @@ fn no_skinned_vertex_leaves_the_ball_of_its_model() {
     assert_eq!(far, V::B(false));
     eprintln!("people balls: {checked} vertices, the furthest at {worst:.2} of the radius");
 }
+
+#[test]
+fn nanite_skinned_spans_share_animation_with_velocity_shadows_and_rays() {
+    const LEAF: u32 = crate::cluster_geometry::CLUSTER_TRIANGLES as u32 * 3;
+    let mut vertices = Vec::new();
+    let mut indices = vec![0u32; 3];
+    for (part, role) in [eo_agents::M_ROLE_BODY_SKIN, eo_agents::M_ROLE_CLOTH].into_iter().enumerate() {
+        let joint = (part * 2) as u8;
+        for (dx, dy) in [(0., 0.), (0.08, 0.), (0., 0.12)] {
+            vertices.push(AgentVertex {
+                pos: [part as f32 * 2. - 1. + dx, 1. + dy, 0.],
+                normal: [0,0,127,0], joints: [joint,joint+1,0,0], weights: [85,170,0,0],
+                tag: eo_agents::tag_with_role(part as u32, 0, role),
+                ..Default::default()
+            });
+        }
+        indices.extend((0..LEAF).map(|i| i % 3 + 1 + 3 * part as u32));
+    }
+    let mesh = GpuMesh { first_index: 3, index_count: 2 * LEAF, base_vertex: -1, pad: [0,4,0], ..Default::default() };
+    let model = GpuModel { meshes: [0;4], class: PERSON, ..Default::default() };
+    let bones: Vec<_> = (0..8).flat_map(|j| [
+        [1.,0.,0.,0.], [0.,1.,0.,0.], [0.,0.,1., if j < 4 { 0. } else { 0.04 * (j - 3) as f32 }],
+    ]).collect();
+    let skins = Skins { models:&[model;2], meshes:&[mesh], indices:&indices, vertices:&vertices,
+        bones:&bones, clip_base:[0;4], clip_frames:[2;4] };
+    let start = std::time::Instant::now();
+    let (table, headers) = skins.table(4096);
+    eprintln!("skinned spans: two instances share one mesh, {} bytes in {:?}", table.len()*8, start.elapsed());
+    assert_eq!((headers,table.len()), (2,9));
+    assert_eq!(skins.table(table.len()-1).1, 0);
+    let live = GpuMesh {pad:[0,4,1],..mesh};
+    assert_eq!(Skins { meshes:&[live], ..skins }.table(4096).1, 0);
+    assert_eq!(Skins { bones:&bones[..20], ..skins }.table(4096).1, 0);
+    let page = Shader::new(parse(source()));
+    page.store(&page.global("pa"), put(&page,"PaParams",page.zeros("PaParams"),"headers",V::U(headers)));
+    page.store(&page.global("pa_balls"), V::L(table.iter().map(|pair| V::L(pair.map(V::U).to_vec())).collect()));
+    let velocity = crate::wgsl!("sky_velocity.wgsl").split_once("struct AgVelOut").unwrap().0;
+    let ray = crate::wgsl!("rt_skin.wgsl").split_once("// BEGIN LIVE PORTRAIT").unwrap().0;
+    let code = format!("{}\n{}\n{velocity}\n{ray}",crate::wgsl!("agents_types.wgsl"),crate::wgsl!("agents_common.wgsl"));
+    let stage = Shader::new(parse(&code));
+    let input = |s:&Shader, ty:&str, fields:&[(&str,V)]| {
+        fields.iter().fold(s.zeros(ty), |v,(field,x)| put(s,ty,v,field,x.clone()))
+    };
+    stage.store(&stage.global("ag"),input(&stage,"AgParams",&[("clip_frames",V::L(vec![V::U(2);4]))]));
+    stage.store(&stage.global("ag_models"),V::L(vec![input(&stage,"AgModel",&[("model_class",V::U(PERSON))]);2]));
+    stage.store(&stage.global("ag_meshes"),V::L(vec![input(&stage,"AgMesh",&[("joints",V::U(4))])]));
+    stage.store(&stage.global("ag_bones"),V::L(bones.iter().map(|r| V::vec(r)).collect()));
+    stage.store(&stage.global("sk_vtx"),V::L(bytemuck::cast_slice::<_, u32>(&vertices).iter().copied().map(V::U).collect()));
+    let fields = |id:u32, phase:f32| [
+        ("rot",V::vec(&[0.,0.,0.,1.])), ("pos",V::vec(&[3.*id as f32,0.,0.])),
+        ("scale",V::F(1.)), ("steer",V::F(2.)), ("anim",V::F(phase)),
+    ];
+    let agents = |phase:f32| V::L((0..2).map(|id| put(&stage,"AgAgent",input(&stage,"AgAgent",&fields(id,phase)),"model",V::U(id))).collect());
+    stage.store(&stage.global("ag_prev"),V::L((0..2).map(|id| put(&stage,"AgPrevAgent",input(&stage,"AgPrevAgent",&fields(id,0.)),"valid",V::U(1))).collect()));
+    for id in 0..2 {
+        let phase = 0.125 + id as f32 * 0.125;
+        let a = input(&page,"PaAgent",&fields(id,phase));
+        let ball = page.call("pa_ball",vec![a.clone(),V::vec(&table[id as usize].map(f32::from_bits))]).unwrap();
+        let job = input(&stage,"SkJob",&[("entry",V::U(id))]);
+        for part in 0..2 {
+            let x = id as f32 * 3. + part as f32 * 2. - 1.;
+            let select = |first| page.call("pa_span",vec![a.clone(), V::U(0),V::U(first), V::U(mesh.index_count),
+                V::U(mesh.base_vertex as u32),ball.clone(),V::vec(&[4.,0.,0.,-4.*x]),V::vec(&[0.,2.,0.,-2.])]).unwrap();
+            assert_eq!(select(0), V::L(vec![V::U(0),V::U(2*LEAF)]), "mismatched command must fall back");
+            let span = select(mesh.first_index);
+            assert_eq!(span, V::L(vec![V::U(part*LEAF),V::U((part+1)*LEAF)]));
+            for &raw in &indices[(mesh.first_index + span.list()[0].u()) as usize..][..3] {
+                let k=raw.checked_add_signed(mesh.base_vertex).unwrap();
+                let v=&vertices[k as usize];
+                let pos=V::vec(&v.pos);
+                let joints=V::L(v.joints.map(|j| V::U(j.into())).to_vec());
+                let weights=V::vec(&v.weights.map(|w| f32::from(w)/255.));
+                let world = |time| {
+                    stage.store(&stage.global("ag_agents"),agents(time));
+                    let pose = stage.call("ag_pose",vec![V::U(id),pos.clone(),V::vec(&[0.,0.,1.]),joints.clone(),weights.clone(),V::U(v.tag)]).unwrap();
+                    pose.list()[stage.member("AgPose","world")].clone()
+                };
+                let previous=world(0.);
+                let now=world(phase);
+                assert_ne!(now,previous);
+                let ray_pose=stage.call("sk_baked_pose",vec![job.clone(),V::U(k)]).unwrap();
+                assert_eq!(now,ray_pose.list()[stage.member("AgPose","world")]);
+                let old=stage.call("ag_prev_world",vec![V::U(id),pos,joints,weights,V::U(v.tag),now,V::vec(&[99.;3])]).unwrap();
+                assert_eq!(old,previous);
+            }
+        }
+    }
+}

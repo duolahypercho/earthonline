@@ -5,11 +5,11 @@
 // with a live palette, is drawn into every page as before.
 
 struct PaParams {
-    // page slots drawn (bits), meshes per list, words of the cull's lists, pad
+    // page slots drawn (bits), meshes per list, words of the cull's lists, mesh headers
     pages: u32,
     meshes: u32,
     words: u32,
-    pad: u32,
+    headers: u32,
 }
 struct PaAgent {
     pos: vec3<f32>,
@@ -32,7 +32,7 @@ struct PaView {
 @group(0) @binding(0) var<uniform> pa: PaParams;
 @group(0) @binding(1) var<storage, read> pa_agents: array<PaAgent>;
 // per model: the ball's height in the model's frame, its radius (0: not bounded)
-@group(0) @binding(2) var<storage, read> pa_balls: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read> pa_balls: array<vec2u>;
 @group(0) @binding(3) var<storage, read> pa_cmds: array<u32>;
 // the cull's lists, and past them each page's
 @group(0) @binding(4) var<storage, read_write> pa_visible: array<u32>;
@@ -63,6 +63,40 @@ fn pa_ball(a: PaAgent, ball: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(center, ball.y * abs(a.scale) * 1.02 + 0.05);
 }
 
+// Restrict only the contiguous prefix and suffix outside this page.
+// Interior gaps stay in the single shared indexed draw. Invalid headers,
+// unusual poses and a ball wholly inside the page retain the original span.
+fn pa_span(a: PaAgent, mesh: u32, first: u32, count: u32, base: u32,
+           ball: vec4f, row_x: vec4f, row_y: vec4f) -> vec2u {
+    let full = vec2u(0, count);
+    if (pa.headers == 0u || !(ball.w > 0.) || a.clip >= 4u) { return full; }
+    let h = pa.headers + mesh * 3u;
+    let address = pa_balls[h + 1u];
+    let range = pa_balls[h + 2u];
+    if (range.x == 0u || any(pa_balls[h] != vec2u(first, count)) || address.x != base) {
+        return full;
+    }
+    let scale = vec2f(length(row_x.xyz), length(row_y.xyz));
+    let center = vec2f(dot(row_x, vec4f(ball.xyz, 1.)), dot(row_y, vec4f(ball.xyz, 1.)));
+    if (all(abs(center) + scale * ball.w < vec2f(1.))) { return full; }
+    var begin = count;
+    var end = 0u;
+    for (var i = 0u; i < range.x; i++) {
+        let leaf = address.y + i * 2u;
+        let b = bitcast<vec4f>(vec4u(pa_balls[leaf], pa_balls[leaf+1u]));
+        let v = b.xyz * a.scale;
+        let t = 2. * cross(a.rot.xyz, v);
+        let p = a.pos + v + a.rot.w * t + cross(a.rot.xyz, t);
+        let r = b.w * abs(a.scale) * 1.02 + 0.05;
+        let q = vec2f(dot(row_x, vec4f(p, 1.)), dot(row_y, vec4f(p, 1.)));
+        if (!any(abs(q) > vec2f(1.001) + scale * r)) {
+            begin = min(begin, i * range.y);
+            end = min(count, (i + 1u) * range.y);
+        }
+    }
+    return vec2u(begin, end);
+}
+
 // One page's command of one mesh per thread. A list's order is kept.
 @compute @workgroup_size(64)
 fn pa_cull(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -86,18 +120,30 @@ fn pa_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     let vp = pa_views[3u + page].vp;
     let row_x = vec4<f32>(vp[0].x, vp[1].x, vp[2].x, vp[3].x);
     let row_y = vec4<f32>(vp[0].y, vp[1].y, vp[2].y, vp[3].y);
+    let first_index = pa_cmds[row + 2u];
+    let count = pa_cmds[row];
+    let vertex_base = pa_cmds[row + 3u];
+    var begin = count;
+    var end = 0u;
     var out = 0u;
     for (var j = 0u; j < instances; j++) {
         let entry = pa_visible[first + j];
         let a = pa_agents[entry & 0x0fffffffu];
         var keep = true;
-        if (a.model < arrayLength(&pa_balls)) {
-            let ball = pa_ball(a, pa_balls[a.model]);
+        var span = vec2u(0u, count);
+        if (a.model < select(arrayLength(&pa_balls), pa.headers, pa.headers != 0u)) {
+            let ball = pa_ball(a, bitcast<vec2f>(pa_balls[a.model]));
             if (ball.w > 0.0) {
                 keep = pa_meets(ball.xyz, ball.w, row_x, row_y);
+                if (keep && pa.headers != 0u && (begin != 0u || end != count)) {
+                    span = pa_span(a, n % m, first_index, count, vertex_base, ball, row_x, row_y);
+                    keep = span.y > span.x;
+                }
             }
         }
         if (keep) {
+            begin = min(begin, span.x);
+            end = max(end, span.y);
             pa_visible[base + out] = entry;
             out++;
         }
@@ -105,9 +151,10 @@ fn pa_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicAdd(&pa_counts[page * 2u], out);
     atomicAdd(&pa_counts[page * 2u + 1u], instances - out);
     let to = n * 5u;
-    pa_out_cmds[to] = pa_cmds[row];
+    if (out == 0u) { begin = 0u; end = count; }
+    pa_out_cmds[to] = end - begin;
     pa_out_cmds[to + 1u] = out;
-    pa_out_cmds[to + 2u] = pa_cmds[row + 2u];
-    pa_out_cmds[to + 3u] = pa_cmds[row + 3u];
+    pa_out_cmds[to + 2u] = first_index + begin;
+    pa_out_cmds[to + 3u] = vertex_base;
     pa_out_cmds[to + 4u] = base;
 }
