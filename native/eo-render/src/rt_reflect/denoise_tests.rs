@@ -1,0 +1,175 @@
+//! Replay the production denoiser without ray sampling noise from a particular
+//! adapter. Four strips of one plane receive the same known two-valued signal.
+
+use super::{G_FORMAT, MOMENTS_FORMAT, RESULT_FORMAT, Z_FORMAT};
+use wgpu::{BufferUsages as B, TextureUsages as T, util::DeviceExt};
+
+const W: u32 = 64;
+const H: u32 = 8;
+const FRAMES: u32 = 18;
+const ROUGH: [f32; 4] = [0.03125, 0.125, 0.25, 0.5];
+
+fn kernels() -> String {
+    use crate::look::{ShaderFeatures, with_shader_features};
+    let features = ShaderFeatures {
+        surface_lighting: true, stable_reflections: true, rt_refine: true,
+        ..ShaderFeatures::NONE
+    };
+    let src = with_shader_features(features, || crate::look::sf_select(crate::wgsl!("rt_reflect.wgsl")));
+    // Bind the same stage textures to a single group. A stationary camera
+    // reprojects the plane to its pixel centres. No room or scene edits.
+    let bindings = &src[src.find("@group(2) @binding(0) var rr_in_a:").unwrap()..src.find("fn rr_pos(").unwrap()];
+    let input = r#"
+@group(0) @binding(9) var rr_gb_c: texture_2d<f32>;
+struct Params { size: vec4u, params: vec4f, fwd: vec4f, cam: vec4f, prev_cam: vec4f, prev_fwd: vec4f, prev_vp: mat4x4f }
+struct Look { inv_view_proj: mat4x4f }
+const x_axis = vec4f(1, 0, 0, 0);
+const y_axis = vec4f(0, 1, 0, 0);
+const z_axis = vec4f(0, 0, 1, 0);
+const w_axis = vec4f(0, 0, 0, 1);
+const look = Look(mat4x4f(x_axis, y_axis, z_axis, w_axis));
+const rr = Params(vec4u(64, 8, 128, 16), 16. * w_axis, z_axis, vec4f(0), w_axis, z_axis,
+                  mat4x4f(x_axis, y_axis, z_axis + w_axis, vec4f(0)));
+fn rr_pos(px: vec2i) -> vec4f {
+    let uv = (vec2f(px) + 0.5) / vec2f(rr.size.zw);
+    return vec4f(vec3f(uv.x * 2. - 1., 1. - uv.y * 2., 1.) * textureLoad(rr_in_b, px / 2, 0).w, 1.);
+}
+fn lk_luma(v: vec3f) -> f32 { return dot(v, vec3f(0.2126, 0.7152, 0.0722)); }
+fn rt_changed_near(p: vec3f, n: vec3f, d: f32) -> bool { return false; }
+fn rt_has_lit_neighbor(p: vec2i, g: vec4f, a: texture_2d<f32>, b: texture_2d<f32>, c: texture_2d<f32>, r: f32) -> bool { return false; }
+"#;
+    let pool = &src[src.find("fn rr_pool_weight(").unwrap()..src.find("fn rr_vndf(").unwrap()];
+    let passes = &src[src.find("fn rr_temporal(").unwrap()..];
+    [bindings.replace("@group(2)", "@group(0)").as_str(), input, pool, "@compute @workgroup_size(8, 8)", passes].join("\n")
+}
+
+#[test]
+fn reflection_denoiser_noise_lag_and_disocclusion_by_roughness_gpu() {
+    let source = kernels();
+    crate::cache_visibility_test::validate(&source);
+    let options = crate::GpuOptions::default();
+    let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&options), None, options) else {
+        eprintln!("no GPU adapter for reflection history");
+        return;
+    };
+    let d = &ctx.device;
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None, source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipe = |name: &str, bindings: &[u32]| {
+        let entries: Vec<_> = bindings.iter().map(|&binding| {
+            let ty = match binding {
+                4..=6 => wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly, view_dimension: wgpu::TextureViewDimension::D2,
+                    format: [RESULT_FORMAT, MOMENTS_FORMAT, Z_FORMAT][binding as usize - 4],
+                },
+                7 => wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                _ => wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            };
+            wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None }
+        }).collect();
+        let group = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries });
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&group)], immediate_size: 0 });
+        d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: Some(&layout), module: &module, entry_point: Some(name),
+            compilation_options: Default::default(), cache: None,
+        })
+    };
+    let temporal = pipe("rr_temporal", &[0, 1, 2, 3, 4, 5, 8, 9]);
+    let spatial = pipe("rr_atrous", &[0, 1, 2, 4, 6, 7, 9]);
+    let tex = |format, scale, pixels: Option<Vec<[f32; 4]>>| {
+        let size = wgpu::Extent3d { width: W * scale, height: H * scale, depth_or_array_layers: 1 };
+        let desc = wgpu::TextureDescriptor {
+            label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
+            usage: T::TEXTURE_BINDING | T::STORAGE_BINDING | T::COPY_SRC, view_formats: &[],
+        };
+        if let Some(data) = pixels {
+            d.create_texture_with_data(&ctx.queue, &desc, wgpu::util::TextureDataOrder::LayerMajor, bytemuck::cast_slice(&data))
+        } else {
+            d.create_texture(&desc)
+        }.create_view(&Default::default())
+    };
+    let finish = tex(G_FORMAT, 2, Some((0..W*H*4).map(|i| [0., 0., 0., ROUGH[((i % (2*W)) / 32) as usize]]).collect()));
+    let geom = [-1., 4., 12.].map(|z| tex(G_FORMAT, 1, Some(vec![[0., 0., 1., z]; (W*H) as usize])));
+    let history = [0, 1].map(|_| tex(RESULT_FORMAT, 1, None));
+    let moments = [0, 1].map(|_| tex(MOMENTS_FORMAT, 1, None));
+    let tmp = tex(RESULT_FORMAT, 1, None);
+    let out = tex(RESULT_FORMAT, 1, None);
+    let depth = tex(Z_FORMAT, 1, None);
+    let steps = [[1u32, 0, 0, 0], [2, 1, 1, 0]].map(|s| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None, usage: B::UNIFORM, contents: bytemuck::bytes_of(&s),
+    }));
+    let bytes = u64::from(W * H * 8);
+    let read = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes * u64::from(FRAMES) * 2,
+        usage: B::COPY_DST | B::MAP_READ, mapped_at_creation: false });
+    let mut enc = d.create_command_encoder(&Default::default());
+    for frame in 0..FRAMES {
+        // At 8 the light steps down under continuing noise. At 16 reveal a
+        // red plane at triple the depth. At 17 switch it off without motion.
+        let input = tex(G_FORMAT, 1, Some((0..W*H).map(|p| {
+            let noise = if (p + p / W + frame) % 2 == 0 { 0.5 } else { -0.5 };
+            match frame {
+                16 => [4., 0., 0., 1.],
+                17 => [0., 0., 0., 1.],
+                _ => [0., 0., (if frame < 8 { 1. } else { 0.5 }) + noise, 1.],
+            }
+        }).collect()));
+        let now = frame as usize % 2;
+        let prev = 1 - now;
+        let g = &geom[if frame < 16 { 1 } else { 2 }];
+        let old = &geom[match frame { 0 => 0, 1..=16 => 1, _ => 2 }];
+        let mut pass = |pipeline: &wgpu::ComputePipeline, entries: &[(u32, &wgpu::TextureView)], step: Option<&wgpu::Buffer>| {
+            let mut entries: Vec<_> = entries.iter().map(|&(binding, t)| wgpu::BindGroupEntry {
+                binding, resource: wgpu::BindingResource::TextureView(t),
+            }).collect();
+            if let Some(s) = step { entries.push(wgpu::BindGroupEntry { binding: 7, resource: s.as_entire_binding() }); }
+            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries: &entries });
+            let mut p = enc.begin_compute_pass(&Default::default());
+            p.set_pipeline(pipeline);
+            p.set_bind_group(0, &bg, &[]);
+            p.dispatch_workgroups(W / 8, H / 8, 1);
+        };
+        pass(&temporal, &[(0, &input), (1, g), (2, old), (3, &history[prev]), (4, &history[now]),
+            (5, &moments[now]), (8, &moments[prev]), (9, &finish)], None);
+        for (i, (src, dst)) in [(&history[now], &tmp), (&tmp, &out)].into_iter().enumerate() {
+            pass(&spatial, &[(0, src), (1, g), (2, &moments[now]), (4, dst), (6, &depth), (9, &finish)], Some(&steps[i]));
+        }
+        for (stage, t) in [&history[now], &out].into_iter().enumerate() {
+            enc.copy_texture_to_buffer(t.texture().as_image_copy(), wgpu::TexelCopyBufferInfo {
+                buffer: &read, layout: wgpu::TexelCopyBufferLayout {
+                    offset: (u64::from(frame) * 2 + stage as u64) * bytes, bytes_per_row: Some(W * 8), rows_per_image: None,
+                },
+            }, t.texture().size());
+        }
+    }
+    ctx.queue.submit([enc.finish()]);
+    let data = crate::read_mapped(&ctx, &read).unwrap();
+    for (band, rough) in ROUGH.iter().enumerate() {
+        let mut lag = [0.; 8];
+        let mut rms = 0f64;
+        for (i, frame) in data.chunks_exact(bytes as usize).enumerate() {
+            let mut mean = 0.;
+            for (p, px) in frame.chunks_exact(8).enumerate() {
+                let [r, g, b, _] = bytemuck::pod_read_unaligned::<[u16; 4]>(px).map(crate::scene_light::f16_to_f32);
+                assert!([r, g, b].into_iter().all(|v| v.is_finite() && v >= 0.));
+                if i >= 32 {
+                    assert_eq!([g, b], [0., 0.], "stale channel stage {i} pixel {p}");
+                    assert!((r - if i < 34 { 4. } else { 0. }).abs() < 0.01);
+                }
+                if p % W as usize / 16 != band || i % 2 == 0 { continue; }
+                let weight = 1. / f64::from(W * H / 4);
+                mean += f64::from(b) * weight;
+                if (8..16).contains(&i) { rms += (f64::from(b) - 1.).powi(2) * weight / 4.; }
+            }
+            if (16..32).contains(&i) && i % 2 == 1 { lag[i / 2 - 8] = mean - 0.5; }
+        }
+        eprintln!("roughness {rough}, raw RMSE 0.5, filtered {:.5}, step lag {lag:.5?}, zero leak on reveal", rms.sqrt());
+        if band == 0 {
+            assert_eq!(rms, 0.25, "the mirror must preserve its individual rays");
+        } else {
+            assert!(rms.sqrt() < 0.5, "noise was not reduced");
+        }
+        assert!(lag[7].abs() < 0.25 && lag[7].abs() <= lag[0].abs() + 0.005);
+    }
+}

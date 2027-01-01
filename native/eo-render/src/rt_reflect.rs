@@ -1029,6 +1029,9 @@ pub(crate) fn reads_cells(source: &str) -> String {
 }
 
 #[cfg(test)]
+mod denoise_tests;
+
+#[cfg(test)]
 mod tests {
     /// (`--one-light-cache` bit 4) both trace kernels read the cells and validate.
     #[test]
