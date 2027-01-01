@@ -487,6 +487,9 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
     if pt:
         inputs["path_trace"] = pt
     if task in ("--shots", "--clip"):
+        if (task == "--clip" and {"--play-look", "--scene-light-capture", "--devlogs"} <= set(args)
+                and not {"--no-devlogs", "--no-scene-light-capture", "--no-play-look"}.intersection(args)):
+            inputs["lumen_clip_evidence"] = True
         args, camera, digest = capture_plan(task, args, root, report)
         inputs["camera"] = dict(path=str(camera.relative_to(report)), sha256=digest)
     if light_check or light_reference:
@@ -533,6 +536,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             env = release.release_env(home, root)
             env["EO_UI_SETTINGS"] = str(report / "settings.json")
+            if inputs.get("lumen_clip_evidence"):
+                env["EO_LUMEN_EVIDENCE"] = "1"
             if pt:
                 env["EO_SHOT_FRAMES"] = str(pt["requested_frames"])
             if light_check or light_reference:

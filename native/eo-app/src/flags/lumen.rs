@@ -256,7 +256,7 @@ fn prerequisites(scene: bool, gi: bool, reflection: bool, f: &eo_render::look::S
     (scene && gi && f.rt_gi && !f.path_trace, reflection && f.rt_reflect && !f.pt_specular)
 }
 
-pub(super) fn state(r: &Renderer) -> Value {
+pub(crate) fn state(r: &Renderer) -> Value {
     let attached = r.view_rt_scene();
     let scene = attached.filter(|s| r.trace_camera_supported() && s.live());
     let gi = scene.and(r.rt_gi());

@@ -348,6 +348,25 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "single release check"):
                 proof.mode(args + extra)
 
+    def test_lumen_clip_diagnostics_require_explicit_scene_capture(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        route = self.root / "route.json"
+        route.write_text("[]")
+        opt_in = ["--play-look", "--devlogs", "--scene-light-capture"]
+        for i, switches in enumerate([opt_in, opt_in[:-1], opt_in[1:], opt_in + ["--no-devlogs"],
+                                      opt_in + ["--no-scene-light-capture"], ["--play-look"]]):
+            folder = self.root / str(i)
+            args = ["--clip", str(route), *switches]
+            with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                    patch.object(subprocess, "call", return_value=0) as launch:
+                self.assertEqual(proof.execute(self.home, wrapper, self.repo, folder, args), 0)
+            inputs = json.loads((folder / "inputs.json").read_text())
+            self.assertEqual(bool(inputs.get("lumen_clip_evidence")), i == 0)
+            self.assertEqual(launch.call_args.kwargs["env"].get("EO_LUMEN_EVIDENCE"), "1" if i == 0 else None)
+
     def test_private_editor_keeps_the_preflight_binary_through_relink(self):
         import contextlib
         import errno

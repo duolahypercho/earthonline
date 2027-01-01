@@ -1183,6 +1183,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         io.renderer.update(&io.ctx.queue, &cam);
         let mut enc = io.ctx.device.create_command_encoder(&Default::default());
         let hero_draw_calls;
+        let mut lumen_sample = None;
         {
             let ts = match (drs_perf.as_mut(), drs_fg.as_ref()) {
                 (Some(p), Some(fg)) => p.gpu_ts_begin(io.renderer, fg),
@@ -1195,6 +1196,11 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 let calls = eo_render::people_hero::capture_hero_camera_draws(encode);
                 io.renderer.set_keep_depth(false);
                 Some(calls)
+            } else if i % every == 0 && eo_render::rt_scene::lumen_evidence::enabled() {
+                lumen_sample = Some(eo_render::rt_scene::lumen_evidence::Candidate::sample(
+                    io.renderer, i, encode,
+                ));
+                None
             } else {
                 encode();
                 None
@@ -1210,6 +1216,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             p.gpu_ts_resolve(&mut enc, io.renderer);
         }
         subs.push(eo_render::pace::submit(&io.ctx.queue, [enc.finish()]));
+        let lumen = lumen_sample.map(|saved| saved.read_cards(io.ctx, i)).transpose()?;
         if let (Some((rec, index)), Some(start)) = (sample, started) {
             rec.submitted(index, start);
         }
@@ -1328,6 +1335,15 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             }
             if let Some(c) = io.renderer.city_clusters_status() {
                 record["city_clusters"] = c; // (`--city-clusters`) what it drew, not only that it was asked for
+            }
+            if let Some(evidence) = lumen {
+                record["lumen_evidence"] = evidence;
+                record["lumen"] = crate::flags::lumen::state(io.renderer);
+                record["lumen_denoiser"] = io.renderer.reflection_filter_status();
+                if let Some(scene) = io.renderer.view_rt_scene() {
+                    record["moved_ray_structures"] = scene.moved_status();
+                    record["rt_scene"] = json!(scene.stats().room());
+                }
             }
             if let Some(c) = io.renderer.radiance_cache() {
                 record["radiance_cache"] = c.stats().json(c.target_bytes());
