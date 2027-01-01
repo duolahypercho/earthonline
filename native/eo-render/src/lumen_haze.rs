@@ -127,10 +127,14 @@ impl Activity {
 
 /// Frames drawn with it and frames that had to go without; `null` without the switch.
 pub fn status(fog: &crate::lit_fog::LitFogGpu) -> serde_json::Value {
+    status_from(|| fog.stats().haze)
+}
+
+fn status_from(read_activity: impl FnOnce() -> Activity) -> serde_json::Value {
     if !launched() {
         return serde_json::Value::Null;
     }
-    let activity = fog.stats().haze;
+    let activity = read_activity();
     let last = activity.last.unwrap_or("no_frame");
     serde_json::json!({
         "active": last == "active",

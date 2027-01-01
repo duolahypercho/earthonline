@@ -12,6 +12,10 @@ fn lumen_haze_current_volume_is_per_renderer_and_requires_integration() {
     assert_eq!(street.last, Some("active"));
     assert_eq!(water.last, Some("no_current_light_field_grids"));
     assert_eq!(water.frames, 0);
+    with_launched(true, || {
+        assert_eq!(status_from(|| street)["active"], true);
+        assert_eq!(status_from(|| water)["fallback_reason"], "no_current_light_field_grids");
+    });
     street.record(true, true, false);
     assert_eq!(street.last, Some("fog_pass_skipped"));
     street.record(true, false, true);
@@ -40,7 +44,7 @@ fn off_until_named_and_the_last_switch_wins() {
     let [on, off] = SWITCHES;
     assert!(!requested(&["eo-app", "--lumen"]) && requested(&[off, on]) && !requested(&[on, off]));
     assert!(accepts(on) && accepts(off) && !accepts("--lumen"));
-    assert!(!launched() && !wanted() && status().is_null());
+    assert!(!launched() && !wanted() && status_from(|| panic!("disabled haze read fog stats")).is_null());
     assert!(with_launched(true, wanted));
 }
 
