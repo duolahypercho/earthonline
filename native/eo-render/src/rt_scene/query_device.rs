@@ -36,6 +36,48 @@ pub(crate) fn eligible(
     }
 }
 
+/// The native scene reserves these resources before the first play frame.
+/// An advertised ray-query bit alone says nothing about those limits.
+pub(crate) fn scene_limit(limits: &wgpu::Limits) -> Option<&'static str> {
+    if limits.max_tlas_instance_count < super::MAX_INSTANCES {
+        Some("TLAS instance capacity is smaller than the scene table")
+    } else if limits.max_acceleration_structures_per_shader_stage == 0 {
+        Some("no acceleration structure binding available")
+    } else if u64::from(limits.max_blas_primitive_count) < super::STATIC_MODEL_MAX_TRIS
+        || (limits.max_blas_geometry_count as usize) < super::STATIC_MODEL_MAX_GEOMS
+    {
+        Some("BLAS capacity is smaller than a static geometry batch")
+    } else if (limits.max_storage_buffer_binding_size as usize) < super::LEAF_TOTAL_WORDS * 4 {
+        Some("storage binding is smaller than the scene and foliage buffer")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn lumen_query_device_checks_the_scene_capacity_before_enabling_queries() {
+    let limits = wgpu::Limits {
+        max_tlas_instance_count: super::MAX_INSTANCES,
+        max_acceleration_structures_per_shader_stage: 1,
+        max_blas_primitive_count: super::STATIC_MODEL_MAX_TRIS as u32,
+        max_blas_geometry_count: super::STATIC_MODEL_MAX_GEOMS as u32,
+        max_storage_buffer_binding_size: (super::LEAF_TOTAL_WORDS * 4) as _,
+        ..Default::default()
+    };
+    assert_eq!(scene_limit(&limits), None);
+    for index in 0..5 {
+        let mut small = limits.clone();
+        match index {
+            0 => small.max_tlas_instance_count -= 1,
+            1 => small.max_acceleration_structures_per_shader_stage -= 1,
+            2 => small.max_blas_primitive_count -= 1,
+            3 => small.max_blas_geometry_count -= 1,
+            _ => small.max_storage_buffer_binding_size -= 1,
+        }
+        assert!(scene_limit(&small).is_some());
+    }
+}
+
 #[test]
 fn lumen_query_device_never_implies_a_pass_or_enables_a_software_adapter() {
     let query = Features::EXPERIMENTAL_RAY_QUERY;

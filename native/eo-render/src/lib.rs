@@ -684,9 +684,8 @@ pub struct GpuContext {
     pub options: GpuOptions,
     /// BC block compression (the CC0 sets are BC7 / BC5).
     pub bc: bool,
-    /// The driver refused the optional non-Metal query device and the
-    /// original adapter was opened again without tracing features.
-    pub query_preview_denied: bool,
+    /// Why an eligible non-Metal query preview reverted to ordinary lighting.
+    pub query_preview_fallback: Option<&'static str>,
     /// Inline ray queries available to all eligible passes.
     pub ray_query: bool,
     /// Declared last so `device`/`queue` finish dropping before any shared GPU lease releases.
@@ -787,7 +786,15 @@ impl GpuContext {
         let mut ray_query = rt_scene::query_device::eligible(
             info.backend, info.device_type, adapter_features, rt_scene::wanted(), rt_scene::query_device::preview(),
         );
-        let mut query_preview_denied = false;
+        let limits = adapter.limits();
+        let mut query_preview_fallback = None;
+        if ray_query && matches!(info.backend, wgpu::Backend::Dx12 | wgpu::Backend::Vulkan) {
+            query_preview_fallback = rt_scene::query_device::scene_limit(&limits);
+            if let Some(reason) = query_preview_fallback {
+                eprintln!("gpu: native query preview unavailable on {:?}: {reason}", info.backend);
+                ray_query = false;
+            }
+        }
         if ray_query {
             wanted |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
             if (rt_scene::lumen_evidence::enabled() || rt_reflect::lumen_reflections_enabled()
@@ -798,7 +805,6 @@ impl GpuContext {
                 wanted |= adapter_features & wgpu::Features::TEXTURE_ATOMIC;
             }
         }
-        let limits = adapter.limits();
         let open = |adapter: &wgpu::Adapter, features: wgpu::Features| {
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("eo-device"),
@@ -824,7 +830,7 @@ impl GpuContext {
                 if adapter.get_info() != info || adapter.features() != adapter_features || adapter.limits() != limits {
                     return Err(anyhow!("GPU selection changed while recovering from query refusal: {err}"));
                 }
-                query_preview_denied = true;
+                query_preview_fallback = Some("driver refused the preview device");
                 ray_query = false;
                 wanted = ordinary;
                 open(&adapter, wanted).context("request_device without queries")?
@@ -862,7 +868,7 @@ impl GpuContext {
             options,
             bc, // cc0
             ray_query,
-            query_preview_denied,
+            query_preview_fallback,
             _gpu_lease,
         };
         if devlog::channel_on(devlog::Channel::Gpu) {

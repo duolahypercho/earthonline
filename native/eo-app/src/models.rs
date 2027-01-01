@@ -908,8 +908,8 @@ fn query_fallback(backend: wgpu::Backend, adapter: wgpu::Features, enabled: bool
 pub(crate) fn query_device(ctx: &GpuContext) -> serde_json::Value {
     let preview = eo_render::rt_scene::query_device::preview();
     let experimental = matches!(ctx.info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12);
-    let reason = if ctx.query_preview_denied {
-        Some("driver refused the preview device, using raster and software lighting")
+    let reason = if let Some(reason) = ctx.query_preview_fallback {
+        Some(reason)
     } else if experimental && preview && !matches!(ctx.info.device_type, wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu) {
         Some("query preview requires a discrete or integrated GPU")
     } else if experimental && preview && !eo_render::rt_scene::wanted() {
@@ -920,7 +920,7 @@ pub(crate) fn query_device(ctx: &GpuContext) -> serde_json::Value {
     serde_json::json!({
         "backend": format!("{:?}", ctx.info.backend),
         "preview": preview && experimental,
-        "preview_denied": ctx.query_preview_denied,
+        "preview_denied": ctx.query_preview_fallback.is_some(),
         "name": ctx.info.name,
         "advertised": ctx.adapter_features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
         "enabled": ctx.ray_query,
@@ -1360,7 +1360,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     {
         eprintln!(
             "inline ray passes off on {} ({:?}), {}. Using the configured ambient and raster lighting paths (ambient volume level {}, radiance cache requested {}, ReSTIR DI requested {}).",
-            ctx.info.name, ctx.info.backend, reason.reason(), args.look.lighting.ambient_volume, args.look.radiance_cache, args.look.restir_di,
+            ctx.info.name, ctx.info.backend, ctx.query_preview_fallback.unwrap_or(reason.reason()), args.look.lighting.ambient_volume, args.look.radiance_cache, args.look.restir_di,
         );
     }
     if args.look.light_field && !features.light_field {

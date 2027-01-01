@@ -149,7 +149,7 @@ fn lumen_preview_native_submission() {
             eprintln!("{}", json!({
                 "probe":"lumen_native_preview", "backend":format!("{backend:?}"), "adapter":ctx.info.name,
                 "driver":ctx.info.driver_info, "requested":request, "enabled":enabled,
-                "refused":ctx.query_preview_denied, "readback":sample,
+                "preview_fallback":ctx.query_preview_fallback, "readback":sample,
             }));
             assert_eq!(enabled, request, "native query submission was not verified on {backend:?}");
         }
