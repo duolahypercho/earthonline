@@ -364,6 +364,10 @@ fn local_shadow_atlas_follows_the_current_vehicle_and_lamp_gpu() {
             assert_eq!(report["selected_lamps"][0]["head_m"], serde_json::json!(lamp.to_array()));
             assert_eq!(report["selected_lamps"][0]["selected_tile"], layout.lamps);
             assert_eq!(report["new_lamp_maps"], u32::from(i == 1));
+            if i >= 2 {
+                assert!(report["selected_lamps"][0]["pending_static_tile"].is_number());
+                assert!(report["selected_lamps"][0]["static_tile"].is_null());
+            }
             let tiles = report["tiles"].as_array().unwrap();
             let moving = tiles.iter().find(|t| t["class"] == "moving_lamp").unwrap();
             assert_eq!(moving["origin_m"], serde_json::json!(lamp.to_array()));
@@ -410,5 +414,121 @@ fn local_shadow_atlas_follows_the_current_vehicle_and_lamp_gpu() {
         draw(&ctx, &r, &f, &cam, None);
         assert_eq!(r.light_shadow.bytes(), 0);
         assert!(r.light_shadow.readback(&ctx).is_none());
+        let status = r.local_shadow_receiver_report();
+        assert_eq!(status["active"], false);
+        assert_eq!(status["fallback_reason"], "disabled");
+        assert_eq!(status["atlas_and_buffer_bytes"], 0);
+    });
+}
+
+/// Taking a parked car removes the parked entry before a moving entry can
+/// appear. The old lamp depth must clear even on an ordinary raster device.
+#[test]
+fn parked_lamp_depth_follows_takeover_and_unrelated_tiles_gpu() {
+    use eo_render::look::{ShaderFeatures, with_shader_features};
+    use eo_agents::GpuAgent;
+    let ctx = ctx();
+    let lighting = lamps_on(1);
+    let options = LookOptions { lighting, ao: false, ..Default::default() };
+    with_shader_features(ShaderFeatures::of(&options, false, false, false), || {
+        let mut r = renderer(&ctx, lighting, &[], eo_sky::Kind::Clear);
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let lib = eo_agents::library::Library::load(&paths.repo_root, Some(&eo_assets::default_cache_dir())).unwrap();
+        r.attach_agents(&ctx, &lib).unwrap();
+        let agents = r.agents.get().unwrap();
+        let model = lib.model("sedan").unwrap();
+        let parked = |x| GpuAgent {
+            pos: [x, 0., -48.], model, rot: [0., 1., 0., 0.], scale: 1.,
+            flags: eo_agents::CAR_EMPTY, ..Default::default()
+        };
+        let (a, b) = (parked(-24.), parked(24.));
+        let heads = [-24., 24.].map(|x| Vec3::new(x, 8., -48.));
+        let lamps = heads.map(street_lamp);
+        let f = frame(&ctx);
+        let cam = Camera::new(Vec3::new(0., 8., 0.), 0., -0.15, W as f32 / H as f32);
+        let shadow = &r.light_shadow;
+        let layout = light_shadow::Layout::of(&lighting).unwrap();
+        let step = |roster: &[GpuAgent], sources: &[LampLight], fresh: u32| {
+            agents.upload(&ctx.queue, roster);
+            r.look.sky.set_lamps(&ctx.queue, sources);
+            draw(&ctx, &r, &f, &cam, None);
+            let s = shadow.readback(&ctx).unwrap();
+            assert_eq!(s.selected as usize, sources.len(), "{s:?}");
+            assert_eq!(s.new_maps, fresh, "{s:?}");
+            assert_eq!(s.lamp_redraws, fresh);
+            assert!(shadow.bytes() > 0 && shadow.bytes() <= layout.bytes());
+            s
+        };
+        let depth = |s: &light_shadow::Selection, head: Vec3| {
+            let tile = s.lamps.iter().find(|(k, _)| *k == head.to_array().map(f32::to_bits)).unwrap().1;
+            assert!(tile < layout.lamps);
+            let (width, _, pixels) = shadow.atlas_readback(&ctx).unwrap();
+            let side = light_shadow::TILE_PX;
+            let start = (tile / layout.cols * width + tile % layout.cols) * side;
+            let mut d = Vec::with_capacity((side * side) as usize);
+            for row in 0..side {
+                let i = (start + row * width) as usize;
+                d.extend_from_slice(&pixels[i..i + side as usize]);
+            }
+            (tile, d)
+        };
+        let baseline = step(&[a, b], &lamps, 2);
+        let bytes = shadow.bytes();
+        let status = r.local_shadow_receiver_report();
+        assert_eq!(status["active"], true, "{status}");
+        assert_eq!(status["owner"], "raster_depth_atlas");
+        assert_eq!(status["device_ray_queries"], ctx.ray_query);
+        assert_eq!(status["lamp_depth_encoded"], true);
+        assert_eq!(status["headlight_depth_encoded"], false);
+        assert_eq!(status["atlas_and_buffer_bytes"], bytes);
+        assert_eq!(status["parked_changed_bounds"], 2);
+        let left = depth(&baseline, heads[0]);
+        let right = depth(&baseline, heads[1]);
+        step(&[b, a], &lamps, 0); // same agents, different draw slots
+        assert_eq!(r.local_shadow_receiver_report()["parked_changed_bounds"], 0);
+        let taken = step(&[b], &lamps, 1);
+        assert_eq!(r.local_shadow_receiver_report()["parked_changed_bounds"], 1);
+        let empty = depth(&taken, heads[0]);
+        assert!(left.1.iter().zip(&empty.1).any(|(car, road)| car < road), "departed car still blocks its lamp");
+        assert!(right == depth(&taken, heads[1]), "other lamp moved or lost depth");
+        let moving = GpuAgent { flags: 0, speed: 4., ..a };
+        step(&[moving, b], &lamps, 0);
+        let returned = step(&[a, b], &lamps, 1);
+        assert!(left == depth(&returned, heads[0]), "returned car cast different depth");
+
+        // The left source is absent during the change. Recover current
+        // geometry when that same head returns, preserving the right cache.
+        step(&[b], &lamps[1..], 0);
+        let restored = step(&[b], &lamps, 1);
+        assert!(empty == depth(&restored, heads[0]));
+        assert!(right == depth(&restored, heads[1]));
+        agents.set_enabled(false);
+        let hidden = step(&[b], &lamps, 1);
+        assert!(right.1 != depth(&hidden, heads[1]).1);
+        agents.set_enabled(true);
+        let live = step(&[b], &lamps, 1);
+        assert!(right == depth(&live, heads[1]));
+        assert_eq!(shadow.bytes(), bytes);
+        eprintln!("parked caster turnover, idle source, agent toggle, unrelated depth retained. Atlas bytes {bytes}, ray queries {}", ctx.ray_query);
+
+        // If three lamps lose a caster together, the one beyond the
+        // two-map redraw budget must stay unassigned until refreshed.
+        let bank = [-1., 0., 1.].map(|x| street_lamp(heads[0] + Vec3::X * x));
+        step(&[b], &bank, 2);
+        let delayed = step(&[a, b], &bank, 2);
+        assert_eq!(delayed.lamps.iter().filter(|p| p.1 == u32::MAX).count(), 1);
+        assert_eq!(delayed.lamps_shadowed, 2);
+        let settled = step(&[a, b], &bank, 1);
+        assert_eq!(settled.lamps_shadowed, 3);
+        assert_eq!(shadow.bytes(), bytes);
+
+        shadow.set_maps_read(false);
+        let disabled = step(&[a, b], &bank, 0);
+        assert_eq!(disabled.lamps_shadowed, 0);
+        assert_eq!(r.local_shadow_receiver_report()["fallback_reason"], "maps_unread");
+        shadow.set_maps_read(true);
+        let enabled = step(&[a, b], &bank, 0);
+        assert_eq!(enabled.lamps_shadowed, 3);
+        assert_eq!(r.local_shadow_receiver_report()["active"], true);
     });
 }

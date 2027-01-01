@@ -264,6 +264,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     });
     // (the macro above is as long as it can be)
     status["gpu_passes"]["restir_receivers"] = renderer.restir_receiver_report();
+    status["gpu_passes"]["local_shadow_receivers"] = renderer.local_shadow_receiver_report();
     status["frame_order"] = eo_render::frame_order::status();
     status["settled_bins"] = json!(settled_rows(eo_render::settled_uniforms::bins()));
     status["settled_waiting"] = json!(settled_rows(eo_render::settled_uniforms::waiting()));

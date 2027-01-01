@@ -287,6 +287,13 @@ pub struct LightShadowStats {
     /// The last frame's word for [the lamps' pass, the headlights']: "rest", or why it was not
     /// (`lamp_maps_rest::why`; "switch-off", "no-lights": no pass ran at all).
     pub rest_why: [&'static str; 2],
+    /// Main-view submission only. Draw counts and winners are GPU-owned.
+    pub selection_encoded: bool,
+    pub depth_passes: [bool; 2],
+    pub maps_read: bool,
+    pub agent_slots: u32,
+    pub parked_changed_bounds: u32,
+    pub parked_history_reset: bool,
 }
 
 /// One frame's selection as the GPU left it (`LightShadowGpu::readback`).
@@ -402,6 +409,114 @@ pub fn draw_source(kind: &str, clip: bool) -> String {
     if clip { format!("enable clip_distances;\n{body}") } else { body }
 }
 
+// One retained map may cover several parked cars. Compare the actual uploads
+// by value, independent of streaming order, against the last atlas selection
+// (not the last upload, which may have happened with every lamp switched off).
+type ParkedKey = [u32; 16];
+
+#[derive(Default)]
+struct ParkedRoster {
+    current: Vec<ParkedKey>,
+    applied: Vec<ParkedKey>,
+    known: bool,
+    applied_unknown: bool,
+    changes: Vec<[u32; 4]>,
+}
+
+pub(crate) struct ParkedCasters {
+    active: std::sync::atomic::AtomicBool,
+    bounds: Vec<Option<([f32; 3], f32)>>,
+    roster: Mutex<ParkedRoster>,
+}
+
+impl ParkedCasters {
+    pub(crate) fn new(models: &[eo_agents::GpuModel], active: bool) -> Self {
+        Self {
+            active: active.into(),
+            bounds: models.iter().map(|m| (m.class == eo_agents::CLASS_VEHICLE).then_some((m.center, m.radius))).collect(),
+            roster: Mutex::default(),
+        }
+    }
+
+    fn set_active(&self, active: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.active.load(Relaxed) != active {
+            *self.roster.lock().unwrap() = ParkedRoster::default();
+            self.active.store(active, Relaxed);
+        }
+    }
+
+    pub(crate) fn upload(&self, agents: &[eo_agents::GpuAgent]) {
+        if !self.active.load(std::sync::atomic::Ordering::Relaxed) { return; }
+        let mut roster = self.roster.lock().unwrap();
+        roster.known = true;
+        roster.current.clear();
+        for a in agents {
+            // Same as ls_cull_agents. The crowd uses the parked bit for
+            // physiology, so only a vehicle can enter a retained lamp map.
+            let parked = (a.flags & crate::agents::FLAG_PARKED != 0 && a.speed.abs() < 0.1)
+                || (a.flags == 2 && a.speed == 0.0 && a.anim == 0.0);
+            if parked && self.bounds.get(a.model as usize).is_some_and(Option::is_some) {
+                roster.current.push(bytemuck::cast(*a));
+            }
+        }
+        roster.current.sort_unstable();
+        roster.current.dedup();
+    }
+
+    fn sphere(&self, key: ParkedKey) -> [u32; 4] {
+        use glam::Vec3;
+        let a: eo_agents::GpuAgent = bytemuck::cast(key);
+        let (center, radius) = self.bounds[a.model as usize].unwrap();
+        let v = Vec3::from_array(center) * a.scale;
+        let q = Vec3::new(a.rot[0], a.rot[1], a.rot[2]);
+        let t = 2.0 * q.cross(v);
+        let c = Vec3::from_array(a.pos) + (v + a.rot[3] * t + q.cross(t));
+        // Conservative at side planes even with a different FMA rounding
+        // between this transform and ls_rotate on the GPU.
+        let r = radius * a.scale.abs();
+        let guard = 16.0 * f32::EPSILON * (c.abs().max_element() + r + 1.0);
+        [c.x, c.y, c.z, r + guard].map(f32::to_bits)
+    }
+
+    fn changes<T>(&self, live: bool, consume: impl FnOnce(&[[u32; 4]]) -> T) -> T {
+        use std::cmp::Ordering;
+        let mut guard = self.roster.lock().unwrap();
+        let ParkedRoster { current, applied, known, applied_unknown, changes } = &mut *guard;
+        let current = if live { current.as_slice() } else { &[] };
+        let unknown = live && !*known;
+        if unknown == *applied_unknown && current == applied.as_slice() {
+            return consume(&[]);
+        }
+
+        // Reuse the caster list's storage before the culls overwrite it.
+        // Row zero holds the count, then at most two full agent rosters.
+        const { assert!((2 * crate::agents::AGENT_CAPACITY as u64 + 1) * 16 <= RECORD_BYTES); }
+        changes.clear();
+        changes.push([0; 4]);
+        if unknown != *applied_unknown {
+            // Live activation with agents uploaded while lamp maps were off.
+            // Do not reuse untracked depth across a change of roster owner.
+            changes[0][0] = u32::MAX;
+        } else {
+            let (mut old, mut new) = (applied.iter().peekable(), current.iter().peekable());
+            while let (Some(a), Some(b)) = (old.peek(), new.peek()) {
+                match a.cmp(b) {
+                    Ordering::Less => changes.push(self.sphere(*old.next().unwrap())),
+                    Ordering::Greater => changes.push(self.sphere(*new.next().unwrap())),
+                    Ordering::Equal => { old.next(); new.next(); }
+                }
+            }
+            changes.extend(old.chain(new).map(|&key| self.sphere(key)));
+            changes[0][0] = changes.len() as u32 - 1;
+        }
+        *applied_unknown = unknown;
+        applied.clear();
+        applied.extend_from_slice(current);
+        consume(changes)
+    }
+}
+
 struct Gpu {
     layout: Layout,
     records: RecordLayout,
@@ -420,8 +535,8 @@ struct Gpu {
     compute_bgl: wgpu::BindGroupLayout,
     /// Only the original atlas path overwrites the gather's cluster lists.
     legacy_clusters: Option<[wgpu::ComputePipeline; 2]>,
-    /// vehicles, select, pads, cull city, cull props, cull agents, scan
-    pipes: [wgpu::ComputePipeline; 7],
+    /// vehicles, select, pads, cull city, cull props, cull agents, scan, retire parked
+    pipes: [wgpu::ComputePipeline; 8],
     draw_bgl: wgpu::BindGroupLayout,
     clear_bgl: wgpu::BindGroupLayout,
     clear_pipe: wgpu::RenderPipeline,
@@ -445,7 +560,7 @@ struct Gpu {
 /// pads, the three culls, scan; the original atlas path's rank and cluster) and the casters
 /// (clear, city, props, agents: those made so far).
 pub(crate) struct LabLampShadow {
-    compute: [wgpu::ComputePipeline; 7],
+    compute: [wgpu::ComputePipeline; 8],
     legacy: Option<[wgpu::ComputePipeline; 2]>,
     clear: wgpu::RenderPipeline,
     city: wgpu::RenderPipeline,
@@ -467,7 +582,7 @@ impl LightShadowGpu {
             let l = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(e), bind_group_layouts: &refs, immediate_size: 0 });
             d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&l), module: &cm, entry_point: Some(e), compilation_options: Default::default(), cache: None })
         };
-        let names = ["ls_vehicles", "ls_select", "ls_pads", "ls_cull_city", "ls_cull_props", "ls_cull_agents", "ls_scan"];
+        let names = ["ls_vehicles", "ls_select", "ls_pads", "ls_cull_city", "ls_cull_props", "ls_cull_agents", "ls_scan", "ls_retire_parked"];
         let compute = std::array::from_fn(|k| again(&gpu.pipes[k], names[k], if names[k] == "ls_select" { 2 } else { 1 }));
         let legacy = gpu.legacy_clusters.as_ref().map(|[a, b]| [again(a, "ls_rank", 1), again(b, "ls_cluster", 1)]);
         let clip = d.features().contains(wgpu::Features::CLIP_DISTANCES);
@@ -517,6 +632,50 @@ pub struct LightShadowGpu {
     maps_unread: std::sync::atomic::AtomicBool,
 }
 
+impl crate::Renderer {
+    /// Reports the main-view atlas work actually encoded. Per-light winners
+    /// and their depth remain in the explicit, untimed AtlasCandidate probe.
+    pub fn local_shadow_receiver_report(&self) -> serde_json::Value {
+        let s = self.light_shadow.stats();
+        let reason = if self.planet.is_some() {
+            Some("regional_view")
+        } else if Layout::of(&self.look.options.lighting).is_none() {
+            Some("disabled")
+        } else if s.layout != Layout::of(&self.look.options.lighting) {
+            Some("pending_layout")
+        } else if !s.selection_encoded {
+            Some(if s.rest_why[0] == "no-lights" { "no_lights" } else { "not_ready" })
+        } else if !s.maps_read {
+            Some("maps_unread")
+        } else if !s.depth_passes.iter().any(|&v| v) {
+            Some("resting")
+        } else {
+            None
+        };
+        let current = self.planet.is_none() && s.layout == Layout::of(&self.look.options.lighting) && s.selection_encoded;
+        serde_json::json!({
+            "scope": "main_view_atlas_submission",
+            "active": reason.is_none(),
+            "fallback_reason": reason,
+            "owner": "raster_depth_atlas",
+            "device_ray_queries": self.light_shadow.device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+            "selection_encoded": current,
+            "lamp_depth_encoded": current && s.depth_passes[0],
+            "headlight_depth_encoded": current && s.depth_passes[1],
+            "maps_read_enabled": current && s.maps_read,
+            "agent_slots": if current { s.agent_slots } else { 0 },
+            "parked_changed_bounds": if current { s.parked_changed_bounds } else { 0 },
+            "parked_history_reset": current && s.parked_history_reset,
+            "atlas_and_buffer_bytes": s.bytes,
+            "lamp_capacity": s.layout.map_or(0, |l| l.lamps),
+            "moving_capacity": s.layout.map_or(0, |l| l.moving),
+            "headlight_capacity": s.layout.map_or(0, |l| l.heads),
+            "selection_frames": s.frames,
+            "skipped_frames": s.skipped,
+        })
+    }
+}
+
 impl LightShadowGpu {
     pub fn new(device: &wgpu::Device) -> Self {
         Self { device: device.clone(), gpu: Mutex::new(None), stats: Mutex::new(LightShadowStats::default()), maps_unread: std::sync::atomic::AtomicBool::new(false) }
@@ -543,6 +702,9 @@ impl LightShadowGpu {
     /// for the options, bound at group 1, and this frame's parameters.
     pub(crate) fn update(&self, r: &crate::Renderer, queue: &wgpu::Queue) {
         let layout = Layout::of(&r.look.options.lighting);
+        if let Some(agents) = r.agents.get() {
+            agents.parked_casters.set_active(layout.is_some_and(|l| l.lamps > 0));
+        }
         let mut g = self.gpu.lock().unwrap();
         if g.as_ref().map(|g| g.layout) != layout {
             *g = layout.map(|l| Gpu::new(&self.device, r, l));
@@ -638,11 +800,20 @@ impl LightShadowGpu {
             let mut stats = self.stats.lock().unwrap();
             stats.skipped += 1;
             stats.rest_why = ["no-lights"; 2];
+            stats.selection_encoded = false;
+            stats.depth_passes = [false; 2];
+            stats.maps_read = false;
+            stats.agent_slots = 0;
+            stats.parked_changed_bounds = 0;
+            stats.parked_history_reset = false;
             drop(stats);
             off(enc, "no lights");
             return;
         }
         let Some((cbg, _, _)) = gpu.compute_bg.as_ref() else {
+            let mut stats = self.stats.lock().unwrap();
+            stats.selection_encoded = false;
+            stats.rest_why = ["not-ready"; 2];
             off(enc, "not ready");
             return;
         };
@@ -656,6 +827,8 @@ impl LightShadowGpu {
             stats.rest_why = [if lamps_on { why[0] } else { "option-off" }, if heads_on { why[1] } else { "option-off" }];
             stats.rested += u64::from(drawn != [lamps_on, heads_on]);
         }
+        let mut parked_delta = 0;
+        let agents = r.agents.get().filter(|_| gpu.have.1).map(|a| a.count()).unwrap_or(0);
         enc.clear_buffer(&gpu.lists, 0, None);
         // the selection and the culls: the lamps' slot (the headlights' when only they are on).
         let first = if lamps_on { lighting::Q_LIGHT_SHADOWS } else { lighting::Q_HEADLIGHT_SHADOWS };
@@ -675,7 +848,16 @@ impl LightShadowGpu {
                 pass.set_pipeline(cluster);
                 pass.dispatch_workgroups(crate::sky::CLUSTERS.iter().product::<u32>(), 1, 1);
             }
-            let agents = r.agents.get().filter(|_| gpu.have.1).map(|a| a.count()).unwrap_or(0);
+            if l.lamps > 0 && let Some(agents) = r.agents.get() {
+                agents.parked_casters.changes(gpu.have.1, |rows| {
+                    if !rows.is_empty() {
+                        parked_delta = rows[0][0];
+                        r.queue.write_buffer(&gpu.recs, 0, bytemuck::cast_slice(rows));
+                        pass.set_pipeline(&gpu.pipes[7]);
+                        pass.dispatch_workgroups(l.lamps.div_ceil(64), 1, 1);
+                    }
+                });
+            }
             if l.heads > 0 && agents > 0 {
                 pass.set_pipeline(&gpu.pipes[0]);
                 pass.dispatch_workgroups(agents.div_ceil(64), 1, 1);
@@ -749,7 +931,14 @@ impl LightShadowGpu {
                 pass.draw_indirect(&gpu.lists, (list * LIST_WORDS) as u64 * 4 + 16);
             }
         }
-        self.stats.lock().unwrap().frames += 1;
+        let mut stats = self.stats.lock().unwrap();
+        stats.frames += 1;
+        stats.selection_encoded = true;
+        stats.depth_passes = drawn;
+        stats.maps_read = !self.maps_unread.load(std::sync::atomic::Ordering::Relaxed);
+        stats.agent_slots = agents;
+        stats.parked_history_reset = parked_delta == u32::MAX;
+        stats.parked_changed_bounds = if stats.parked_history_reset { 0 } else { parked_delta };
     }
 
     /// The selection as the GPU last left it (tests and diagnostics; waits for the GPU).
@@ -1287,7 +1476,9 @@ fn atlas_report(
         let redraw = redraws[id];
         if t[18] != 1. {
             ensure!(redraw.is_none() && members[id].is_empty() && b == [0; 12], "invalid tile in use");
-            continue;
+            // -1 reserves the same lamp key under a current moving map.
+            // Validate its owner and range, but never report usable depth.
+            if t[18] != -1. { continue; }
         }
         let beam = id >= (l.lamps + l.moving) as usize;
         let cached = id < l.lamps as usize;
@@ -1338,6 +1529,12 @@ fn atlas_report(
             if cached {
                 ensure!(!cached_heads[s], "duplicate static lamp map");
                 cached_heads[s] = true;
+                if t[18] == -1. {
+                    ensure!(shade >= l.lamps && shade < l.lamps + l.moving && redraws[shade as usize].is_some(),
+                        "reserved lamp without a current moving map");
+                    selected[s]["pending_static_tile"] = id.into();
+                    continue;
+                }
                 selected[s]["static_tile"] = id.into();
             }
         }
@@ -1417,7 +1614,7 @@ impl Gpu {
         if requested && layout.lamps > 0 && records == RecordLayout::LEGACY {
             eprintln!("light-shadow lamp prop capacity unavailable at this device's storage buffer limits");
         }
-        let recs = buf("light-shadow-records", records.bytes(), U::STORAGE);
+        let recs = buf("light-shadow-records", records.bytes(), U::STORAGE | U::COPY_DST);
 
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
@@ -1460,7 +1657,7 @@ impl Gpu {
             module: &cm, entry_point: Some(e), compilation_options: Default::default(), cache: None,
         });
         let legacy_clusters = shared_order.is_none().then(|| ["ls_rank", "ls_cluster"].map(pipeline));
-        let pipes = ["ls_vehicles", "ls_select", "ls_pads", "ls_cull_city", "ls_cull_props", "ls_cull_agents", "ls_scan"].map(pipeline);
+        let pipes = ["ls_vehicles", "ls_select", "ls_pads", "ls_cull_city", "ls_cull_props", "ls_cull_agents", "ls_scan", "ls_retire_parked"].map(pipeline);
 
         let vs = wgpu::ShaderStages::VERTEX;
         let clip = d.features().contains(wgpu::Features::CLIP_DISTANCES);
@@ -2410,9 +2607,50 @@ mod tests {
     }
 
     #[test]
+    fn parked_lamp_roster_tracks_selection_across_uploads_and_pose_changes() {
+        use eo_agents::{GpuAgent, GpuModel};
+        let models = [
+            GpuModel { class: eo_agents::CLASS_VEHICLE, center: [0., 1., 0.], radius: 2., ..Default::default() },
+            GpuModel { class: eo_agents::CLASS_PERSON, ..Default::default() },
+        ];
+        let cars = ParkedCasters::new(&models, true);
+        let a = GpuAgent { pos: [2., 0., 0.], scale: 1., flags: eo_agents::CAR_EMPTY, ..Default::default() };
+        let b = GpuAgent { pos: [40., 0., 0.], ..a };
+        let crowd = GpuAgent { model: 1, ..a };
+        let changes = |live| cars.changes(live, |rows| rows.to_vec());
+        cars.upload(&[a, crowd, b]);
+        let initial = changes(true);
+        assert_eq!(initial[0][0], 2);
+        assert_eq!(initial[1][1], 1f32.to_bits());
+        cars.upload(&[b]);
+        cars.upload(&[b, a, crowd]);
+        assert!(changes(true).is_empty());
+        // A partially opened door changes depth even without translation.
+        cars.upload(&[b, GpuAgent { clip_phase: 0.5, ..a }]);
+        let door = changes(true);
+        assert_eq!(door[0][0], 2);
+        assert_eq!(door[1], door[2]);
+        cars.upload(&[b, GpuAgent { pos: [90., 0., 0.], ..a }]);
+        let mut xs: Vec<_> = changes(true)[1..].iter().map(|b| f32::from_bits(b[0])).collect();
+        xs.sort_by(f32::total_cmp);
+        assert_eq!(xs, [2., 90.]);
+        assert_eq!(changes(false)[0][0], 2);
+        assert!(changes(false).is_empty());
+        assert_eq!(changes(true)[0][0], 2);
+        cars.set_active(false);
+        cars.upload(&[a]);
+        cars.set_active(true);
+        assert_eq!(changes(true)[0][0], u32::MAX);
+        assert!(changes(true).is_empty());
+        cars.upload(&[b]);
+        assert_eq!(changes(true)[0][0], u32::MAX);
+        assert!(changes(true).is_empty());
+    }
+
+    #[test]
     fn the_shaders_parse_and_validate() {
         let m = validate("compute", &compute_source());
-        for e in ["ls_rank", "ls_cluster", "ls_vehicles", "ls_select", "ls_pads", "ls_cull_city", "ls_cull_props", "ls_cull_agents", "ls_scan"] {
+        for e in ["ls_rank", "ls_cluster", "ls_vehicles", "ls_select", "ls_pads", "ls_cull_city", "ls_cull_props", "ls_cull_agents", "ls_scan", "ls_retire_parked"] {
             assert!(m.entry_points.iter().any(|p| p.name == e), "{e}");
         }
         for k in ["clear", "city", "props", "agents"] {

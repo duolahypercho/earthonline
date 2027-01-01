@@ -2257,6 +2257,7 @@ pub struct AgentsGpu {
     vel_prev_live_bones_buf: Option<wgpu::Buffer>,
     vel_prev_bg: Option<wgpu::BindGroup>,
     prev_tracker: Mutex<PrevAgentTracker>,
+    pub(crate) parked_casters: crate::light_shadow::ParkedCasters,
     live_palette_hist: Mutex<LivePaletteHistory>,
     /// (`--car-contact`) the cars' occlusion of the street round them (agents_contact.rs); None without the switch.
     contact: Option<crate::agents_contact::Contact>,
@@ -4329,6 +4330,7 @@ impl AgentsGpu {
             vel_prev_live_bones_buf,
             vel_prev_bg,
             prev_tracker: Mutex::new(PrevAgentTracker::default()),
+            parked_casters: crate::light_shadow::ParkedCasters::new(&lib.models, look.options.lighting.light_shadows > 0),
             live_palette_hist: Mutex::new(LivePaletteHistory::default()),
             contact,
             models_buf: models.clone(), // sky
@@ -4746,8 +4748,10 @@ impl AgentsGpu {
                     };
                     GpuAgent { flags, ..*a }
                 }).collect();
+                self.parked_casters.upload(&plain);
                 queue.write_buffer(&self.agents, 0, bytemuck::cast_slice(&plain));
             } else {
+                self.parked_casters.upload(&agents[..n]);
                 queue.write_buffer(&self.agents, 0, bytemuck::cast_slice(&agents[..n]));
             }
         }

@@ -195,7 +195,8 @@ struct LsAgMesh {
 @group(0) @binding(4) var<storage, read> ls_counter: array<u32>;
 @group(0) @binding(5) var<storage, read_write> ls_clusters: array<u32>;
 @group(0) @binding(6) var<storage, read_write> ls_order: array<u32>;
-// the lamp tiles' keys (persistent): xyz the luminaire's position bits, w 1 while a map is held
+// Persistent lamp keys. xyz is the head position, w 0 empty, 1 valid,
+// 2 dirty. A dirty key can keep its freshly redrawn moving map only.
 @group(0) @binding(7) var<storage, read_write> ls_state: array<vec4<u32>>;
 @group(0) @binding(8) var<storage, read_write> ls_frame: LsFrame;
 @group(0) @binding(9) var<storage, read_write> ls_table: array<vec4<f32>>;
@@ -607,6 +608,40 @@ fn ls_pair_less(a: vec2<u32>, b: vec2<u32>) -> bool {
     return a.x < b.x || (a.x == b.x && a.y < b.y);
 }
 
+// The host placed changed caster spheres in the record buffer before
+// selection. Each retained lamp has one writer, including lamps not chosen
+// this frame. Later culls overwrite this scratch with their draw records.
+@compute @workgroup_size(64)
+fn ls_retire_parked(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let t = gid.x;
+    if (t >= ls_p.tiles.x || ls_state[t].w != 1u) {
+        return;
+    }
+    let count = ls_recs[0].tile;
+    if (count == LS_NONE) {
+        ls_state[t].w = 2u;
+        return;
+    }
+    // The exact down-facing lamp frustum from ls_lamp_tile and ls_planes.
+    let head = bitcast<vec3<f32>>(ls_state[t].xyz);
+    let scale = ls_table[4u + 5u * t].x;
+    let interval = ls_table[5u + 5u * t].xy;
+    let side = length(vec2<f32>(scale, 1.0));
+    for (var i = 1u; i <= count; i = i + 1u) {
+        let rec = ls_recs[i / 2u];
+        let a = vec4<u32>(rec.tile, rec.first, rec.tris, bitcast<u32>(rec.base));
+        let b = vec4<u32>(rec.payload, rec.flags, rec.start, rec.pad);
+        let sphere = bitcast<vec4<f32>>(select(a, b, (i & 1u) != 0u));
+        let v = head - sphere.xyz;
+        let r = sphere.w;
+        if (v.y + r >= interval.x && v.y - r <= interval.y
+            && max(abs(v.x), abs(v.z)) * scale <= v.y + r * side) {
+            ls_state[t].w = 2u;
+            return;
+        }
+    }
+}
+
 const LS_CAND_NEAR_M: f32 = 150.0;
 
 @compute @workgroup_size(1)
@@ -652,11 +687,14 @@ fn ls_select() {
     for (var s = 0u; s < sel; s = s + 1u) {
         for (var t = 0u; t < L; t = t + 1u) {
             let st = ls_state[t];
-            if (st.w == 1u && kept[t] == 0u && all(st.xyz == ls_frame.sel[s].xyz)) {
+            // The first M ranks always receive a new moving map when they
+            // hold a slot. Never read its dirty static depth. Once this
+            // lamp drops out of that prefix it must reacquire a clean map.
+            if (st.w != 0u && kept[t] == 0u && all(st.xyz == ls_frame.sel[s].xyz)) {
                 // The table's z flag only says whether the map was selected
                 // last frame. An idle tile can still hold valid depth.
                 let interval = ls_table[5u + t * 5u].xy;
-                if (tile[s] == LS_NONE && all(interval == ls_lamp_interval(reach[s]))) {
+                if (tile[s] == LS_NONE && (st.w == 1u || s < M) && all(interval == ls_lamp_interval(reach[s]))) {
                     tile[s] = t;
                     kept[t] = 1u;
                 } else {
@@ -677,7 +715,7 @@ fn ls_select() {
         }
         var t = LS_NONE;
         for (var u = 0u; u < L; u = u + 1u) {
-            if (kept[u] == 0u && ls_state[u].w == 0u) {
+            if (kept[u] == 0u && ls_state[u].w != 1u) {
                 t = u;
                 break;
             }
@@ -705,7 +743,9 @@ fn ls_select() {
     // the lamp tiles no selected lamp holds are not read this frame (they keep their map and key).
     for (var t = 0u; t < L; t = t + 1u) {
         let b = 1u + t * 5u + 4u;
-        ls_table[b].z = select(0.0, 1.0, kept[t] == 1u);
+        // The lookup and atlas probe both reject depths below 0.5.
+        let valid = select(-1.0, 1.0, ls_state[t].w == 1u);
+        ls_table[b].z = select(0.0, valid, kept[t] == 1u);
     }
     // 4. the moving lamps (`--light-shadow-moving`): the nearest with a map, drawn again
     // every frame with every agent into a tile of their own, which shading reads.
@@ -1055,7 +1095,8 @@ fn ls_cull_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     // a parked car (AG_FLAG_PARKED, or eo-app props: stopped, speed 0, wheels never turned) is part of
     // the street a lamp's map keeps; moving things only in the maps drawn every frame.
     // (one that is being pushed moves: a body at rest near the player still has a trace of speed)
-    let parked = ((a.flags & 16384u) != 0u && abs(a.speed) < 0.1) || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0);
+    let parked = m.model_class == LS_VEHICLE && (((a.flags & 16384u) != 0u && abs(a.speed) < 0.1)
+        || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0));
     let c = a.pos + ls_rotate(a.rot, m.center * a.scale);
     let rad = m.radius * a.scale;
     for (var r = 0u; r < LS_REDRAWS; r = r + 1u) {
