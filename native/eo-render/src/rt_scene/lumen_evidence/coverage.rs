@@ -181,9 +181,10 @@ mod tests {
         city.add(ObjectKind::Building, 0, &[([12., 0., 13.], [23., 8., 17.], 0xffc0_c0c0)]);
         let blend_first_object = city.objects.len() as u32;
         if glass {
-            // Two overlapping registered sheets in front of the wall.
+            // The high colour byte indexes the kit palette. Both sheets
+            // use its first material, so the offset must stay zero.
             for z in [26., 22.] {
-                city.add(ObjectKind::Kit, 1, &[([22., 0.6, z - 0.01], [28., 2.6, z], 0xffff_ffff)])
+                city.add(ObjectKind::Kit, 1, &[([22., 0.6, z - 0.01], [28., 2.6, z], 0x00ff_ffff)])
                     .kind |= crate::scene::BLEND_BIT;
             }
         }
