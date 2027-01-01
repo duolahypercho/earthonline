@@ -172,7 +172,10 @@ impl Penumbra {
         let layout_of = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
         };
-        let bgl_carry = layout_of("lamp-history-carry", &[read(3), read(4), read(8), write(9)]);
+        let picks = entry(1, wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None,
+        });
+        let bgl_carry = layout_of("lamp-history-carry", &[picks, read(3), read(4), read(8), write(9)]);
         let bgl_blend = layout_of("lamp-history-blend", &[read(3), read(6), read(8), write(9)]);
         let bgl_resolve = layout_of("lamp-history-resolve", &[read(3), read(6), write(7), read(8)]);
         let module = |mode: Mode| {
@@ -241,18 +244,21 @@ impl Penumbra {
         let view = |label| super::make_tex(device, label, size, RestirDi::FORMAT);
         let kept = [view("lamp-history-0"), view("lamp-history-1")];
         let carried = view("lamp-history-carried");
-        let group = |layout: &wgpu::BindGroupLayout, entries: &[(u32, &wgpu::TextureView)]| {
-            let entries: Vec<_> = entries
+        let group = |layout: &wgpu::BindGroupLayout, entries: &[(u32, &wgpu::TextureView)], picks: Option<&wgpu::Buffer>| {
+            let mut entries: Vec<_> = entries
                 .iter()
                 .map(|&(binding, view)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) })
                 .collect();
+            if let Some(picks) = picks {
+                entries.push(wgpu::BindGroupEntry { binding: 1, resource: picks.as_entire_binding() });
+            }
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lamp-history"), layout, entries: &entries })
         };
         History {
             size,
-            carry: [0, 1].map(|p: usize| group(&self.bgl_carry, &[(3, &targets._surf[p]), (4, &targets._surf[1 - p]), (8, &kept[1 - p]), (9, &carried)])),
-            blend: [0, 1].map(|p: usize| group(&self.bgl_blend, &[(3, &targets._surf[p]), (6, &targets._rad_raw), (8, &carried), (9, &kept[p])])),
-            resolve: [0, 1].map(|p: usize| group(&self.bgl_resolve, &[(3, &targets._surf[p]), (6, &targets._rad_raw), (7, &targets.rad_out), (8, &kept[p])])),
+            carry: [0, 1].map(|p: usize| group(&self.bgl_carry, &[(3, &targets._surf[p]), (4, &targets._surf[1 - p]), (8, &kept[1 - p]), (9, &carried)], Some(&targets._res_init))),
+            blend: [0, 1].map(|p: usize| group(&self.bgl_blend, &[(3, &targets._surf[p]), (6, &targets._rad_raw), (8, &carried), (9, &kept[p])], None)),
+            resolve: [0, 1].map(|p: usize| group(&self.bgl_resolve, &[(3, &targets._surf[p]), (6, &targets._rad_raw), (7, &targets.rad_out), (8, &kept[p])], None)),
         }
     }
 
@@ -283,6 +289,9 @@ impl Penumbra {
         run(bilateral, &targets.bg_bilateral[p]);
     }
 }
+
+#[cfg(test)]
+mod history_tests;
 
 #[cfg(test)]
 mod tests {

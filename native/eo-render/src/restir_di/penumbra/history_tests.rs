@@ -1,0 +1,243 @@
+//! Exercise the native fresh-pick history with a fixed surface, a real
+//! triangle occluder, roster edits and a spatial edge within each tile.
+use super::{Mode, source};
+use crate::look::{ShaderFeatures, with_shader_features};
+use crate::restir_di::*;
+use crate::rt_scene::exact_tests::{Mesh, tlas};
+use crate::sky::GpuLight;
+use wgpu::{BindingResource::TextureView as T, BufferUsages as B, util::DeviceExt};
+
+const WH: (u32, u32) = (32, 1);
+const ROW: u64 = WH.0 as u64 * 8;
+
+fn fixture() -> String {
+    let mut src = with_shader_features(ShaderFeatures { restir_di: true, ..ShaderFeatures::NONE }, || {
+        source(Mode { fresh: true, history: true, ..Default::default() })
+    });
+    // Supply just the roster count and G-buffer samples. With identity VP,
+    // both positions reproject between texels 15 and 16. Normals and depths
+    // match even as the receiver crosses the lamp's range boundary.
+    for (name, body) in [
+        ("rdi_light_count", "return u32(rdi.cam_pos_valid.x);"),
+        (
+            "rdi_load_surface",
+            r#"
+            let z = select(rdi.cam_pos_valid.y, rdi.cam_pos_valid.z, (hp.x & 1) != 0);
+            return RdiSurface(vec3f(0.,0.,z), vec3f(0.,1.,0.), 4., .5, true);
+        "#,
+        ),
+    ] {
+        let pos = src.find(&format!("fn {name}(")).unwrap();
+        let start = pos + src[pos..].find('{').unwrap() + 1;
+        let end = start + src[start..].find("\n}").unwrap();
+        src.replace_range(start..end, body);
+    }
+    src
+}
+
+#[test]
+#[ignore = "requires a native inline ray-query GPU"]
+fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
+    let ctx = crate::rt_scene::test_context().expect("a ray-query GPU adapter is required");
+    let d = &ctx.device;
+    let init = |contents: &[u8], usage| {
+        d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage })
+    };
+    let buf =
+        |size, usage| d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
+    let scenes = [(10., 0), (0., 0), (0., 1 << 23)].map(|(x, custom)| {
+        tlas(
+            &ctx,
+            &[Mesh {
+                verts: vec![[x - 0.5, 2., -1.], [x + 0.5, 2., -1.], [x, 2., 1.]],
+                opaque: true,
+                custom,
+                mask: 0xff,
+            }],
+        )
+    });
+    let mut record = [0u32; 64];
+    record[5] = 2; // RT_DYN_KIND_VEHICLE
+    let dynamic = init(bytemuck::cast_slice(&record), B::STORAGE);
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("lamp history support"),
+        source: wgpu::ShaderSource::Wgsl(fixture().into()),
+    });
+    let passes = [
+        "restir_order",
+        "restir_initial",
+        "restir_shade_ratio",
+        "restir_history_carry",
+        "restir_history_blend",
+        "restir_history_resolve",
+    ]
+    .map(|name| {
+        d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(name),
+            layout: None,
+            module: &module,
+            entry_point: Some(name),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    });
+
+    let red = GpuLight {
+        pos: [0., 4., 0.],
+        intensity: 128.,
+        color: [1., 0., 0.],
+        range: 6.,
+        kind: 2,
+        dir: [0., -1., 0.],
+        cos_inner: 0.8,
+        cos_outer: 0.2,
+        ..Default::default()
+    };
+    let blue = GpuLight { color: [0., 0., 1.], ..red };
+    let far = GpuLight { pos: [0., 4., 10.], ..blue };
+    let both = [red, far];
+    // Each row specifies expected ages independently of the shader. An
+    // absent source has no history. A fully blocked one still accumulates.
+    let mut rows: Vec<(&str, &[GpuLight], [f32; 2], usize, [f32; 2])> =
+        vec![("clear", &both, [0.; 2], 0, [1.; 2]), ("stable", &both, [0.; 2], 0, [2.; 2])];
+    rows.extend(std::iter::repeat_n(("outside", &both[..], [5.; 2], 0, [0.; 2]), 16));
+    let replacement = [blue, far];
+    // The stronger red light keeps rank 0 even with the weaker blue
+    // contribution. Removing blue changes support without changing red.
+    let overlaps = [red, GpuLight { intensity: 144., ..blue }];
+    let changed = [red, GpuLight { intensity: 160., ..blue }];
+    rows.extend([
+        ("restored", &both[..], [0.; 2], 0, [1.; 2]),
+        ("mixed", &both[..], [0., 5.], 0, [2., 0.]),
+        ("one supported donor", &both[..], [0.; 2], 0, [3.; 2]),
+        ("removed", &[], [0.; 2], 0, [0.; 2]),
+        ("reinstalled", &both[..], [0.; 2], 0, [1.; 2]),
+        ("same rank replacement", &replacement[..], [0.; 2], 1, [1.; 2]),
+        ("occluded", &replacement[..], [0.; 2], 1, [2.; 2]),
+        ("other leader", &replacement[..], [10.; 2], 1, [1.; 2]),
+        ("two leaders", &replacement[..], [0., 10.], 1, [1., 2.]),
+        ("changed payload", &both[..], [0.; 2], 0, [1.; 2]),
+        ("moving blocker", &both[..], [0.; 2], 2, [1.; 2]),
+        ("departed", &both[..], [0.; 2], 0, [1.; 2]),
+        ("two contributors", &overlaps[..], [0.; 2], 0, [1.; 2]),
+        ("two stable", &overlaps[..], [0.; 2], 0, [2.; 2]),
+        ("secondary replaced", &changed[..], [0.; 2], 1, [1.; 2]),
+        ("secondary removed", &overlaps[..1], [0.; 2], 0, [1.; 2]),
+    ]);
+    let output = buf(rows.len() as u64 * ROW * 3, B::COPY_DST | B::MAP_READ);
+    let order = buf(ORDER_BUFFER_BYTES, B::STORAGE);
+    let picks = buf(WH.0 as u64 * std::mem::size_of::<DiReservoir>() as u64, B::STORAGE);
+    let surf = ["current", "previous"].map(|name| make_tex(d, name, WH, SURF_FORMAT));
+    let [raw, carried, filtered] =
+        ["incident", "carried", "resolve"].map(|name| make_tex(d, name, WH, RestirDi::FORMAT));
+    let kept = ["history 0", "history 1"].map(|name| make_tex(d, name, WH, RestirDi::FORMAT));
+    fn be(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> {
+        wgpu::BindGroupEntry { binding, resource }
+    }
+    let mut enc = d.create_command_encoder(&Default::default());
+    for (i, &(_, list, z, scene, _)) in rows.iter().enumerate() {
+        let cur = i % 2;
+        let prev = 1 - cur;
+        let lights = init(bytemuck::cast_slice(if list.is_empty() { &both[..1] } else { list }), B::STORAGE);
+        let vp = glam::Mat4::IDENTITY.to_cols_array_2d();
+        let params = RestirUniform {
+            cur_vp: vp,
+            prev_vp: vp,
+            cam_pos_valid: [list.len() as f32, z[0], z[1], if i > 0 { 1. } else { 0. }],
+            size: [WH.0, WH.1, 2 * WH.0, 2 * WH.1],
+            params: [i as u32, M_INIT, MAX_TEMPORAL_M, u32::from(i > 0)],
+            tuning: [SPATIAL_RADIUS_PX, DEPTH_REL_TOL, NORMAL_DOT_MIN, NORMAL_BIAS_M],
+        };
+        let u = init(bytemuck::bytes_of(&params), B::UNIFORM);
+        let mut run = |stage: usize, inputs: &[wgpu::BindGroupEntry<'_>]| {
+            let pipe = &passes[stage];
+            let bind = |index, entries: &[wgpu::BindGroupEntry<'_>]| {
+                d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &pipe.get_bind_group_layout(index),
+                    entries,
+                })
+            };
+            let mut trace = vec![];
+            if stage <= 2 {
+                trace.push(be(16, lights.as_entire_binding()));
+                if stage != 0 {
+                    trace.push(be(1, scenes[scene].as_binding()));
+                    trace.push(be(12, dynamic.as_entire_binding()));
+                }
+            }
+            let mut frame = vec![be(0, u.as_entire_binding())];
+            if stage <= 3 {
+                frame.push(be(5, order.as_entire_binding()));
+            }
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, &bind(0, &trace), &[]);
+            pass.set_bind_group(1, &bind(1, &frame), &[]);
+            if stage == 0 {
+                pass.dispatch_workgroups(16, 1, 1);
+            } else {
+                pass.set_bind_group(2, &bind(2, inputs), &[]);
+                pass.dispatch_workgroups(WH.0.div_ceil(8), 1, 1);
+            }
+        };
+        run(0, &[]);
+        run(1, &[be(2, picks.as_entire_binding()), be(5, T(&surf[cur]))]);
+        run(2, &[be(1, picks.as_entire_binding()), be(7, T(&raw))]);
+        run(
+            3,
+            &[
+                be(1, picks.as_entire_binding()),
+                be(3, T(&surf[cur])),
+                be(4, T(&surf[prev])),
+                be(8, T(&kept[prev])),
+                be(9, T(&carried)),
+            ],
+        );
+        run(4, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(8, T(&carried)), be(9, T(&kept[cur]))]);
+        run(5, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(7, T(&filtered)), be(8, T(&kept[cur]))]);
+        for (k, image) in [&raw, &kept[cur], &filtered].into_iter().enumerate() {
+            enc.copy_texture_to_buffer(
+                image.texture().as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &output,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: (i * 3 + k) as u64 * ROW,
+                        bytes_per_row: Some(ROW as u32),
+                        rows_per_image: None,
+                    },
+                },
+                image.texture().size(),
+            );
+        }
+    }
+    ctx.queue.submit([enc.finish()]);
+    let data = crate::read_mapped(&ctx, &output).unwrap();
+    for (i, &(name, _, z, scene, expected)) in rows.iter().enumerate() {
+        for x in 0..WH.0 as usize {
+            let [free, history, resolved] = [0, 1, 2].map(|stage| {
+                let start = (3 * i + stage) * ROW as usize + x * 8;
+                bytemuck::pod_read_unaligned::<[u16; 4]>(&data[start..start + 8]).map(crate::scene_light::f16_to_f32)
+            });
+            let age = expected[x % 2];
+            assert_eq!(history[2], age, "{name} x={x} history={history:?}");
+            if age == 0. {
+                assert_eq!(free, [0.; 4], "{name} x={x}");
+                assert_eq!(history, [0.; 4], "{name} x={x}");
+                assert_eq!(resolved, [0., 0., 0., 1.], "{name} x={x}");
+            } else {
+                assert!(free[..3].iter().sum::<f32>() > 0., "{name} x={x}");
+                let blocked = scene != 0 && z[x % 2] == 0.;
+                let share = if blocked { 0. } else { 1. };
+                assert_eq!(free[3], share + if scene == 2 { 2. } else { 0. }, "{name} x={x}");
+                assert_eq!(&history[..2], &[share, share], "{name} x={x}");
+                for c in 0..3 {
+                    assert_eq!(resolved[c], free[c] * share, "{name} x={x} c={c}");
+                }
+            }
+            if x == 0 {
+                eprintln!("{name} incident={free:?} history={history:?} resolved={resolved:?}");
+            }
+        }
+    }
+}

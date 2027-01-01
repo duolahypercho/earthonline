@@ -209,17 +209,54 @@ fn restir_shade_ratio(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // The last frame's history carried to this pixel: restir_temporal's test of depth and normal.
-// Out: (long share, fast share, frames, mover frames left).
+// A zero tag means no incident light. A blocked light still has a tag. Keep
+// the leading canonical rank in the 10 half-float mantissa bits, multiple
+// contributors in the sign and the mover countdown (0..9) in the exponent.
+// All live tags are normal finite values, including rank zero with no hold.
+fn rdi_share_tag(owner: u32, hold: f32) -> f32 {
+    return unpack2x16float(owner | ((15u + u32(hold)) << 10u)).x;
+}
+
+fn rdi_share_owner(tag: f32) -> u32 {
+    return pack2x16float(vec2f(tag, 0.0)) & 0x83ffu;
+}
+
+fn rdi_share_hold(tag: f32) -> f32 {
+    return f32(pack2x16float(vec2f(abs(tag), 0.0)) >> 10u) - 15.0;
+}
+
+// Check the exact ordered payloads, including a replacement at the same
+// position and rank. A stepped residual pick may legitimately change rank.
+fn rdi_share_matches(r: DiReservoir) -> bool {
+    if (!rdi_rank_history_matches(u32(r.w))) { return false; }
+    if (r.light_idx != RDI_INVALID_LIGHT && !rdi_rank_history_matches(r.light_idx)) { return false; }
+    if ((r.m & RDI_TOP_MARK) != 0u) {
+        for (var i = 0u; i < 2u; i++) {
+            let at = (r.m >> (11u * i)) & RDI_NO_RANK;
+            if (at != RDI_NO_RANK && !rdi_rank_history_matches(at)) { return false; }
+        }
+    }
+    return true;
+}
+
+// Out: (long share, fast share, frames, current owner and mover hold).
 @compute @workgroup_size(8, 8)
 fn restir_history_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= rdi.size.x || gid.y >= rdi.size.y) { return; }
     let hp = vec2<i32>(gid.xy);
     let g_cur = textureLoad(rdi_surf_cur, hp, 0);
-    var sum = vec4<f32>(0.0);
+    let r = rdi_res_in_b[rdi_flat_idx(gid.xy)];
+    if (g_cur.w < 0.0 || r.m == 0u) {
+        textureStore(rdi_history_out, hp, vec4<f32>(0.0));
+        return;
+    }
+    let multiple = r.light_idx != RDI_INVALID_LIGHT || ((r.m & RDI_TOP_MARK) != 0u && (r.m & RDI_NO_RANK) != RDI_NO_RANK);
+    let owner = u32(r.w) | select(0u, 0x8000u, multiple);
+    var sum = vec3<f32>(0.0);
     var weight = 0.0;
     var left = 0.0;
     var previous_uv = vec2<f32>(0.0);
-    if (g_cur.w >= 0.0 && rdi.cam_pos_valid.w >= 0.5 && rdi.params.w != 0u) {
+    if (rdi.cam_pos_valid.w >= 0.5 && rdi.params.w != 0u && rdi_share_matches(r)) {
         let surf = rdi_load_surface(hp);
         let clip = rdi.prev_vp * vec4<f32>(surf.world, 1.0);
         if (surf.valid && clip.w > 1e-4) {
@@ -239,14 +276,15 @@ fn restir_history_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
                 let w = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1);
                 let h = textureLoad(rdi_history_in, q, 0);
-                sum += h * w;
-                left = max(left, h.w);
+                if (w <= 0.0 || h.z <= 0.0 || h.w == 0.0 || rdi_share_owner(h.w) != owner) { continue; }
+                sum += h.xyz * w;
+                left = max(left, rdi_share_hold(h.w));
                 weight += w;
             }
         }
     }
-    var out = vec4<f32>(0.0);
-    if (weight > 0.05) { out = vec4<f32>(sum.xyz / weight, left); }
+    var out = vec4<f32>(0.0, 0.0, 0.0, rdi_share_tag(owner, 0.0));
+    if (weight > 0.05) { out = vec4<f32>(sum / weight, rdi_share_tag(owner, left)); }
     // (`--lamp-top-shadows`) only a still pixel counts past the sixteen
     if (rdi_top() && weight > 0.05) {
         let own = (vec2<f32>(hp * 2) + 0.5) / vec2<f32>(rdi.size.zw);
@@ -267,14 +305,16 @@ fn restir_history_blend(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= rdi.size.x || gid.y >= rdi.size.y) { return; }
     let hp = vec2<i32>(gid.xy);
     let g0 = textureLoad(rdi_surf_cur, hp, 0);
-    if (g0.w < 0.0) {
+    let was = textureLoad(rdi_history_in, hp, 0);
+    let incident = textureLoad(rdi_rad_in, hp, 0);
+    if (g0.w < 0.0 || was.w == 0.0 || !any(incident.rgb > vec3f(0.0))) {
         textureStore(rdi_history_out, hp, vec4<f32>(0.0));
         return;
     }
     let dims = vec2<i32>(rdi.size.xy);
-    let now = textureLoad(rdi_rad_in, hp, 0).a;
+    let owner = rdi_share_owner(was.w);
+    let now = incident.a;
     let share = now - select(0.0, 2.0, now >= 1.5);
-    let was = textureLoad(rdi_history_in, hp, 0);
     var moved = false;
     var sum = 0.0;
     var squares = 0.0;
@@ -284,9 +324,11 @@ fn restir_history_blend(@builtin(global_invocation_id) gid: vec3<u32>) {
             let q = hp + vec2<i32>(dx, dy);
             if (any(q < vec2<i32>(0)) || any(q >= dims)) { continue; }
             if (!rdi_same_surface(g0, textureLoad(rdi_surf_cur, q, 0))) { continue; }
-            let c = textureLoad(rdi_rad_in, q, 0).a;
-            moved = moved || (max(abs(dx), abs(dy)) <= RDI_MOVER_REACH && c >= 1.5);
             let h = textureLoad(rdi_history_in, q, 0);
+            let raw = textureLoad(rdi_rad_in, q, 0);
+            if (h.w == 0.0 || rdi_share_owner(h.w) != owner || !any(raw.rgb > vec3f(0.0))) { continue; }
+            let c = raw.a;
+            moved = moved || (max(abs(dx), abs(dy)) <= RDI_MOVER_REACH && c >= 1.5);
             let s = c - select(0.0, 2.0, c >= 1.5);
             // the fast share: about the last four frames
             let fast = h.y + (s - h.y) * max(1.0 / (h.z + 1.0), 0.25);
@@ -295,14 +337,14 @@ fn restir_history_blend(@builtin(global_invocation_id) gid: vec3<u32>) {
             count += 1.0;
         }
     }
-    let left = select(max(was.w - 1.0, 0.0), RDI_MOVER_HOLD + 1.0, moved);
+    let left = select(max(rdi_share_hold(was.w) - 1.0, 0.0), RDI_MOVER_HOLD + 1.0, moved);
     let most = select(select(RDI_HISTORY_FRAMES, RDI_TOP_FRAMES, rdi_top()), RDI_MOVER_FRAMES, left > 0.0);
     let frames = min(was.z + 1.0, most);
     let mean = sum / max(count, 1.0);
     let spread = select(0.5, 1.0, rdi_top()) * sqrt(max(squares / max(count, 1.0) - mean * mean, 0.0)) + 0.01;
     let long = clamp(was.x, mean - spread, mean + spread);
     let fast = was.y + (share - was.y) * max(1.0 / (was.z + 1.0), 0.25);
-    textureStore(rdi_history_out, hp, vec4<f32>(long + (share - long) / frames, fast, frames, left));
+    textureStore(rdi_history_out, hp, vec4<f32>(long + (share - long) / frames, fast, frames, rdi_share_tag(owner, left)));
 }
 
 // The share over the pixel's surface, 5 x 5 while its history is young and 3 x 3 after, times
@@ -318,6 +360,11 @@ fn restir_history_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let dims = vec2<i32>(rdi.size.xy);
     let here = textureLoad(rdi_history_in, hp, 0);
+    if (here.z <= 0.0 || here.w == 0.0) {
+        textureStore(rdi_rad_out, hp, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+        return;
+    }
+    let owner = rdi_share_owner(here.w);
     let reach = select(2, 1, here.z >= 8.0);
     var sum = 0.0;
     var weight = 0.0;
@@ -327,11 +374,13 @@ fn restir_history_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (any(q < vec2<i32>(0)) || any(q >= dims)) { continue; }
             let g = textureLoad(rdi_surf_cur, q, 0);
             if (!rdi_same_surface(g0, g)) { continue; }
+            let h = textureLoad(rdi_history_in, q, 0);
+            if (h.z <= 0.0 || h.w == 0.0 || rdi_share_owner(h.w) != owner) { continue; }
             // binomial weights of the reach
             let wx = select(select(0.25, 0.5, dx == 0), select(select(0.0625, 0.25, abs(dx) == 1), 0.375, dx == 0), reach == 2);
             let wy = select(select(0.25, 0.5, dy == 0), select(select(0.0625, 0.25, abs(dy) == 1), 0.375, dy == 0), reach == 2);
             let w = wx * wy * pow(max(dot(g0.xyz, g.xyz), 0.0), 32.0);
-            sum += textureLoad(rdi_history_in, q, 0).x * w;
+            sum += h.x * w;
             weight += w;
         }
     }
