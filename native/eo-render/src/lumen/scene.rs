@@ -648,6 +648,12 @@ impl SurfaceCache {
             Some(multiview::Pass::new(d, layout, buffers, sources));
     }
 
+    pub(crate) fn register_model_views(&self, key: crate::rt_scene::RtKey, source: multiview::Source) {
+        if let Some(p) = &mut self.state.lock().unwrap().multiview {
+            p.publish(key, source);
+        }
+    }
+
     pub(crate) fn retire_multiview(&self, key: crate::rt_scene::RtKey) {
         if let Some(p) = &mut self.state.lock().unwrap().multiview {
             p.retire(key);

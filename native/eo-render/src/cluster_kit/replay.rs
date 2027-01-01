@@ -735,7 +735,8 @@ impl PendingModel {
     ) -> Option<nanite::Model> {
         if self.parts.is_empty() { return None; }
         let mut parts = self.parts.iter().peekable();
-        let model = nanite::Model::checked(objects, base_v, base_i, |part, o| {
+        let mut views = Vec::new();
+        let mut model = nanite::Model::checked(objects, base_v, base_i, |part, o| {
             let id = base.checked_add(part.try_into().ok()?)?;
             let faces = model_indices(o, indices, base_i)?;
             if let Some((_, source)) = parts.next_if(|(key, _)| *key == id) {
@@ -744,9 +745,13 @@ impl PendingModel {
                 {
                     return None;
                 }
+                // Keep geometry order, not object order. Blended siblings
+                // are skipped by the BLAS and tiny opaque ones are ray-only.
+                views.push(Some((id, self.parents.iter().any(|c| c.object == id))));
                 return Some(source.vertex_count);
             }
             if faces.len() >= 12 || !opaque(o.material) { return None; }
+            views.push(None);
             let mut high = 0;
             for &index in faces {
                 let v = vertices.get(index as usize)?;
@@ -755,7 +760,9 @@ impl PendingModel {
             }
             high.checked_add(1)
         })?;
-        parts.next().is_none().then_some(model)
+        if parts.next().is_some() { return None; }
+        model.views = crate::rt_gi::lumen::scene::multiview::Source::streamed(&model.geoms, views);
+        Some(model)
     }
 
     fn publish(self, roster: &mut Roster, base: u32, first: u64) {
@@ -1581,9 +1588,16 @@ mod tests {
         let exact = export(&up, true).unwrap();
         assert_eq!(exact.geoms, crate::rt_scene::model_geoms(&up.objects, 900, &up.indices).0);
         assert_eq!(exact.geoms[0].vertex_count, 5);
+        let partial = exact.views.as_ref().unwrap();
+        assert!(!partial.complete);
+        assert_eq!(partial.ranges, [(1, exact.geoms[1].index_count)]);
         assert!(export(&up, false).is_none());
         up.objects[0].kind |= crate::scene::BLEND_BIT;
-        assert_eq!(export(&up, false).unwrap().geoms, exact.geoms[1..]);
+        let opaque = export(&up, false).unwrap();
+        assert_eq!(opaque.geoms, exact.geoms[1..]);
+        let views = opaque.views.unwrap();
+        assert!(views.complete);
+        assert_eq!(views.ranges, [(0, exact.geoms[1].index_count)]);
         up.objects[0] = tiny;
         up.objects[0].first_index = 903;
         assert!(export(&up, true).is_none(), "overlap");

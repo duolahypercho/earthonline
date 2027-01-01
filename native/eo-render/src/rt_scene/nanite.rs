@@ -115,6 +115,7 @@ pub(crate) struct Model {
     min: glam::Vec3,
     max: glam::Vec3,
     cards: Option<Box<crate::rt_gi::lumen::scene::source::Plan>>,
+    pub(crate) views: Option<crate::rt_gi::lumen::scene::multiview::Source>,
 }
 
 impl Model {
@@ -186,6 +187,7 @@ impl Model {
             min,
             max,
             cards: None,
+            views: None,
         })
     }
 
@@ -209,12 +211,14 @@ impl Model {
     }
 
     pub(crate) fn publish(self, scene: &super::RtScene, base: u32) {
-        scene.add_prepared(
+        scene.add_registered_with_views(
             super::RtKey::Model(base),
             self.geoms,
             self.min,
             self.max,
             self.cards,
+            None,
+            self.views,
         );
     }
 }

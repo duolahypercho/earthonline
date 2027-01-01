@@ -3591,7 +3591,6 @@ impl RtScene {
             let (_, n) = export.range(i,o)?;
             Some((o.base_vertex as u32, n, o.first_index, o.index_count, o.material, o.kind & 255))
         }).collect();
-        if spans.is_empty() { return; }
         let mut sources = BTreeMap::new();
         for (key, geoms, ..) in cells {
             if geoms.iter().any(|g| g.index_count < 3 || g.vertex_count == 0) { continue; }
@@ -3600,13 +3599,12 @@ impl RtScene {
                     .then_some((i as u32, g.index_count))
             }).collect();
             if !ranges.is_empty() {
-                sources.insert(*key, multiview::Source { complete: ranges.len() == geoms.len(), ranges });
+                sources.insert(*key, multiview::Source::initial(geoms.len(), ranges));
             }
         }
-        if !sources.is_empty() {
-            cache.register_multiview(&self.device, &self.bgl, [&self.vertex_buf,&self.index_buf,&self.geo_buf], sources);
-            self.bytes += multiview::BYTES;
-        }
+        // A camera export may begin empty and publish its first exact model later.
+        cache.register_multiview(&self.device, &self.bgl, [&self.vertex_buf,&self.index_buf,&self.geo_buf], sources);
+        self.bytes += multiview::BYTES;
     }
 
     /// Build once from the initial table, before the host begins submitting
@@ -3770,6 +3768,14 @@ impl RtScene {
         plan: Option<impl Into<std::sync::Arc<CardPlan>>>,
         owner_index: Option<&crate::rt_gi::lumen::history::Index>,
     ) {
+        self.add_registered_with_views(key, geoms, min, max, plan, owner_index, None);
+    }
+
+    fn add_registered_with_views(&self, key: RtKey, geoms: Vec<RtGeom>, min: Vec3, max: Vec3,
+        plan: Option<impl Into<std::sync::Arc<CardPlan>>>,
+        owner_index: Option<&crate::rt_gi::lumen::history::Index>,
+        views: Option<crate::rt_gi::lumen::scene::multiview::Source>,
+    ) {
         let geoms: Vec<RtGeom> = geoms.into_iter().filter(|g| g.index_count >= 3 && g.vertex_count > 0).collect();
         if geoms.is_empty() {
             self.remove(key);
@@ -3804,6 +3810,9 @@ impl RtScene {
                 CardMask::Masked
             } else { CardMask::Opaque };
             cache.register(&self.queue, key, plan, mask);
+            if let Some(source) = views {
+                cache.register_model_views(key, source);
+            }
         }
     }
 

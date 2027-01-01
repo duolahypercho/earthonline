@@ -18,10 +18,35 @@ pub(crate) const BYTES: u64 = (COLS * ROWS * RES * RES * 20 + PAGES * 48) as u64
 pub(crate) struct Source {
     pub(crate) complete: bool,
     pub(crate) ranges: Vec<(u32, u32)>,
+    // A camera parent is an offered page source, not proof of a resident
+    // page. Geometry missing from the export must still occlude the raster.
+    parts: Vec<Option<(u32, bool)>>,
+    publication: u64,
+}
+
+impl Source {
+    pub(crate) fn initial(count: usize, ranges: Vec<(u32, u32)>) -> Self {
+        Self { complete: ranges.len() == count, ranges, parts: Vec::new(), publication: 0 }
+    }
+
+    pub(crate) fn streamed(
+        geoms: &[crate::rt_scene::RtGeom],
+        parts: Vec<Option<(u32, bool)>>,
+    ) -> Option<Self> {
+        if geoms.len() != parts.len() || parts.iter().all(Option::is_none) {
+            return None;
+        }
+        let ranges = geoms.iter().zip(&parts).enumerate()
+            .filter_map(|(i, (geom, part))| part.map(|_| (i as u32, geom.index_count))).collect();
+        let mut source = Self::initial(geoms.len(), ranges);
+        source.parts = parts;
+        Some(source)
+    }
 }
 
 pub(super) struct Pass {
     sources: BTreeMap<RtKey, Source>,
+    publications: u64,
     render: wgpu::RenderPipeline,
     input: wgpu::BindGroup,
     ids: wgpu::TextureView,
@@ -180,6 +205,7 @@ impl Pass {
         });
         Self {
             sources,
+            publications: 0,
             render,
             input,
             ids,
@@ -194,6 +220,13 @@ impl Pass {
             total_pages: 0,
             total_draws: 0,
         }
+    }
+
+    pub(super) fn publish(&mut self, key: RtKey, mut source: Source) {
+        if !matches!(key, RtKey::Model(_)) || source.parts.is_empty() { return; }
+        self.publications += 1;
+        source.publication = self.publications;
+        self.sources.insert(key, source);
     }
 
     pub(super) fn retire(&mut self, key: RtKey) {
@@ -322,7 +355,11 @@ impl Pass {
     }
 
     pub(super) fn stats(&self) -> Value {
+        let streamed = self.sources.values().filter(|s| s.publication != 0);
+        let paged = streamed.clone().flat_map(|s| s.parts.iter().flatten()).filter(|p| p.1).count();
         json!({"active":self.pages != 0, "registered_sources":self.sources.len(),
+            "streamed_models":streamed.count(), "streamed_camera_parents":paged,
+            "model_publications":self.publications,
             "pages":self.pages, "draws":self.submitted, "total_pages":self.total_pages, "total_draws":self.total_draws,
             "bytes":BYTES,"fallback":(self.pages==0).then_some("no cold eligible Nanite pages")})
     }
