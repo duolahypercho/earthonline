@@ -37,6 +37,9 @@
 
 use crate::ambient_bake::{self as bake, Block, GroundRef, PlaneMap, Spec};
 use crate::camera::Camera;
+
+#[path = "ambient_vehicles.rs"]
+mod vehicles;
 use crate::lighting::{self, Ts};
 use crate::look::{LX_AMBIENT, LX_FLAGS, LookGpu};
 use crate::upload::{Data, Job, Target, UploadQueue, Write};
@@ -444,6 +447,13 @@ pub struct AmbientStats {
     pub uploaded_bytes: u64,
     pub volume_bytes: u64,
     pub plane_bytes: u64,
+    /// Software visibility uses measured road vehicle proxies on the
+    /// non-query path. The overlay is already included in volume_bytes.
+    pub vehicle_overlay_bytes: u64,
+    pub vehicle_buffer_bytes: u64,
+    pub vehicle_models: u32,
+    pub vehicle_frames: u64,
+    pub vehicle_active: bool,
 }
 
 struct State {
@@ -487,6 +497,7 @@ struct Res {
 
 pub struct AmbientGpu {
     res: OnceLock<Res>,
+    vehicles: OnceLock<vehicles::Vehicles>,
 }
 
 const DRAWN_CELLS: usize = crate::drawn_ground::CELLS * crate::drawn_ground::CELLS;
@@ -543,7 +554,19 @@ impl Drop for AmbientGpu {
 
 impl AmbientGpu {
     pub fn new(_device: &wgpu::Device) -> Self {
-        Self { res: OnceLock::new() }
+        Self { res: OnceLock::new(), vehicles: OnceLock::new() }
+    }
+
+    pub(crate) fn register_vehicles(&self, ctx: &crate::GpuContext, look: &LookGpu,
+        lib: &eo_agents::library::Library, agents: &crate::agents::AgentsGpu,
+    ) {
+        if !vehicles::requested(ctx, look) { return; }
+        if let Some(v) = vehicles::Vehicles::new(&ctx.device, agents.sky_buffers().0, lib) {
+            eprintln!("ambient: registered {} road vehicle box proxies for non-query sky visibility", v.registered);
+            let _ = self.vehicles.set(v);
+        } else {
+            eprintln!("ambient: no eligible road vehicles, using static sky visibility");
+        }
     }
 
     /// Whether `attach` made the volume (with `ambient_volume` on and a city).
@@ -553,12 +576,17 @@ impl AmbientGpu {
 
     /// GPU bytes of the volume, the plane and the staging buffer (0 unattached).
     pub fn bytes(&self) -> u64 {
-        self.res.get().map(|r| r.bytes).unwrap_or(0)
+        self.res.get().map(|r| r.bytes).unwrap_or(0) + self.vehicles.get().map_or(0, vehicles::Vehicles::bytes)
     }
 
     /// Bakes and uploads so far.
     pub fn stats(&self) -> AmbientStats {
-        self.res.get().map(|r| r.state.lock().unwrap().stats).unwrap_or_default()
+        let mut stats = self.res.get().map(|r| r.state.lock().unwrap().stats).unwrap_or_default();
+        if let Some(v) = self.vehicles.get() {
+            stats.vehicle_models = v.registered;
+            stats.vehicle_buffer_bytes = v.bytes();
+        }
+        stats
     }
 
     /// Hold the volume as it is (no re-centring, no new upload): the
@@ -611,11 +639,12 @@ impl AmbientGpu {
         let d = &ctx.device;
         let n = levels[0].texels() as u32;
         let depth = (levels.len() * bake::LAYERS * parts) as u32;
+        let overlay = vehicles::requested(ctx, look);
         let tex = |label: &str, size: wgpu::Extent3d, dimension: wgpu::TextureDimension, format: wgpu::TextureFormat| {
             d.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size,
-                mip_level_count: 1,
+                mip_level_count: if overlay && dimension == wgpu::TextureDimension::D3 { 2 } else { 1 },
                 sample_count: 1,
                 dimension,
                 format,
@@ -626,7 +655,8 @@ impl AmbientGpu {
         let volume = tex("ambient-volume", wgpu::Extent3d { width: n, height: n, depth_or_array_layers: depth }, wgpu::TextureDimension::D3, wgpu::TextureFormat::Rgba8Snorm);
         let plane = tex("ambient-plane", wgpu::Extent3d { width: map.w as u32, height: (map.h * if crate::drawn_ground::on() { 2 } else { 1 }) as u32, depth_or_array_layers: 1 }, wgpu::TextureDimension::D2, wgpu::TextureFormat::Rgba16Float);
         let staging = d.create_buffer(&wgpu::BufferDescriptor { label: Some("ambient-staging"), size: STAGING_BYTES, usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let volume_bytes = n as u64 * n as u64 * depth as u64 * 4;
+        let vehicle_overlay_bytes = if overlay { u64::from(n/2) * u64::from(n/2) * u64::from(depth/2) * 4 } else { 0 };
+        let volume_bytes = n as u64 * n as u64 * depth as u64 * 4 + vehicle_overlay_bytes;
         let plane_bytes = (map.w * map.h * 8 * if crate::drawn_ground::on() { 2 } else { 1 }) as u64;
         look.set_ambient_volume(Some(&volume.create_view(&Default::default())), Some(&plane.create_view(&Default::default())));
         let shared = Arc::new(Shared { ctx: Mutex::new(None), pending: Mutex::new(vec![]), cam: Mutex::new(camera), stop: AtomicBool::new(false), in_flight: AtomicUsize::new(0) });
@@ -754,7 +784,7 @@ impl AmbientGpu {
             plane_queued: false,
             plane_bands_left: 0,
             plane_ready: false,
-            stats: AmbientStats { volume_bytes, plane_bytes, plane_blocks: map.blocks().len() as u32, ..Default::default() },
+            stats: AmbientStats { volume_bytes, plane_bytes, vehicle_overlay_bytes, plane_blocks: map.blocks().len() as u32, ..Default::default() },
             said: false,
         };
         let bytes = volume_bytes + plane_bytes + STAGING_BYTES;
@@ -781,7 +811,9 @@ impl AmbientGpu {
     /// `Look.lx[10..11]`.
     pub fn update(&self, renderer: &crate::Renderer, queue: &wgpu::Queue, cam: &Camera) {
         let Some(r) = self.res.get() else { return };
+        if let Some(v) = self.vehicles.get() { v.cancel(); }
         if renderer.look.options.lighting.ambient_volume == 0 {
+            if self.vehicles.get().is_some() { r.state.lock().unwrap().stats.vehicle_active = false; }
             renderer.look.set_lighting_params(LX_AMBIENT, &[[0.0; 4]; 2]);
             renderer.look.set_lighting_params(LX_FLAGS, &[[0.0; 4]]);
             return;
@@ -791,10 +823,29 @@ impl AmbientGpu {
         renderer.look.set_lighting_params(LX_FLAGS, &[[0.0, bounce[0] as f32, bounce[1] as f32, bounce[2] as f32]]);
         self.flush(renderer, queue);
         let mut st = r.state.lock().unwrap();
+        let eye = [cam.eye.x as f64, cam.eye.z as f64];
+        let publish = |st: &mut State| {
+            // the rows: each level's resident rectangle, the plane's corner (inert until its fill has landed).
+            let rect = |l: usize| -> [f32; 2] {
+                if !st.plane_ready || l >= r.levels.len() {
+                    return [0.0, 0.0];
+                }
+                rect_row(resident_rect(st, r.levels[l], l, eye))
+            };
+            let (far, near) = (rect(0), rect(1));
+            // Zero while the plane is loading. An active software pass encodes its window above the ordinary cell value.
+            let vehicle = self.vehicles.get().filter(|_| st.plane_ready)
+                .and_then(|v| v.prepare(renderer, queue, r, cam.eye));
+            st.stats.vehicle_active = vehicle.is_some();
+            let plane_cell = vehicle.unwrap_or(if st.plane_ready { bake::PLANE_CELL_M as f32 } else { 0.0 });
+            let inv_depth = 1.0 / (r.levels.len() * bake::LAYERS * if r.ground { 2 } else { 1 }) as f32;
+            renderer.look.set_lighting_params(LX_AMBIENT, &[[far[0], far[1], near[0], near[1]], [r.map.min[0] as f32, r.map.min[1] as f32, plane_cell, inv_depth]]);
+        };
         if st.frozen {
+            // A frozen static bake never pins a retired actor in the lighting.
+            if self.vehicles.get().is_some() { publish(&mut st); }
             return;
         }
-        let eye = [cam.eye.x as f64, cam.eye.z as f64];
         crate::hitch::try_set(&r.shared.cam, eye);
         drop(st);
         self.write_drawn(queue);
@@ -891,18 +942,7 @@ impl AmbientGpu {
             }
         }
         st.stats.tiles_resident = st.tiles.iter().map(|t| t.values().filter(|s| **s == TileState::Resident).count() as u32).sum();
-        // the rows: each level's resident rectangle, the plane's corner (inert until its fill has landed).
-        let rect = |l: usize| -> [f32; 2] {
-            if !st.plane_ready || l >= r.levels.len() {
-                return [0.0, 0.0];
-            }
-            rect_row(resident_rect(&st, r.levels[l], l, eye))
-        };
-        let (far, near) = (rect(0), rect(1));
-        // the plane's corner and cell (0: not landed, the feature inert), 1 / the volume's depth in layers.
-        let plane_cell = if st.plane_ready { bake::PLANE_CELL_M as f32 } else { 0.0 };
-        let inv_depth = 1.0 / (r.levels.len() * bake::LAYERS * if r.ground { 2 } else { 1 }) as f32;
-        renderer.look.set_lighting_params(LX_AMBIENT, &[[far[0], far[1], near[0], near[1]], [r.map.min[0] as f32, r.map.min[1] as f32, plane_cell, inv_depth]]);
+        publish(&mut st);
         if !st.said && st.plane_ready && st.stats.plane_blocks_done >= st.stats.plane_blocks && st.tiles.iter().zip(&r.levels).all(|(t, l)| t.len() == l.ring * l.ring && t.values().all(|s| *s == TileState::Resident)) {
             st.said = true;
             let s = st.stats;
@@ -1092,7 +1132,8 @@ impl AmbientGpu {
             }
             _ => vec![],
         };
-        let Some(r) = self.res.get().filter(|_| !list.is_empty()) else {
+        let vehicles = self.vehicles.get().filter(|_| look.options.lighting.ambient_volume > 0 && look.options.lighting.rt_gi);
+        let Some(r) = self.res.get().filter(|_| !list.is_empty() || vehicles.is_some_and(|v| v.pending())) else {
             let label = if look.options.lighting.ambient_volume == 0 { "ambient upload (off)" } else { "ambient upload" };
             lighting::empty_span(enc, ts, lighting::Q_AMBIENT_UPLOAD, label);
             return;
@@ -1104,6 +1145,14 @@ impl AmbientGpu {
             });
         }
         Self::record(r, enc, &list);
+        if let Some(v) = vehicles && v.encode(enc, &r.volume) {
+            let mut state = r.state.lock().unwrap();
+            state.stats.vehicle_frames += 1;
+            if state.stats.vehicle_frames == 1 {
+                eprintln!("ambient: non-query vehicle sky visibility active, {} models, {} bytes of overlay and proxy buffers",
+                    v.registered, state.stats.vehicle_overlay_bytes + v.bytes());
+            }
+        }
         if let Some((q, b)) = ts {
             enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ambient upload end"),

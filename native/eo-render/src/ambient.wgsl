@@ -315,6 +315,28 @@ fn amb_ol_on() -> bool {
 // counts (shading normal `n`): with no lower hemisphere and no blocked sky
 // past OL_SKIP_SHARE (an open roof or square seen from above) the street's
 // sky is not read and counts as open.
+// The non-query sky pass publishes an independent 64 m window of
+// four receiver heights in mip one. Both the main camera and secondary
+// views decode the same anchor. A retired feed immediately restores
+// the ordinary plane flag, which never samples a previous frame.
+fn amb_vehicle_share(world: vec3f, ground: f32) -> f32 {
+    let tag = look.lx[11].z - (AMB_PLANE_CELL_M + 1.);
+    let height = world.y - ground;
+    if (!AMB_OL_STREET || AMB_SHADER_LEVELS == 0u || tag < 0. || height < 0. || height >= 4.) {
+        return 1.;
+    }
+    let tile = vec2i(i32(tag) >> 10u, i32(tag) & 1023) - vec2i(512);
+    let cell = world.xz - (vec2f(tile) * 32. - vec2f(16.));
+    if (any(cell < vec2f(.5)) || any(cell > vec2f(63.5))) { return 1.; }
+    let uvw = vec3f(cell * (2. / f32(AMB_VOLUME_TEXELS)),look.lx[11].w);
+    let loss = textureSampleLevel(lx_ambient_volume,sky_rep,uvw,1.);
+    let y = max(height-.5,0.);
+    let i = u32(y);
+    let blocked = mix(loss[i],loss[min(i+1u,3u)],fract(y));
+    let edge = min(cell,vec2f(64.)-cell);
+    return 1. - blocked * clamp(min(min(edge.x,edge.y)-.5,4.-height),0.,1.);
+}
+
 fn amb_sample_ground(world: vec3<f32>, ng: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
 // sf:LIGHT_BALANCE+
     amb_lb_up = ng.y;
@@ -342,7 +364,9 @@ fn amb_sample_ground(world: vec3<f32>, ng: vec3<f32>, n: vec3<f32>) -> vec4<f32>
     for (var pass_i = 0u; pass_i < 2u; pass_i = pass_i + 1u) {
         let s = amb_sample_at(p.xz, cur_h, pl, wf, wn);
         if (pass_i == 0u) {
-            v = s;
+            // Occlude only the available sky. Ground return, sun and
+            // local lights keep their existing independent visibility.
+            v = s * amb_vehicle_share(world,pl.z);
             if (!amb_ol_on()) {
                 break;
             }
