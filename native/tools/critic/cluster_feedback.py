@@ -107,9 +107,29 @@ def load_roster(folder, c):
           "incorrect bank capacity")
     check(r["sample_stride"] == (r["cluster_capacity"] + MAX_SAMPLES - 1)//MAX_SAMPLES,
           "wrong sample stride")
-    check(c["objects"] == objects + len(active) and c["kit_objects"] == len(active),
+    # Legacy captures had only Kit banks and no source field. Modern banks
+    # share one address space, but the renderer counts Kit objects separately.
+    typed = any("source" in a for a in active)
+    assigned = set()
+    owners = set()
+    kits = []
+    for a in active:
+        bank, obj = a["bank"], a["object"]
+        check(type(bank) is int and 0 <= bank < banks and bank not in assigned
+              and type(obj) is int and obj >= 0 and obj not in owners, "duplicate bank or object")
+        check(type(a["first_serial"]) is int and 0 < a["first_serial"] <= c["consumed_serial"],
+              "future bank assignment")
+        check(type(a["clusters"]) is int and 0 < a["clusters"] <= nodes
+              and type(a["pages"]) is int and 0 <= a["pages"] <= slots, "oversized bank")
+        check(not typed or a.get("source") in ("Kit", "Building", "Model", "Landmark"),
+              "unknown bank source")
+        assigned.add(bank)
+        owners.add(obj)
+        if a.get("source", "Kit") == "Kit":
+            kits.append(a)
+    check(c["objects"] == objects + len(active) and c["kit_objects"] == len(kits),
           "object roster mismatch")
-    check(c["kit_tiles"] == len({a["tile"] for a in active}), "tile roster mismatch")
+    check(c["kit_tiles"] == len({a["tile"] for a in kits}), "tile roster mismatch")
     check(c["clusters"] == stat + sum(a["clusters"] for a in active), "cluster roster mismatch")
     check(c["pages"] == pages + sum(a["pages"] for a in active), "page roster mismatch")
 
@@ -129,18 +149,11 @@ def load_roster(folder, c):
     if not static:
         return None
     rows, pinned, sizes = static
-    used_objects = {row[3] for row in rows}
+    check(owners.isdisjoint(row[3] for row in rows), "duplicate static and bank object")
     rows = rows + [None]*(nodes*banks)
     sizes = sizes + [0]*(slots*banks)
-    used_banks = set()
     for a in active:
         bank, obj, key = a["bank"], a["object"], a["cache"]
-        check(0 <= bank < banks and bank not in used_banks and obj not in used_objects,
-              "duplicate kit bank or object")
-        check(a["first_serial"] <= c["consumed_serial"], "future bank assignment")
-        check(0 < a["clusters"] <= nodes and 0 <= a["pages"] <= slots, "oversized bank")
-        used_banks.add(bank)
-        used_objects.add(obj)
         base = folder.parent if folder.is_file() else folder
         local = read(base / "kit", key, 1, a["clusters"], a["pages"])
         if not local:
@@ -293,6 +306,17 @@ def counters(c, mesh, previous, unsupported):
             check(stats[k] >= previous[k], k + " decreased within one clip")
     return stats
 
+
+def reported_peak(error):
+    # ClusterStats multiplies in f32 before rounding to u32 millipixels.
+    # A large projected error may span several millipixels per f32 step.
+    def f32(value):
+        return struct.unpack("<f", struct.pack("<f", value))[0]
+
+    scaled = f32(min(f32(error) * 1000.0, 0xffffffff))
+    return min(math.floor(scaled + 0.5), 0xffffffff) * 0.001
+
+
 def selections(c, mesh, scale, unsupported):
     samples = c.get("visible_samples", c.get("samples", []))
     if not samples:
@@ -319,7 +343,11 @@ def selections(c, mesh, scale, unsupported):
     triangles = source = groups = 0
     splits = set()
     parents = set()
-    kit_start = c.get("roster", {}).get("static_clusters", math.inf)
+    roster = c.get("roster", {})
+    bank_start = roster.get("static_clusters", math.inf)
+    bank_size = roster.get("bank_clusters", 128)
+    banks = {a["bank"]: a for a in roster.get("active", [])}
+    owners = {a["object"] for a in banks.values()}
     kit_count = Counter()
     errors = []
     worst = (0, "")
@@ -340,6 +368,20 @@ def selections(c, mesh, scale, unsupported):
         expect = "pinned" if err == 0 else "coarse" if err <= 1 else "detail"
         observed = "detail" if level in ("fine", "fallback", "split") else level
         check(expect == observed, f"cluster {i} violates 1 px selection rule")
+        # Even a source-only replay without a disk cook has an exact owner
+        # and an exact active cluster range in this frame's bank.
+        kit = False
+        if i >= bank_start:
+            bank, index = divmod(i - bank_start, bank_size)
+            owner = banks.get(bank)
+            check(owner and index < owner["clusters"], "sample for unassigned bank")
+            check(owner["object"] == obj, f"wrong bank object for cluster {i}")
+            kit = owner.get("source", "Kit") == "Kit"
+            if kit and level != "split":
+                kit_count["kit_visible"] += 1
+                kit_count["kit_fine"] += int(level == "fine")
+        else:
+            check(obj not in owners, f"bank object in static cluster {i}")
         if not mesh:
             continue
         check(i < len(mesh[0]) and mesh[0][i] is not None, "sample for unassigned bank")
@@ -365,9 +407,7 @@ def selections(c, mesh, scale, unsupported):
             covered = max(original, row[9], row[11]) // 3
             triangles += drawn
             source += covered
-        if i >= kit_start and level != "split":
-            kit_count["kit_visible"] += 1
-            kit_count["kit_fine"] += int(level == "fine")
+        if kit and level != "split":
             kit_count["kit_triangles"] += drawn
             kit_count["kit_source_triangles"] += covered
         if page == PINNED:
@@ -385,18 +425,22 @@ def selections(c, mesh, scale, unsupported):
     check(not worst[0], "stale or mismatched camera telemetry, " + worst[1])
     check(parents.intersection(seen) <= splits, "parent and child both drawn")
     if full:
+        if roster:
+            for key in ("kit_visible", "kit_fine"):
+                check(kit_count[key] == c[key], "wrong replay count for " + key)
         check(counts["split"] == c.get("groups_refined", 0), "split count mismatch")
         check(counts["fine"] == c["fine"] and counts["fallback"] == c["fallback"],
               "sample/summary count mismatch")
         if "max_error_px" in c:
-            check(abs(max(errors) - c["max_error_px"]) < 0.0006, "peak error mismatch")
+            check(math.isclose(reported_peak(max(errors)), c["max_error_px"], rel_tol=0, abs_tol=1e-9),
+                  "peak error mismatch")
         if mesh:
             check(parents <= splits, "child without refined parent")
             check(groups == c.get("groups_drawn", 0), "group draw count mismatch")
             check(source == c.get("source_triangles", source), "source triangle count mismatch")
             check(triangles == c["triangles"], "triangle count mismatch")
             if "roster" in c:
-                for key in ("kit_visible", "kit_fine", "kit_triangles", "kit_source_triangles"):
+                for key in ("kit_triangles", "kit_source_triangles"):
                     check(kit_count[key] == c[key], "wrong replay count for " + key)
             check(len(requests) == c.get("requested_pages", len(requests)), "page demand mismatch")
             # On a cold update the highest-error requests are the only uploads.

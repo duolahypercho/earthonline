@@ -83,6 +83,62 @@ class Feedback(unittest.TestCase):
     def test_bank_rebase_and_replay(self):
         self.verify()
 
+    def test_mixed_sources_keep_kit_and_total_draws_distinct(self):
+        # One streamed kit and a second bank over the same local topology.
+        # Both contribute to scene counts, only the first to the kit tile.
+        active = self.c["roster"]["active"]
+        active[0]["source"] = "Kit"
+        active.append(dict(active[0], bank=5, object=41, tile=17, source="Model"))
+        self.c.update(objects=2, clusters=4, pages=2, visible=4, fine=2, coarse=2,
+                      triangles=6, resident_pages=2, peak_resident_pages=2,
+                      requested_pages=2, bytes_streamed=48)
+        samples = self.c["visible_samples"]
+        samples.extend([dict(s, id=s["id"] + 256, object=41) for s in samples])
+        mesh = replay.load_roster(self.folder, self.c)
+        replay.counters(self.c, mesh, {}, set())
+        counts, mixed, n = replay.selections(self.c, mesh, lambda lo, hi: 1., set())
+        self.assertEqual((counts["fine"], mixed, n), (2, {23, 41}, 4))
+        self.c["kit_tiles"] = 2
+        with self.assertRaisesRegex(ValueError, "tile roster"):
+            replay.load_roster(self.folder, self.c)
+        self.c.update(kit_tiles=1, kit_objects=2)
+        with self.assertRaisesRegex(ValueError, "object roster"):
+            replay.load_roster(self.folder, self.c)
+
+    def test_missing_cook_keeps_bank_identity_and_count_checks(self):
+        active = self.c["roster"]["active"]
+        active[0].update(source="Landmark", cache=None)
+        self.c.update(kit_objects=0, kit_tiles=0, kit_visible=0, kit_fine=0,
+                      kit_triangles=0, kit_source_triangles=0, kit_parent_triangles=0)
+        self.assertIsNone(replay.load_roster(self.folder, self.c))
+        unsupported = set()
+        replay.selections(self.c, None, None, unsupported)
+        self.assertIn("draw replay", unsupported)
+        self.c["kit_visible"] = 1
+        with self.assertRaisesRegex(ValueError, "kit_visible"):
+            replay.selections(self.c, None, None, set())
+        self.c["kit_visible"] = 0
+        self.c["visible_samples"][0]["object"] = 12
+        with self.assertRaisesRegex(ValueError, "wrong bank object"):
+            replay.selections(self.c, None, None, set())
+        active.append(dict(active[0], bank=2, object=47, source="Building", first_serial=3))
+        with self.assertRaisesRegex(ValueError, "future bank"):
+            replay.load_roster(self.folder, self.c)
+        active[1].update(first_serial=1, source="Unknown")
+        with self.assertRaisesRegex(ValueError, "unknown bank source"):
+            replay.load_roster(self.folder, self.c)
+        active[1].pop("source")
+        with self.assertRaisesRegex(ValueError, "unknown bank source"):
+            replay.load_roster(self.folder, self.c)
+
+    def test_peak_replays_f32_millipixels_and_rejects_one_unit_drift(self):
+        self.c["visible_samples"][0]["error_px"] = 127830.5
+        self.c["max_error_px"] = 127830.496
+        replay.selections(self.c, None, None, set())
+        self.c["max_error_px"] += .001
+        with self.assertRaisesRegex(ValueError, "peak error"):
+            replay.selections(self.c, None, None, set())
+
     def test_refinement_replay_rejects_overlap_and_missing_parent(self):
         # Two child draws share one page with their parent's packet.
         mesh = replay.load_roster(self.folder, self.c)
@@ -93,6 +149,7 @@ class Feedback(unittest.TestCase):
         parent[7] = 4.
         parent[13:] = [0, 2, 12]
         rows[386] = parent
+        self.c["roster"]["active"][0]["clusters"] = 3
         self.c.update(clusters=3, groups_refined=1, source_triangles=4, max_error_px=4.)
         samples = self.c["visible_samples"]
         samples.append(dict(samples[0], id=386, level="split", error_px=4.))
