@@ -868,6 +868,51 @@ pub(crate) fn cache_options(
     (precision, visibility)
 }
 
+/// A disabled device feature alone cannot tell a missing adapter feature
+/// from a backend awaiting native pipeline and submission checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueryFallback {
+    Unsupported,
+    UnverifiedBackend,
+    DeviceDisabled,
+}
+
+impl QueryFallback {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Unsupported => "adapter lacks EXPERIMENTAL_RAY_QUERY",
+            Self::UnverifiedBackend => "adapter advertises inline queries but only Metal is verified for production",
+            Self::DeviceDisabled => "adapter supports inline queries but the device was opened without them",
+        }
+    }
+}
+
+fn query_fallback(backend: wgpu::Backend, adapter: wgpu::Features, enabled: bool) -> Option<QueryFallback> {
+    if enabled {
+        None
+    } else if !adapter.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) {
+        Some(QueryFallback::Unsupported)
+    } else if backend != wgpu::Backend::Metal {
+        Some(QueryFallback::UnverifiedBackend)
+    } else {
+        Some(QueryFallback::DeviceDisabled)
+    }
+}
+
+#[test]
+fn lumen_backend_fallback_distinguishes_capability_from_verification() {
+    use wgpu::Backend::{Dx12, Metal, Vulkan};
+    let queries = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+    for backend in [Metal, Vulkan, Dx12] {
+        assert_eq!(query_fallback(backend, wgpu::Features::empty(), false), Some(QueryFallback::Unsupported));
+    }
+    for backend in [Vulkan, Dx12] {
+        assert_eq!(query_fallback(backend, queries, false), Some(QueryFallback::UnverifiedBackend));
+    }
+    assert_eq!(query_fallback(Metal, queries, false), Some(QueryFallback::DeviceDisabled));
+    assert_eq!(query_fallback(Metal, queries, true), None);
+}
+
 /// Resolve hardware-dependent passes before profiling uploaded materials.
 fn resolve_ray_features(args: &Args, features: &mut eo_render::look::ShaderFeatures, ray_query: bool) {
     if !ray_query && eo_render::room_base::asked() {
@@ -1217,17 +1262,22 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     );
     let shared = crate::live_surfaces::start(&set.materials.names, &profiled);
     materials = &shared;
-    if (args.look.lighting.rt_gi
-        || args.look.lighting.rt_reflect
-        || args.look.lighting.path_trace
-        || args.look.lighting.pt_restir_di
-        || args.look.lighting.sharc
-        || args.look.lighting.restir_gi
-        || args.look.lighting.pt_specular
-        || args.look.lighting.pt_reference)
-        && !ctx.ray_query
+    if let Some(reason) = query_fallback(ctx.info.backend, ctx.adapter_features, ctx.ray_query)
+        && (args.look.lighting.rt_gi
+            || args.look.lighting.rt_reflect
+            || args.look.lighting.path_trace
+            || args.look.lighting.pt_restir_di
+            || args.look.lighting.sharc
+            || args.look.lighting.restir_gi
+            || args.look.lighting.pt_specular
+            || args.look.lighting.pt_reference
+            || args.look.radiance_cache
+            || args.look.restir_di)
     {
-        eprintln!("rt-gi, rt-reflect, path-trace, realtime-pt: off: {} ({:?}) offers no inline ray queries here (Metal with EXPERIMENTAL_RAY_QUERY only); the rig's ambient light and reflections as before", ctx.info.name, ctx.info.backend);
+        eprintln!(
+            "inline ray passes off on {} ({:?}), {}. Using the configured ambient and raster lighting paths (ambient volume level {}, radiance cache requested {}, ReSTIR DI requested {}).",
+            ctx.info.name, ctx.info.backend, reason.reason(), args.look.lighting.ambient_volume, args.look.radiance_cache, args.look.restir_di,
+        );
     }
     if args.look.light_field && !features.light_field {
         eprintln!("light-field: off: needs inline ray queries, --rt-gi and --radiance-cache, and no --path-trace; the play look's indirect light as before");
@@ -1236,18 +1286,6 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // street lamps' glow (eo-sky night_sky.rs); set here, before the lamps are placed below, which
     // measure the glow (eo-render sky.rs `set_lamps_with_registered_prefix`).
     features.night_sky = light.has(light_sw::NIGHT_SKY);
-    if args.look.radiance_cache && !ctx.ray_query {
-        eprintln!(
-            "radiance-cache: off: {} ({:?}) offers no inline ray queries here (Metal with EXPERIMENTAL_RAY_QUERY only); falling back to screen-space GI and ambient volume",
-            ctx.info.name, ctx.info.backend
-        );
-    }
-    if args.look.restir_di && !ctx.ray_query {
-        eprintln!(
-            "restir-di: off: {} ({:?}) offers no inline ray queries here (Metal with EXPERIMENTAL_RAY_QUERY only); falling back to raster local lighting",
-            ctx.info.name, ctx.info.backend
-        );
-    }
     let streetscape_on = eo_street::options::streetscape();
     let streetscape_look = opt_street_switch(
         "streetscape-look",
