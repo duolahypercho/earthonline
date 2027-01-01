@@ -1303,6 +1303,10 @@ impl Session {
         if !std::sync::Arc::ptr_eq(&self.scene.catalog.imported, imported) {
             self.scene.catalog.imported = imported.clone();
         }
+        let screens = &city_sources.0.window_screens;
+        if !std::sync::Arc::ptr_eq(&self.scene.catalog.window_screens, screens) {
+            self.scene.catalog.window_screens = screens.clone();
+        }
         self.scene.presented(frame);
         if let Some(i) = self.drawer.page(&self.scene) {
             self.drawer.pin_selection(&self.scene);

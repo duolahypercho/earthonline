@@ -423,6 +423,14 @@ pub(crate) fn prepare(
         eprintln!("startup: cluster cut boundaries {audit}");
     }
     let active = cooked.page_report.nanite_lod && shared;
+    if crate::last_switch("cluster-view") == Some(true) {
+        for pane in world.window_screens.iter() {
+            if let Some(row) = pane.row {
+                let admitted = active && city && cooked.object_ids.contains(&(row as u32));
+                eprintln!("startup: window screen {} row={row} camera_candidate={admitted}", pane.object);
+            }
+        }
+    }
     cooked.displacement = world.authored.materials.displacement_stats(
         &s.objects, if active { &cooked.object_ids } else { &[] },
     );
