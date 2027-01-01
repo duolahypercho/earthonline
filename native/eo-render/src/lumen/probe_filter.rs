@@ -222,7 +222,9 @@ pub(crate) fn source(trace: &str) -> String {
         ("lp_direction(cell)", "lp_direction(cell)")
     };
     let filter = crate::wgsl!("probe_filter.wgsl").replace("LPF_TABLES", &tables()).replace("LPF_OWN", own).replace("LPF_DIRECTION", direction);
-    format!("{trace}\n{}", crate::gi_contact::filter(crate::room_shared_weights::filter(filter, trace)))
+    let mut filter = crate::gi_contact::filter(crate::room_shared_weights::filter(filter, trace));
+    crate::rt_scene::lumen_evidence::probe::instrument(trace, &mut filter);
+    format!("{trace}\n{filter}")
 }
 
 /// The pass: its pipeline and, per size of the atlas, the second atlas and the

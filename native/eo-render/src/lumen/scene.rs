@@ -54,7 +54,7 @@ use glam::Vec3;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
-use crate::rt_scene::lumen_evidence::{far, groom};
+use crate::rt_scene::lumen_evidence::{far, groom, probe};
 pub(crate) const BINDING: u32 = 21;
 // Append observations after all 136 existing counters, before the aligned header.
 pub(crate) const COUNTER_BYTES: u64 = ((far::START + far::WORDS) * 4) as u64;
@@ -819,7 +819,8 @@ impl SurfaceCache {
             json!({
                 "coverage_by_class":coverage,
                 "gi_contact":crate::gi_contact::evidence::report(&data[464..groom::START * 4]),
-                "groom":groom::report(&data[groom::START * 4..far::START * 4]),
+                "groom":groom::report(&data[groom::START * 4..probe::START * 4]),
+                "probe_filter":probe::report(&data[probe::START * 4..far::START * 4]),
                 "far_field":far::report(&data[far::START * 4..]),
                 "direct_lighting":{"binned_tiles":tiles[0],"unbinned_tiles":tiles[1],
                     "shared_word_reads":tiles[2],"point_word_reads":tiles[3],

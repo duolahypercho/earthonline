@@ -204,6 +204,16 @@ impl Coverage {
                 rows.push(pair(name, &lane["attenuated"], &json!(total), &note));
             }
         }
+        let filter = &c["probe_filter"];
+        if filter["cells"].as_u64().is_some_and(|n| n > 0) {
+            rows.push(pair(
+                "Probe filter",
+                &filter["radiance_changed"],
+                &filter["cells"],
+                &format!("Changed light before gather · {} cells used {} neighbour taps",
+                    filter["shared"], filter["positive_taps"]),
+            ));
+        }
         let final_gather = &s["final_gather"];
         for (label, accepted, fallback) in [
             ("Lite gather", "lite_receivers", "lite_fallback"),
@@ -261,19 +271,21 @@ fn engine_dock_coverage_separates_raster_from_retracing_and_hides_invalidated_co
             "far_field":{"diffuse_probes":{"used":5,"queries":8,"changed":3}},
             "groom":{"screen":{"queries":0,"attenuated":0,"radiance_changed":0,"max_loss":null},
                 "traced":{"queries":14,"attenuated":5,"radiance_changed":2,"max_loss":0.25}},
+            "probe_filter":{"cells":23,"shared":12,"positive_taps":29,"radiance_changed":8},
             "lookups":6,"matched":5}});
     let rows = c.rows();
     assert!(rows.iter().any(|r| r.label == "Card texels" && r.value == "160 traced"));
     assert!(rows.iter().any(|r| r.label == "Far diffuse" && r.value == "3 / 8"));
     assert!(!rows.iter().any(|r| r.label == "Far reflections"));
     let groom = rows.iter().find(|r| r.label == "Hair · traced").unwrap();
+    assert!(rows.iter().any(|r| r.label == "Probe filter" && r.value == "8 / 23"));
     assert_eq!(groom.value, "5 / 14");
     assert_eq!(groom.note.as_deref(), Some("Probe light changed on 2 rays · peak loss 25.0%"));
     assert!(!rows.iter().any(|r| r.label == "Hair · screen"));
     c.sample["cards"]["lifecycle"]["awaiting_sync"] = json!(true);
     let rows = c.rows();
     assert!(rows.iter().any(|r| r.label == "Page state" && r.value == "Awaiting sync"));
-    assert!(!rows.iter().any(|r| matches!(r.label.as_str(), "Card texels" | "Matched lookups" | "Reused pages" | "Far diffuse" | "Hair · traced")));
+    assert!(!rows.iter().any(|r| matches!(r.label.as_str(), "Card texels" | "Matched lookups" | "Reused pages" | "Far diffuse" | "Hair · traced" | "Probe filter")));
 }
 
 #[test]
