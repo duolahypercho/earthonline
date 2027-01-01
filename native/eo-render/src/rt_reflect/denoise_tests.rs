@@ -15,7 +15,7 @@ fn kernels() -> String {
         surface_lighting: true, stable_reflections: true, rt_refine: true,
         ..ShaderFeatures::NONE
     };
-    let src = with_shader_features(features, || crate::look::sf_select(crate::wgsl!("rt_reflect.wgsl")));
+    let src = with_shader_features(features, || crate::look::sf_select(include_str!("../rt_reflect.wgsl")));
     // Bind the same stage textures to a single group. A stationary camera
     // reprojects the plane to its pixel centres. No room or scene edits.
     let bindings = &src[src.find("@group(2) @binding(0) var rr_in_a:").unwrap()..src.find("fn rr_pos(").unwrap()];
