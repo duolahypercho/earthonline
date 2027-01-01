@@ -16,11 +16,7 @@ impl Terrain {
             AmbientGround::Elevation(grid) => Some(grid.meta.cell_size),
             AmbientGround::Flat(_) => None,
         };
-        let cuts = inputs
-            .structures
-            .as_ref()
-            .filter(|_| cell.is_some())
-            .map_or(0, |s| s.terrain_cuts().len());
+        let cuts = cell.map_or(0, |_| inputs.terrain_cuts().count());
         Self {
             cell,
             cuts,

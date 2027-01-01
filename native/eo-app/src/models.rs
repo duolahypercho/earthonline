@@ -1841,7 +1841,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     // the ambient volume (`--ambient-volume`): the sky's visibility baked round the camera and over the city (lighting).
     if args.look.lighting.ambient_volume > 0 {
         let lift = eo_assets::placement::PlacementConstants::load()?.construction_lift_m;
-        let inputs = eo_render::ambient::AmbientInputs::city(world.city.clone(), lift, std::sync::Arc::new(world.elevation.clone()), world.structures.clone(), cache_dir(args), AMBIENT_THREADS);
+        let inputs = eo_render::ambient::AmbientInputs::city(world.city.clone(), lift, std::sync::Arc::new(world.elevation.clone()), world.structures.clone(), world.garage_cuts.clone(), cache_dir(args), AMBIENT_THREADS);
         r.bytes.textures += r.ambient.attach(ctx, &r.look, inputs, [0.0, 0.0]);
     }
     // citywide 2.5D skyline heightfield + horizon sky-vis / bent normal (`--skyline-field` / `--unified-reflect`, group 1 binding 24).

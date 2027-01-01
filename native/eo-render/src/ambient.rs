@@ -141,6 +141,8 @@ pub struct AmbientInputs {
     pub ground: AmbientGround,
     /// The grade-separated roads, with `--structures` (their decks occlude); None without.
     pub structures: Option<Arc<eo_structures::StructureWorld>>,
+    /// Excavations owned by other world systems, independent of the road decks.
+    pub extra_cuts: Option<Arc<eo_structures::cut_ground::CutIndex>>,
     /// Decks besides the structures' (tests).
     pub decks: Vec<bake::DeckPiece>,
     /// The cache root (`--cache`), None with `--no-cache`.
@@ -151,8 +153,16 @@ pub struct AmbientInputs {
 
 impl AmbientInputs {
     /// The loaded city's buildings on its elevation grid, with its structures' decks.
-    pub fn city(city: Arc<eo_data::City>, lift: f64, elevation: Arc<eo_data::ElevationGrid>, structures: Option<Arc<eo_structures::StructureWorld>>, cache_dir: Option<PathBuf>, threads: usize) -> Self {
-        Self { buildings: AmbientBuildings::City(city), lift, ground: AmbientGround::Elevation(elevation), structures, decks: vec![], cache_dir, threads }
+    pub fn city(city: Arc<eo_data::City>, lift: f64, elevation: Arc<eo_data::ElevationGrid>, structures: Option<Arc<eo_structures::StructureWorld>>, extra_cuts: Option<Arc<eo_structures::cut_ground::CutIndex>>, cache_dir: Option<PathBuf>, threads: usize) -> Self {
+        Self { buildings: AmbientBuildings::City(city), lift, ground: AmbientGround::Elevation(elevation), structures, extra_cuts, decks: vec![], cache_dir, threads }
+    }
+
+    // Ignore void markers without a physical floor. In particular, a station
+    // cut may remove a surface without defining a finite receiver below it.
+    fn terrain_cuts(&self) -> impl Iterator<Item = &eo_structures::TerrainCut> {
+        self.structures.iter().flat_map(|s| s.terrain_cuts())
+            .chain(self.extra_cuts.iter().flat_map(|s| s.terrain_cuts()))
+            .filter(|cut| cut.floor.is_finite())
     }
 
     /// Each building's ring and height.
@@ -171,11 +181,9 @@ impl AmbientInputs {
             AmbientBuildings::City(c) => c.buildings.iter().flat_map(|bd| &bd.ring).for_each(|p| add(p[0] as f64, p[1] as f64)),
             AmbientBuildings::Rings(r) => r.iter().flat_map(|(ring, _)| ring).for_each(|p| add(p[0], p[1])),
         }
-        if let Some(structures) = &self.structures {
-            for cut in structures.terrain_cuts() {
-                add(cut.min[0],cut.min[1]);
-                add(cut.max[0],cut.max[1]);
-            }
+        for cut in self.terrain_cuts() {
+            add(cut.min[0], cut.min[1]);
+            add(cut.max[0], cut.max[1]);
         }
         for d in &self.decks {
             add(d.a[0], d.a[1]);
@@ -708,9 +716,9 @@ impl AmbientGpu {
                     decks.extend_from_slice(&inputs.decks);
                     // Keep structural roof placement on the survey. The
                     // lighting reference and its ray grid share the cut floor.
-                    let (ground,ground_digest) = match (&inputs.ground, &inputs.structures) {
-                        (AmbientGround::Elevation(grid), Some(world)) => bake::with_terrain_cuts(
-                            ground,ground_digest,world.terrain_cuts(),grid.meta.cell_size,
+                    let (ground,ground_digest) = match &inputs.ground {
+                        AmbientGround::Elevation(grid) => bake::with_terrain_cuts(
+                            ground, ground_digest, inputs.terrain_cuts(), grid.meta.cell_size,
                         ),
                         _ => (ground,ground_digest),
                     };
@@ -1232,6 +1240,40 @@ fn resident_rect(st: &State, lv: Level, l: usize, eye: [f64; 2]) -> Option<((i32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lumen_heightfield_extra_excavation_without_roads_changes_the_lighting_reference() {
+        let cut = eo_structures::TerrainCut {
+            chain: 1, s0: 0., s1: 32., floor: 2., min: [-8., -16.], max: [8., 16.],
+            ring: vec![[-8., -16.], [8., -16.], [8., 16.], [-8., 16.]],
+            canopy: false, buried_roof: None,
+        };
+        let mut void = cut.clone();
+        void.floor = f64::NEG_INFINITY;
+        void.min[0] = -320.;
+        let mut inputs = AmbientInputs {
+            buildings: AmbientBuildings::Rings(vec![]), lift: 0., ground: AmbientGround::Flat(18.),
+            structures: None, extra_cuts: None, decks: vec![], cache_dir: None, threads: 1,
+        };
+        let sample = |inputs: &AmbientInputs| {
+            let (survey, digest) = inputs.ground();
+            bake::with_terrain_cuts(survey, digest, inputs.terrain_cuts(), 2.)
+        };
+        let (survey, base) = sample(&inputs);
+        assert_eq!(inputs.bounds(), None);
+        let index = |cuts| Some(Arc::new(eo_structures::cut_ground::CutIndex::new(cuts)));
+        inputs.extra_cuts = index(vec![void.clone()]);
+        assert_eq!(sample(&inputs).1, base);
+        inputs.extra_cuts = index(vec![cut.clone(), void]);
+        assert_eq!(inputs.bounds(), Some([-8., -16., 8., 16.]));
+        let (lighting, key) = sample(&inputs);
+        assert_ne!(key, base);
+        assert_eq!(survey.ground(0., 0.), 18.);
+        assert_eq!(lighting.ground(0., 0.), 2.);
+        assert_eq!(lighting.ground(64., 0.), 18.);
+        inputs.extra_cuts = index(vec![cut]);
+        assert_eq!(sample(&inputs).1, key);
+    }
 
     #[test]
     fn tags_and_packing_round_trip() {

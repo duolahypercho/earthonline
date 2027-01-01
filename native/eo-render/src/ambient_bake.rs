@@ -195,16 +195,17 @@ impl Ground for ExcavatedGround {
     }
 }
 
-pub(crate) fn with_terrain_cuts(
-    base: Arc<dyn Ground>, key: [u8;32], cuts: &[eo_structures::TerrainCut], cell: f64,
+pub(crate) fn with_terrain_cuts<'a>(
+    base: Arc<dyn Ground>, key: [u8;32], cuts: impl IntoIterator<Item = &'a eo_structures::TerrainCut>, cell: f64,
 ) -> (Arc<dyn Ground>, [u8;32]) {
+    let cuts: Vec<_> = cuts.into_iter().cloned().collect();
     if cuts.is_empty() { return (base,key); }
     let reach = eo_structures::cut_ground::CUT_REACH_CELLS * cell;
     let mut h = Sha256::new();
     h.update(key);
     h.update(b"terrain-cuts");
     h.update(reach.to_le_bytes());
-    for cut in cuts {
+    for cut in &cuts {
         h.update(cut.chain.to_le_bytes());
         h.update([u8::from(cut.canopy), u8::from(cut.buried_roof.is_some())]);
         for v in [cut.s0,cut.s1,cut.floor,cut.buried_roof.unwrap_or_default(),
@@ -217,7 +218,7 @@ pub(crate) fn with_terrain_cuts(
             h.update(p[1].to_le_bytes());
         }
     }
-    let cuts = eo_structures::cut_ground::CutIndex::new(cuts.to_vec());
+    let cuts = eo_structures::cut_ground::CutIndex::new(cuts);
     (Arc::new(ExcavatedGround {base,cuts,reach}),h.finalize().into())
 }
 

@@ -143,7 +143,7 @@ fn a_canyon_takes_less_sky_light_than_open_ground() {
     let plain = scene(&ctx, 0);
     let lit = scene(&ctx, 1);
     let rings: Vec<(Vec<[f64; 2]>, f64)> = BLOCKS.iter().map(|&(x0, x1)| (vec![[x0 as f64, -80.0], [x1 as f64, -80.0], [x1 as f64, 80.0], [x0 as f64, 80.0]], BLOCK_H as f64)).collect();
-    let inputs = AmbientInputs { buildings: AmbientBuildings::Rings(rings), lift: 0.0, ground: AmbientGround::Flat(0.0), structures: None, decks: vec![], cache_dir: None, threads: 2 };
+    let inputs = AmbientInputs { buildings: AmbientBuildings::Rings(rings), lift: 0.0, ground: AmbientGround::Flat(0.0), structures: None, extra_cuts: None, decks: vec![], cache_dir: None, threads: 2 };
     let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let bytes = lit.ambient.attach(&ctx, &lit.look, inputs, [cam.eye.x as f64, cam.eye.z as f64]);
     assert!(bytes > 0 && lit.ambient.attached());
@@ -218,7 +218,7 @@ fn slab_inputs() -> AmbientInputs {
         let half = 0.5 * (b.z - a.z) as f64;
         DeckPiece { a: [a.x as f64, zc], b: [b.x as f64, zc], half: [half, half], top: [b.y as f64; 2], bottom: [a.y as f64; 2] }
     };
-    AmbientInputs { buildings: AmbientBuildings::Rings(rings), lift: 0.0, ground: AmbientGround::Flat(0.0), structures: None, decks: vec![deck(SLAB), deck(yard_lid())], cache_dir: None, threads: 2 }
+    AmbientInputs { buildings: AmbientBuildings::Rings(rings), lift: 0.0, ground: AmbientGround::Flat(0.0), structures: None, extra_cuts: None, decks: vec![deck(SLAB), deck(yard_lid())], cache_dir: None, threads: 2 }
 }
 
 fn settle(ctx: &GpuContext, frames: &Frames, r: &Renderer, cam: &Camera) {
