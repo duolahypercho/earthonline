@@ -746,6 +746,62 @@ def di_motion_fixture(folder, history):
     save(folder / "road.json", clip)
 
 
+class EditorLampReceipts(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        from earth_perf import lamp_series, proof
+        if __package__:
+            from . import test_lamp_series as wire
+        else:
+            import test_lamp_series as wire
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "capture").mkdir()
+        grid = self.root / "capture/light-grid.json"
+        save(grid, proof.CLIP_LIGHT_GRID)
+        plan = wire.plan()
+        plan["steps"].insert(2, dict(plan["steps"][0], action="move", lamp_position=[0, 4, 3]))
+        args = ("--play --devlogs --scene-light-capture --light-samples --restir-di "
+                "--restir-ordered-proposals --restir-final-visibility --restir-split-direct "
+                "--lamp-pick-fresh --no-lamp-shadow-history").split()
+        save(self.root / "inputs.json", dict(editor_check=True, args=args, commits={"app": "a"*40},
+             lamp_series=plan, clip_light_grid=dict(path="capture/light-grid.json", sha256=check.digest(grid.read_bytes()))))
+        editor = wire.Editor(False)
+        with patch.object(lamp_series.game, "request", editor.request):
+            lamp_series.inspect(self.root / "live", self.root)
+        self.path = self.root / "lamp-series.json"
+
+    def test_matching_cell_needs_the_same_receiver_pose_and_surface(self):
+        def verify():
+            return check.verify_lamp_series(self.root)["frames"]
+        before, on, shifted, walk, off, removed, restored = verify()
+        self.assertEqual([r["sampled_ranks"] for r in [before, on, shifted, walk, off, removed, restored]],
+                         [[], [0], [0], [0], [], [], []])
+        self.assertEqual(on["same_surface_cells"], shifted["same_surface_cells"])
+        self.assertGreater(on["same_surface_cells"][0]["raw_y"], 0)
+        self.assertEqual(walk["same_surface_cells"], [])
+        replace(self.path, lambda run: run["frames"][2]["light_samples"]["di_clip"]["taps"][0].update(
+            surface=[0, 1, 0, 8]))
+        self.assertEqual(verify()[2]["same_surface_cells"], [])
+
+    def test_stale_receiver_lamp_frame_or_ledger_cannot_pass(self):
+        original = self.path.read_bytes()
+        for edit in [lambda r: r["frames"][2].update(sha256="a"*64),
+                     lambda r: r["frames"][2].update(sampled_ranks_at_position=[]),
+                     lambda r: r["frames"][1]["camera"].update(fov_y_deg=42),
+                     lambda r: r["frames"][1]["values"]["object.receiver"].update(yaw=30),
+                     lambda r: r["edits"][1].update(applied={}),
+                     lambda r: r["events"][1].update(actor="other"),
+                     lambda r: r["frames"][1].update(revision="stale-2"),
+                     lambda r: r["frames"][1]["light_samples"]["di_clip"].update(frame=1)]:
+            self.path.write_bytes(original)
+            replace(self.path, edit)
+            with self.assertRaises(ValueError):
+                check.verify_lamp_series(self.root)
+
+
 class MotionLighting(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

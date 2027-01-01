@@ -8,6 +8,7 @@ Use --clip-check for native keyed --play-look --clip reports and --against
 for the same camera sequence with virtual shadow maps explicitly disabled.
 Use --di-clip-check to compare fresh-pick shadow history against the corresponding
 history-off clip at the same shadow-map setting.
+Use --lamp-series to check matched poses and sampled cells in a native editor lamp sequence.
 The command reads the original reports without modifying them and emits JSON.
 """
 import argparse
@@ -1283,6 +1284,92 @@ def verify_motion(folder, against=None):
                       "A changed selected payload is not proof of motion by a persistent lamp. No visual verdict.")
 
 
+def verify_lamp_series(folder, against=None):
+    """Recheck staged light, actor and native frame before comparing sampled cells."""
+    from . import editor_proof, lamp_series, lumen_receipts
+    require(not against, "Use one lamp series with internal controls")
+    root = Path(folder)
+    inputs = json.loads((root / "inputs.json").read_bytes())
+    run = json.loads((root / "lamp-series.json").read_bytes())
+    grid = lumen_receipts.clip_grid(root, inputs)
+    args, commits = inputs["args"], list(inputs["commits"].values())
+    history = flag(args, "lamp-shadow-history")
+    require(grid and inputs["editor_check"] is True and "--play" in args
+            and all(flag(args, k) for k in ("devlogs", "scene-light-capture", "light-samples",
+                    "restir-di", "restir-ordered-proposals", "restir-final-visibility",
+                    "restir-split-direct", "lamp-pick-fresh")) and history is run["history"] and history is not None
+            and len(commits) == 1 and len(commits[0]) == 40 and all(c in "0123456789abcdef" for c in commits[0]),
+            "Missing native lamp series inputs")
+    plan = inputs["lamp_series"]
+    lamp_series.validate(plan)
+    plan = lamp_series.resolve_height(plan, run["floor_y_m"])
+    key, actor, asset = "light." + plan["id"], run["actor"], run["asset"]
+    rows, edits, events = run["frames"], run["edits"], run["events"]
+    require(lamp_series.same_values(plan, run["resolved_plan"]) and lamp_series.person(asset)
+            and plan.get("asset", asset) == asset and run["lamp"] == key and run["receiver"] == lamp_series.RECEIVER
+            and isinstance(actor, str) and actor and len(rows) == len(edits) == len(events) == len(plan["steps"]),
+            "Staged lamp plan, person or history mismatch")
+    editor_proof.check_events(edits, dict(gap=False, events=events))
+    baseline = rows[0]
+    player, camera = baseline["player"], baseline["camera"]
+    require(player["first_person"] is True and xyz(player["feet"]) and player["feet"][1] == run["floor_y_m"]
+            and xyz(camera["eye_m"]) and xyz(camera["forward"]) and finite(camera["fov_y_deg"]),
+            "Expected a fixed first-person camera")
+    session = baseline["revision"].rsplit("-", 1)[0]
+    values = {k: v for k, v in baseline["values"].items() if k != lamp_series.RECEIVER}
+    require(key not in values, "Lamp present before first edit")
+    gaps, captures = set(), []
+    previous = None
+    for i, (action, patch) in enumerate(lamp_series.patches(plan, asset, key)):
+        row, edit = rows[i], edits[i]
+        change = row["change"]
+        require(count(change) and (not i or change > rows[i-1]["change"]) and change == edit["change"]
+                and edit["actor"] == actor and lamp_series.same_values(edit["applied"], patch)
+                and edit["revision"] == f"{session}-{change}" and row["action"] == action
+                and row["camera"] == camera and row["player"] == player and row["viewport"] == lamp_series.SIZE
+                and count(edit["presented_frame"]) and edit["presented_frame"] < row["presented_frame"]
+                and (not i or edit["presented_frame"] > rows[i-1]["presented_frame"]),
+                "Unmatched lamp camera, pose, edit or frame")
+        editor_proof.presented(row, edit["revision"])
+        for field, value in patch.items():
+            if value is None:
+                del values[field]
+            else:
+                values[field] = value
+        require(lamp_series.same_values(row["values"], values), "Stale lamp or person state")
+        name = f"{i:02d}-{action}.png"
+        data = (root / name).read_bytes()
+        require(row["file"] == name and row["sha256"] == digest(data)
+                and data[:24] == b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", *lamp_series.SIZE),
+                "Changed lamp viewport")
+        serial = row["light_samples"]["frame"]
+        step = serial - previous["serial"] if previous else 1
+        require(count(serial) and serial > 0 and step > 0 and row["light_samples"]["di_clip"]["state"] == "measured",
+                "Missing current light sample")
+        previous = motion_frame(row, lamp_series.SIZE, history, previous, step, gaps, uv=grid)
+        sample = dict(action=action, light_samples=row["light_samples"])
+        lamp_series.lamp_support(sample, plan, i, gaps)
+        require(all(row[k] == sample[k] for k in ("lamp_position", "sampled_ranks_at_position",
+                "sampled_ranks_at_prior_positions")), "Stale lamp support")
+        ranks = sample["sampled_ranks_at_position"]
+        same_pose = values.get(lamp_series.RECEIVER) == baseline["values"][lamp_series.RECEIVER]
+        if not i:
+            before = previous["taps"]
+        cells = []
+        if same_pose and len(ranks) == 1:
+            for current, old, tap in zip(previous["taps"], before, row["light_samples"]["di_clip"]["taps"]):
+                if ranks[0] in tap["ranks"] and current["surface"] == old["surface"]:
+                    cells.append(dict(cell=current["cell"], sources=len(tap["ranks"]),
+                                      raw_y=current["current"], baseline_y=old["current"]))
+        captures.append(dict(step=i, action=action, frame=row["presented_frame"], serial=serial,
+                             same_pose=same_pose, lamp=values.get(key), sampled_ranks=ranks,
+                             same_surface_cells=cells))
+    require(sorted(gaps) == run["gaps"], "Lamp evidence gaps differ")
+    return dict(commit=commits[0], asset=asset, camera=camera, frames=captures, gaps=sorted(gaps),
+                scope="Matching pose and sampled surface. Raw DI includes other lamps and cannot identify "
+                      "a winning person pixel, a strand lobe or a fog sample.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
@@ -1290,10 +1377,11 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--atlas-check", action="store_true", help="check local shadow maps from editor captures")
     mode.add_argument("--clip-check", action="store_true", help="check VSM intervals in native play-look clips")
+    mode.add_argument("--lamp-series", action="store_true", help="check a private editor point lamp sequence")
     mode.add_argument("--di-clip-check", action="store_true", help="check ranked lamps and fresh shadow history")
     args = parser.parse_args(argv)
     try:
-        check = (verify_motion if args.di_clip_check else verify_clip if args.clip_check
+        check = (verify_lamp_series if args.lamp_series else verify_motion if args.di_clip_check else verify_clip if args.clip_check
                  else verify_atlas if args.atlas_check else verify)
         print(json.dumps(check(args.report, args.against), indent=2, allow_nan=False))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, IndexError) as exc:
