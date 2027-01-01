@@ -240,6 +240,13 @@ fn people_receiver_receipt(
     }))
 }
 
+// A fixed comparison can deliberately follow either path tracer through
+// the reference limit. Automatic convergence and other shots keep their caps.
+fn fixed_shot_frames(requested: usize, path_trace: bool) -> usize {
+    let limit = if path_trace { eo_render::rt_path_trace::REFERENCE_FRAMES } else { TAA_MAX_FRAMES };
+    requested.clamp(TAA_MIN_FRAMES + 3 * TAA_STEP, limit) / TAA_STEP * TAA_STEP
+}
+
 // A still can first converge at its second read. Fixed captures can
 // only end on the requested step. Never draw an extra frame for a probe.
 fn shot_candidate(frame: usize, fixed: Option<usize>) -> bool {
@@ -1543,8 +1550,14 @@ impl Io<'_> {
         // changes what is left every frame can end the rule a step earlier on one side. With it
         // set the loop draws exactly n frames (rounded to the step, within the limits) and the
         // rule only reports whether the last comparison held.
-        let fixed = std::env::var("EO_SHOT_FRAMES").ok().and_then(|v| v.parse::<usize>().ok())
-            .map(|n| n.clamp(TAA_MIN_FRAMES + 3 * TAA_STEP, TAA_MAX_FRAMES) / TAA_STEP * TAA_STEP);
+        let pt = self.renderer.rt_path_trace();
+        let requested_frames = std::env::var("EO_SHOT_FRAMES").ok().and_then(|v| v.parse::<usize>().ok());
+        let fixed = requested_frames.map(|n| fixed_shot_frames(n, pt.is_some()));
+        let frame_limit = fixed.unwrap_or(if one_camera { ONE_CAMERA_MAX_FRAMES } else { TAA_MAX_FRAMES });
+        let reference_requested = self.args.look.lighting.pt_reference;
+        let observe_path = eo_render::scene_light::enabled()
+            && (pt.is_some() || self.args.look.lighting.path_trace || reference_requested);
+        let mut path_receipt = None;
         let cold_requested = cold_camera_banks_requested();
         if cold_requested {
             anyhow::ensure!(capture_lock() && fixed.is_some()
@@ -1622,6 +1635,10 @@ impl Io<'_> {
             let mut people_paths = [0; 2];
             let mut skin_sample = None;
             let mut lumen_sample = None;
+            let mut path_before = None;
+            if let Some(tracer) = pt.filter(|_| fixed.is_some()) {
+                tracer.begin_fixed_shot();
+            }
             let di = eo_render::restir_di::evidence::Shot::begin(self.renderer, fixed)?;
             let mut atlas_sample = None;
             let img = loop {
@@ -1645,6 +1662,9 @@ impl Io<'_> {
                     };
                     if candidate {
                         self.renderer.prepare_light_field_candidate();
+                        if observe_path {
+                            path_before = pt.map(|p| p.stats().traced_frames);
+                        }
                         if observe_atlas {
                             atlas_sample = Some(eo_render::light_shadow::AtlasCandidate::begin(self.renderer, frames + 1));
                         }
@@ -1751,7 +1771,7 @@ impl Io<'_> {
                         }
                     }
                 }
-                if frames >= fixed.unwrap_or(if one_camera { ONE_CAMERA_MAX_FRAMES } else { TAA_MAX_FRAMES }) {
+                if frames >= frame_limit {
                     break img;
                 }
                 sample = None; // This candidate did not produce the saved image.
@@ -1797,6 +1817,33 @@ impl Io<'_> {
             let uv = self.renderer.light_samples.get().map_or(&[][..], |s| s.sample_coordinates());
             forward_feed = self.renderer.light_field_evidence(self.ctx, uv)?;
             let mut scene_light = super::write_scene_light(self.ctx, self.renderer, png)?;
+            if observe_path {
+                let history = match (pt, path_before) {
+                    (Some(tracer), Some(before)) => tracer.shot_history(self.ctx, before)?,
+                    _ => None,
+                };
+                let status = eo_render::rt_path_trace::reference_status(pt, &self.renderer.look);
+                let reason = if pt.is_none() {
+                    Some("requires path tracing, ray queries and a live traced view")
+                } else if history.is_none() {
+                    Some("no path dispatch for the saved draw")
+                } else if reference_requested && status["active"] != true {
+                    Some("reference tracer inactive for the saved draw")
+                } else if history.as_ref().is_some_and(|h| h["diffuse"]["receivers"] == 0) {
+                    Some("no diffuse receivers in the saved draw")
+                } else if !scene_light["frames_noted"].is_u64() {
+                    Some("no matching linear-light frame")
+                } else {
+                    None
+                };
+                path_receipt = Some(json!({
+                    "shot_frame":frames, "scene_frame":scene_light["frames_noted"],
+                    "requested_frames":requested_frames, "reference_requested":reference_requested,
+                    "sequence_reset":fixed.is_some() && pt.is_some(),
+                    "state":if reason.is_none() { "recorded" } else { "unavailable" },
+                    "reason":reason, "reference":status, "history":history
+                }));
+            }
             if let Some(di) = di {
                 let (mut meta, bytes) = di.read(self.ctx, frames, scene_light["frames_noted"].as_u64())?;
                 let path = png.with_extension("restir.bin");
@@ -1845,8 +1892,11 @@ impl Io<'_> {
             "meter_gap_ev": meter_gap,
             "frames": frames, "fixed_frames": fixed, "converged": converged.is_some(), "by": converged, "rms_8bit": last.0, "share_over_8_levels": last.1,
             "trace_frame_rms_share": trace.iter().map(|t| json!([t.0, (t.1 * 1e3).round() / 1e3, (t.2 * 1e6).round() / 1e6])).collect::<Vec<_>>(),
-            "rule": format!("two frames {TAA_STEP} apart (one jitter cycle) under {TAA_RMS} RMS (8-bit), or the last three such differences within {} % of their mean RMS and half of their mean share of channels more than 8 levels apart; at least {TAA_MIN_FRAMES} and at most {TAA_MAX_FRAMES} frames, the camera still", TAA_STATIONARY * 100.0),
+            "rule": format!("two frames {TAA_STEP} apart (one jitter cycle) under {TAA_RMS} RMS (8-bit), or the last three such differences within {} % of their mean RMS and half of their mean share of channels more than 8 levels apart; at least {TAA_MIN_FRAMES} and at most {frame_limit} frames, the camera still", TAA_STATIONARY * 100.0),
         });
+        if let Some(history) = path_receipt {
+            receipt["path_trace"] = history;
+        }
         if let Some(depth) = lens_depth {
             receipt["face_centre_depth"] = depth;
         }
@@ -4234,6 +4284,21 @@ mod tests {
         }
         assert!(people_receiver_receipt(1, 4, [2, 1], &[1..3], &commands[..3]).is_err());
         assert_eq!(people_receiver_receipt(0, 4, [0, 0], &[], &[]).unwrap()["nonempty_draws"], 0);
+    }
+
+    #[test]
+    fn path_reference_fixed_shots_reach_native_limit_only_for_the_path_tracer() {
+        let limit = eo_render::rt_path_trace::REFERENCE_FRAMES;
+        assert_eq!(fixed_shot_frames(limit, false), TAA_MAX_FRAMES);
+        assert_eq!(fixed_shot_frames(limit, true), 1024);
+        assert_eq!(fixed_shot_frames(usize::MAX, true), limit);
+        assert_eq!(fixed_shot_frames(limit - 1, true), limit - TAA_STEP);
+        for path in [false, true] {
+            assert_eq!(fixed_shot_frames(0, path), 72);
+            assert_eq!(fixed_shot_frames(72, path), 72);
+        }
+        assert!(!shot_candidate(TAA_MAX_FRAMES, Some(limit)));
+        assert!(shot_candidate(limit, Some(limit)));
     }
 
     #[test]
