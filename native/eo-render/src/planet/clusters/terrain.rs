@@ -15,7 +15,7 @@ use wgpu::util::DeviceExt;
 pub(in crate::planet) struct Terrain {
     object: GpuObject,
     pub(super) previews: usize,
-    pub(super) leaves: Vec<Cluster>,
+    pub(in crate::planet) leaves: Vec<Cluster>,
 }
 
 impl Terrain {
