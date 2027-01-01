@@ -33,7 +33,7 @@ fn vs(@location(0) pos: vec3f, @builtin(instance_index) inst: u32,) -> VOut {
 }
 "#;
 
-fn fixture(d: &wgpu::Device, atomic64: bool) -> (Raster, Buffer, Buffer) {
+fn fixture(d: &wgpu::Device, atomic64: bool, cut: Option<u32>) -> (Raster, Buffer, Buffer) {
     let mut commands = vec![0u32, 1, 3, 4, 5]; // cluster to first slot
     let first = (commands.len() * 4) as u64;
     let mut vertices = Vec::new();
@@ -56,6 +56,13 @@ fn fixture(d: &wgpu::Device, atomic64: bool) -> (Raster, Buffer, Buffer) {
         };
         triangle(left);
         indices.extend([0u32, 1, 2]);
+        if slot == 0
+            && let Some(count) = cut
+        {
+            // All four possible cuts share the same visible primitive.
+            // Degenerate triangles supply the remainder of the draw.
+            indices.extend(vec![0; 3 * (count as usize - 1)]);
+        }
         if slot == 1 {
             // Keep the last valid primitive at index 127. Its first
             // overlapping neighbour in slot 2 starts at triangle 128.
@@ -73,7 +80,25 @@ fn fixture(d: &wgpu::Device, atomic64: bool) -> (Raster, Buffer, Buffer) {
             usage,
         })
     };
-    let words = material_table(&SLOTS, |c| if c == 1 { [64, 129] } else { [1, 0] }).unwrap();
+    let mut words = material_table(&SLOTS, |c| match c {
+        0 if cut.is_some() => [4, 0],
+        1 => [64, 129],
+        _ => [1, 0],
+    })
+    .unwrap();
+    if cut.is_some() {
+        use crate::cluster_geometry::{MISSING, submission::displacement::tag_patch_materials};
+        use bytemuck::Zeroable;
+        let mut clusters = [Cluster::zeroed(); 5];
+        clusters[0] = Cluster {
+            object_id: SLOTS[0][0],
+            page: MISSING,
+            fine_first: MISSING,
+            coarse_count: 12,
+            ..Cluster::zeroed()
+        };
+        tag_patch_materials(&SLOTS, &clusters, &mut words).unwrap();
+    }
     let raster = Raster {
         commands: buffer(
             bytemuck::cast_slice(&commands),
@@ -93,6 +118,37 @@ fn fixture(d: &wgpu::Device, atomic64: bool) -> (Raster, Buffer, Buffer) {
         buffer(bytemuck::cast_slice(&vertices), Usage::VERTEX),
         buffer(bytemuck::cast_slice(&indices), Usage::INDEX),
     )
+}
+
+#[test]
+fn nanite_displacement_patch_material_tags_only_checked_source_ranges() {
+    use crate::cluster_geometry::{MISSING, submission::displacement::tag_patch_materials};
+    use bytemuck::Zeroable;
+    let slots: Vec<_> = (0..70).map(|i| [i, 800 + i, i, 0]).collect();
+    let mut clusters = [Cluster::zeroed(); 70];
+    let mut words = material_table(&slots, |_| [128, 0]).unwrap();
+    let ordinary = words.clone();
+    let mut patch = Cluster {
+        object_id: 69,
+        coarse_count: 384,
+        page: MISSING,
+        fine_first: MISSING,
+        ..Cluster::zeroed()
+    };
+    clusters[69] = patch;
+    tag_patch_materials(&slots, &clusters, &mut words).unwrap();
+    let at = 4 * 69;
+    assert_eq!(words[at + 3], 0x8000_0080);
+    words[at + 3] = 0;
+    assert_eq!(words, ordinary);
+    let mut malformed = words.clone();
+    malformed[at + 1] ^= 1;
+    assert!(tag_patch_materials(&slots, &clusters, &mut malformed).is_none());
+    for count in [0, 13, 372, 396] {
+        patch.coarse_count = count;
+        clusters[69] = patch;
+        assert!(tag_patch_materials(&slots, &clusters, &mut words).is_none());
+    }
 }
 
 #[test]
@@ -129,9 +185,9 @@ fn expected(x: u32, y: u32, hidden: bool) -> [u32; 2] {
     hit
 }
 
-fn check(ctx: &GpuContext, wide: bool) {
+fn check(ctx: &GpuContext, wide: bool, cut: Option<u32>) {
     let d = &ctx.device;
-    let (raster, vb, ib) = fixture(d, wide);
+    let (raster, vb, ib) = fixture(d, wide, cut);
     let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
         entries: &[],
@@ -247,9 +303,13 @@ fn nanite_hardware_visibility_resolves_odd_viewport_on_gpu() {
         eprintln!("SKIP Nanite visibility: fragment storage or primitive index unavailable");
         return;
     }
-    check(&ctx, false);
+    check(&ctx, false, None);
+    for n in 1..=4 {
+        check(&ctx, false, Some(n));
+    }
     if ctx.device.features().contains(ATOMIC64) {
-        check(&ctx, true);
+        check(&ctx, true, None);
+        check(&ctx, true, Some(2));
     } else {
         eprintln!("SKIP 64-bit Nanite visibility: buffer atomic max unavailable");
     }

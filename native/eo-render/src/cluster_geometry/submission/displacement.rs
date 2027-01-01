@@ -3,7 +3,7 @@
 //! supplies the camera with edge-compatible, view-dependent patch cuts.
 use crate::{
     authored::{F_UV0_MAPS, GpuMaterial},
-    cluster_geometry::{CLUSTER_TRIANGLES, Cooked, MISSING},
+    cluster_geometry::{CLUSTER_TRIANGLES, Cluster, Cooked, MISSING, nanite_pages::materials},
     scene::{GpuObject, Vertex},
 };
 use eo_assets::{kit::BakedMaps, park_models::ParkAssetMesh};
@@ -140,7 +140,7 @@ pub(crate) fn dice(
         }
     }
     while steps > 1 {
-        indices = subdivide(&indices, |a,b| {
+        indices = subdivide(&indices, |a, b| {
             let (l, r) = (a as usize, b as usize);
             let index = u32::try_from(points.len()).ok()?;
             points.push((points[l] + points[r]) * 0.5);
@@ -348,6 +348,45 @@ fn install_chart(
     }
     mesh.displacement.adaptive_charts += 1;
     mesh.displacement.adaptive_patches += records.len() as u32;
+    Some(())
+}
+
+/// An adaptive leaf has no second cut stored in the palette. Its single
+/// material covers the complete quartet and every edge-compatible cut of
+/// it. Mark only these headers, after validating the original material and
+/// the complete immutable source length. Never tag a normal short draw.
+pub(crate) fn tag_patch_materials(
+    slots: &[[u32; 4]],
+    clusters: &[Cluster],
+    words: &mut [u32],
+) -> Option<()> {
+    for (i, &[object, material, id, skip]) in slots.iter().enumerate() {
+        let c = clusters.get(id as usize)?;
+        if c.page != MISSING || c.fine_first != MISSING || c.children != 0 {
+            continue;
+        }
+        if c.object_id != object
+            || c.parent != 0
+            || c.fine_count != 0
+            || skip != 0
+            || !c.coarse_count.is_multiple_of(12)
+        {
+            return None;
+        }
+        let at = i * 4;
+        let [palette, coarse, fine, count]: [u32; 4] = words.get(at..at + 4)?.try_into().ok()?;
+        let max = c.coarse_count / 3;
+        let local = coarse & 63;
+        if fine != MISSING
+            || count != 0
+            || materials::single(local, max)? != coarse
+            || (palette as usize) < 4 * slots.len()
+            || words.get(palette.checked_add(local)? as usize) != Some(&material)
+        {
+            return None;
+        }
+        words[at + 3] = 0x8000_0000 | max;
+    }
     Some(())
 }
 
