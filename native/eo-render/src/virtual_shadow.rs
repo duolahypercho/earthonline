@@ -19,7 +19,8 @@ const BIN_BYTES: u64 = 48;
 // Receiver histogram indexed by fine, coarse, static depth, posed depth,
 // and overflow bits. The same 8x8 sample can qualify at both levels.
 const SAMPLE_BINS: usize = 32;
-const REQUEST_WORDS: usize = ALL_CELLS + SAMPLE_BINS;
+const CLIP_COUNTS: usize = ALL_CELLS + SAMPLE_BINS;
+const REQUEST_WORDS: usize = CLIP_COUNTS + 2; // clipmap address reads and repeats
 const REQUEST_BYTES: u64 = REQUEST_WORDS as u64 * 4;
 pub(crate) const VIEW_COUNT: u64 = SLOTS as u64;
 pub(crate) const TABLE_ROWS: usize = residency::ROWS;
@@ -96,6 +97,7 @@ struct Receipt {
     ticket: Ticket,
     votes: [u32; ALL_CELLS],
     samples: [u32; SAMPLE_BINS],
+    clip_reads: [u32; 2],
     commands: [u32; SLOTS],
     terrain: u32,
 }
@@ -121,6 +123,9 @@ impl Receipt {
             "static_depth": count(4),
             "posed_depth": count(8),
             "overflow": count(16),
+            "clipmap_address_reads": self.clip_reads[0],
+            "clipmap_repeated_reads": self.clip_reads[1],
+            "scope": "Unbiased depth feedback. Fine is the requested level, coarse includes fallback levels. Reads count sampled page addresses before PCF.",
         })
     }
 }
@@ -131,6 +136,7 @@ struct EncodedTable {
     serial: u64,
     source_epoch: u64,
     table: residency::Table,
+    clip: Option<residency::ClipTable>,
     mapped: usize,
     feedback_recorded: Option<bool>,
 }
@@ -141,20 +147,22 @@ impl EncodedTable {
             serial,
             source_epoch,
             table: plan.table,
+            clip: (plan.table[0][2] == residency::CLIP_SPANS[0]).then_some(plan.clip),
             mapped: plan.pages.len(),
             feedback_recorded: None,
         }
     }
 
-    // Decode the exact nibble order of lk_virtual_page. Cells 0..63 are
-    // fine, 64..127 coarse. Both cell indices and slots start at zero.
+    // Decode the exact nibble order of lk_virtual_page. Each level has
+    // 64 cells. Both cell indices and slots start at zero.
     fn pairs(&self) -> Option<Vec<[usize; 2]>> {
         if !(1..=SLOTS).contains(&self.mapped) {
             return None;
         }
         let mut pairs = Vec::with_capacity(self.mapped);
         let mut used = 0u32;
-        for (word, &value) in self.table[4..].iter().flatten().enumerate() {
+        let words = self.clip.as_ref().map_or(&self.table[4..], |rows| &rows[3..]);
+        for (word, &value) in words.iter().flatten().enumerate() {
             if f32::from(value as u16) != value {
                 return None;
             }
@@ -193,6 +201,7 @@ struct Totals {
     atlas_clears: u64,
     receipts: u64,
     samples: [u64; SAMPLE_BINS],
+    clip_reads: [u64; 2],
 }
 
 impl Totals {
@@ -209,7 +218,8 @@ impl Totals {
             "clear_draws":self.clear_draws, "atlas_clears":self.atlas_clears,
             "static_reuse":self.mapped-self.static_redraws, "posed_redraws":self.mapped,
             "receipts":self.receipts, "depth_samples":{"stride":8, "candidates":candidates,
-                "mapped":hits, "misses":candidates-hits, "overflow":count(16)},
+                "mapped":hits, "misses":candidates-hits, "overflow":count(16),
+                "clipmap_address_reads":self.clip_reads[0], "clipmap_repeated_reads":self.clip_reads[1]},
             "scope":"Cumulative since atlas creation, including warmup. Page requests include C0 exclusions. Depth samples use returned GPU feedback only."
         })
     }
@@ -289,13 +299,17 @@ impl State {
             }
         }
         self.totals.receipts += 1;
-        for (n, &value) in self.totals.samples.iter_mut().zip(&words[ALL_CELLS..REQUEST_WORDS]) {
+        for (n, &value) in self.totals.samples.iter_mut().zip(&words[ALL_CELLS..CLIP_COUNTS]) {
+            *n += u64::from(value);
+        }
+        for (n, &value) in self.totals.clip_reads.iter_mut().zip(&words[CLIP_COUNTS..REQUEST_WORDS]) {
             *n += u64::from(value);
         }
         self.last = Some(Receipt {
             ticket,
             votes: words[..ALL_CELLS].try_into().unwrap(),
-            samples: words[ALL_CELLS..REQUEST_WORDS].try_into().unwrap(),
+            samples: words[ALL_CELLS..CLIP_COUNTS].try_into().unwrap(),
+            clip_reads: words[CLIP_COUNTS..REQUEST_WORDS].try_into().unwrap(),
             commands: words[REQUEST_WORDS..REQUEST_WORDS + SLOTS].try_into().unwrap(),
             terrain: words[REQUEST_WORDS + SLOTS + 1] & 0xff,
         });
@@ -312,7 +326,14 @@ impl State {
             return None;
         }
         let origin = frame.origin();
-        if origin.iter().take(2).flatten().enumerate().any(|(i, &v)| encoded.table[3][i] != v as f32) {
+        let uploaded = match (&encoded.clip, frame.clip) {
+            (Some(rows), true) => &rows[..3],
+            (None, false) => &encoded.table[3..4],
+            _ => return None,
+        };
+        if origin[..frame.spans().len()].iter().flatten().zip(uploaded.iter().flatten())
+            .any(|(&v, &sent)| sent != v as f32)
+        {
             return None;
         }
         let pairs = encoded.pairs()?;
@@ -548,8 +569,13 @@ impl Renderer {
         };
         let reported = !stale && !pages.stats.is_null();
         stats["totals"] = pages.totals.report(pages.cache.held());
-        stats["c0_table"] = pages.table_status(maps.owner, epoch)
-            .unwrap_or(serde_json::Value::Null);
+        let table = pages.table_status(maps.owner, epoch).unwrap_or(serde_json::Value::Null);
+        stats["c0_table"] = serde_json::Value::Null;
+        if pages.current.is_some_and(|f| f.clip) {
+            stats["clipmap_table"] = table;
+        } else {
+            stats["c0_table"] = table;
+        }
         // These are the bins for one completed submission, never the
         // current page table. Kept static pages do not submit new commands.
         stats["caster_feedback"] = pages.hints().filter(|_| reported).map(|r| serde_json::json!({
@@ -703,8 +729,7 @@ impl Renderer {
         for (row, rows) in page_rows(&plan, frame.clip) {
             self.queue.write_buffer(self.look.look_buffer(), (look::LOOK_LX_OFFSET + 16 * row) as u64, bytemuck::cast_slice(rows));
         }
-        // (the lab's page status reads the two-level rows)
-        st.encoded = (!plan.pages.is_empty() && !frame.clip).then(|| EncodedTable::new(serial, source_epoch, &plan));
+        st.encoded = (!plan.pages.is_empty()).then(|| EncodedTable::new(serial, source_epoch, &plan));
         let redraws = plan.pages.iter().filter(|p| p.redraw).count();
         if redraws > 0 {
             crate::cache_log::note("sun_pages", "drawn", redraws as u64);
@@ -759,6 +784,9 @@ impl Renderer {
             "depth_samples":hints.as_ref().map(Receipt::depth_samples),
             "last_overflow_pages":hints.map_or(0, |_| st.overflow.count_ones()),
             "prepare_us":start.elapsed().as_micros() as u64});
+        st.stats["layout"] = (if frame.clip { "clipmap" } else { "two_level" }).into();
+        st.stats["levels"] = frame.spans().len().into();
+        st.stats["static_reuse"] = (plan.pages.len() - redraws).into();
         drop(state);
         enc.clear_buffer(&maps.bins, 0, None);
         if plan.pages.is_empty() {
@@ -1244,6 +1272,18 @@ mod tests {
                     assert!(plan.pages.iter().any(|p| p.cell == cell && p.slot + 1 == address as usize));
                 }
                 assert_eq!(slots, (1 << SLOTS) - 1);
+                let mut table = EncodedTable::new(state.frame, 1, &plan);
+                table.feedback_recorded = Some(true);
+                state.current = Some(frame);
+                state.encoded = Some(table);
+                let status = state.table_status(21, 1).unwrap();
+                let mut pairs: Vec<_> = plan.pages.iter().map(|p| [p.cell, p.slot]).collect();
+                pairs.sort_unstable();
+                assert_eq!(status["cell_slots"], serde_json::json!(pairs));
+                assert_eq!(status["origin"], serde_json::json!(frame.origin()));
+                assert!(state.table_status(21, 2).is_none(), "changed source");
+                state.encoded.as_mut().unwrap().clip.as_mut().unwrap()[2][3] += 1.;
+                assert!(state.table_status(21, 1).is_none(), "stale last-level origin");
                 redraws.push(plan.pages.iter().filter(|p| p.redraw).count());
             }
             let delayed = ticket(state.begin_frame(Some(turned)), turned);
@@ -1501,6 +1541,15 @@ mod tests {
         split: f32,
         clip_x: f32,
         texel: f32,
+        clip: Option<ClipProbe>,
+    }
+
+    #[derive(Clone, Copy)]
+    struct ClipProbe {
+        t: f32,
+        resident: u32,
+        overflow: u32,
+        outside: u32,
     }
 
     // Dispatch the production feedback shader with one opaque depth sample.
@@ -1565,6 +1614,9 @@ mod tests {
             rows[at("cascade_vp") + 3] = [p.clip_x, 0., 0.5, 1.];
             rows[at("cascade_split")][0] = p.split;
             rows[at("cascade_bias")][2] = p.texel;
+            if let Some(c) = p.clip {
+                rows[at("ao_params")][1] = 1.5 * c.t.exp2() / (8. * 24.);
+            }
             let lx = &mut rows[at("lx")..];
             lx[59] = [32., 0., 6., 12.];
             lx[60] = [0., 1., 0., 8.];
@@ -1572,6 +1624,18 @@ mod tests {
             lx[62] = [-4.; 4];
             lx[65][1] = 1.;
             lx[69][1] = 2.;
+            if let Some(c) = p.clip {
+                lx[59] = [32., f32::from_bits(c.overflow), 1.5, 3.];
+                for level in 0..6 {
+                    let offset = 2 * (level % 2);
+                    let origin = if c.outside & (1 << level) != 0 { 1. } else { -4. };
+                    lx[85 + level / 2][offset..offset + 2].fill(origin);
+                    if c.resident & (1 << level) != 0 {
+                        // Cell 36 of every level uses slot equal to its level.
+                        lx[88 + 4 * level + 2][1] = (level + 1) as f32;
+                    }
+                }
+            }
             let uniform = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None, contents: bytemuck::cast_slice(&rows), usage: wgpu::BufferUsages::UNIFORM,
             });
@@ -1600,7 +1664,7 @@ mod tests {
     #[test]
     #[ignore = "requires a local GPU and real directional feedback shader"]
     fn vsm_receiver_votes_exclude_unsampleable_pages_gpu() {
-        let base = DepthProbe { strength: 1., split: 9., clip_x: 0., texel: 0.51 };
+        let base = DepthProbe { strength: 1., split: 9., clip_x: 0., texel: 0.51, clip: None };
         let results = receiver_feedback(&[
             base, DepthProbe { texel: 0.5, ..base }, DepthProbe { texel: 0.25, ..base },
             DepthProbe { strength: 0., ..base }, DepthProbe { split: 7., ..base },
@@ -1615,6 +1679,57 @@ mod tests {
             if i < 3 { assert_eq!(samples[[15, 13, 0][i]], 1); }
         }
         eprintln!("receiver votes 2,1,0,0,0,0 across texel limits, no sun, C0 split and edge guard");
+    }
+
+    #[test]
+    #[ignore = "requires a local GPU and real directional feedback shader"]
+    fn vsm_clipmap_feedback_counts_handoffs_and_fallback_gpu() {
+        let probe = |t, resident, overflow, outside| DepthProbe {
+            strength: 1., split: 9., clip_x: 0., texel: 3.,
+            clip: Some(ClipProbe { t, resident, overflow, outside }),
+        };
+        // The fractional footprint requests level one. A blend also wants
+        // level two. Missing addresses can resolve at any coarser level.
+        let results = receiver_feedback(&[
+            probe(0.9, 6, 0, 0), // both
+            probe(0.9, 4, 0, 2), // fine window outside: one coarser vote
+            probe(0.9, 4, 0, 0), // fine unmapped
+            probe(0.9, 6, 2, 0), // fine overflowed
+            probe(0.9, 0, 0, 0), // all absent
+            probe(0.4, 6, 0, 0), // single level
+            probe(0.4, 4, 0, 0), // single request, fallback hit
+            DepthProbe { texel: 0.125, ..probe(0.9, 6, 0, 0) }, // C0 as good
+            probe(0.9, 32, 0, 0), // last level
+        ]);
+        let mut state = State::default();
+        let frame = Frame { clip: true, ..view() };
+        let expected = [
+            (1, 1, 15, 2), (0, 1, 14, 1), (1, 1, 14, 2), (1, 1, 30, 2),
+            (1, 1, 0, 5), (1, 0, 13, 1), (1, 0, 14, 2), (0, 0, 0, 0), (1, 1, 14, 5),
+        ];
+        assert_eq!(results.len(), expected.len());
+        for (i, (words, (fine, coarse, mask, reads))) in results.iter().zip(expected).enumerate() {
+            assert_eq!((words[100], words[164]), (fine, coarse), "case {i}");
+            assert_eq!(words[..ALL_CELLS].iter().sum::<u32>(), fine + coarse, "case {i}");
+            assert_eq!(words[ALL_CELLS..CLIP_COUNTS].iter().sum::<u32>(), 1);
+            assert_eq!(words[ALL_CELLS + mask], 1, "case {i}");
+            assert_eq!(&words[CLIP_COUNTS..], &[reads, 0], "case {i}");
+            let mut feedback = votes(0, 0);
+            feedback[..REQUEST_WORDS].copy_from_slice(words);
+            let serial = state.begin_frame(Some(frame));
+            state.receive(ticket(serial, frame), &feedback);
+            let samples = state.last.as_ref().unwrap().depth_samples();
+            assert_eq!(samples["clipmap_address_reads"], reads);
+            assert_eq!(samples["clipmap_repeated_reads"], 0);
+        }
+        let totals = state.totals.report(0);
+        let samples = &totals["depth_samples"];
+        assert_eq!(samples["mapped"], 7);
+        assert_eq!(samples["misses"], 2);
+        assert_eq!(samples["overflow"], 1);
+        assert_eq!(samples["clipmap_address_reads"], 20);
+        assert_eq!(samples["clipmap_repeated_reads"], 0);
+        eprintln!("clipmap feedback over nine probes: {samples}");
     }
 
     #[test]
@@ -1678,6 +1793,7 @@ mod tests {
             },
             votes: [0; ALL_CELLS],
             samples,
+            clip_reads: [0; 2],
             commands: [0; SLOTS],
             terrain: 0,
         };
