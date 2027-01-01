@@ -12,7 +12,7 @@ const PITCH: u32 = 256;
 const BYTES: u64 = (SIDE * PITCH) as u64;
 // Raster + six G-buffer views + two reflection inputs + three GI
 // inputs + composite, scene, resolved and display. Cache-only omits GI.
-// Optional wall probes also capture two sun inputs and the standalone DI input.
+// Scene or wall probes include one DI input. Wall probes also capture two sun inputs.
 // Preserve the original layout, including both AO banks. The optional
 // tail follows AO and adds room for five sun, four lens and one depth view.
 const MAX_LAYERS: usize = 19;
@@ -321,6 +321,17 @@ impl Samples {
         enc.copy_buffer_to_buffer(state, 0, &self.buffer, 0, crate::cine_post::CAM_STATE_BYTES);
         self.frame.lock().unwrap().camera = true;
     }
+    pub(crate) fn capture_di(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        view: Option<&wgpu::TextureView>,
+        scene_capture: bool,
+    ) {
+        if (scene_capture || self.wall_diagnostics()) && let Some(view) = view {
+            self.capture(enc, "restir_diffuse", view);
+        }
+    }
+
     pub(crate) fn capture(
         &self,
         enc: &mut wgpu::CommandEncoder,
@@ -497,6 +508,40 @@ mod tests {
         rows[8][1] = f32::NAN;
         bytes[SUN as usize..].copy_from_slice(bytemuck::cast_slice(&rows));
         assert!(sun_values(&bytes, 31, false, false).is_err());
+    }
+
+    #[test]
+    fn light_samples_di_follows_the_current_scene_draw_without_wall_taps_gpu() {
+        let opts = crate::GpuOptions::default();
+        let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).unwrap();
+        let device = &ctx.device;
+        let mut samples = Samples::new(device, vec![[0.5, 0.5]]).unwrap();
+        samples.wall_taps = false;
+        let size = wgpu::Extent3d { width: 2, height: 2, depth_or_array_layers: 1 };
+        let src = device.create_texture(&wgpu::TextureDescriptor {
+            label: None, size, mip_level_count: 1, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format: F::Rgba16Float, view_formats: &[],
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        });
+        let color = [0x4000u16, 0x3c00, 0x3800, 0x3c00];
+        ctx.queue.write_texture(src.as_image_copy(), bytemuck::cast_slice(&[color; 4]),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(16), rows_per_image: None }, size);
+        let view = src.create_view(&Default::default());
+        for (scene, current) in [(true, true), (true, false), (false, true)] {
+            samples.begin();
+            let mut enc = device.create_command_encoder(&Default::default());
+            samples.capture(&mut enc, "raster", &view);
+            samples.capture_di(&mut enc, current.then_some(&view), scene);
+            ctx.queue.submit([enc.finish()]);
+            let result = samples.read(&ctx).unwrap();
+            let layers = result["layers"].as_object().unwrap();
+            assert_eq!(layers.contains_key("restir_diffuse"), scene && current);
+            if scene && current {
+                let patch = &layers["restir_diffuse"]["patches"][0];
+                assert_eq!(patch["rgba"], json!([2.0, 1.0, 0.5, 1.0]));
+                assert!(patch.get("wall_grid").is_none());
+            }
+        }
     }
 
     #[test]

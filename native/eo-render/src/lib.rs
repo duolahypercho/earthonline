@@ -6786,8 +6786,8 @@ impl Renderer {
                 st.pass.record_receivers(frame_idx, prop_receivers.get(), car_receivers.get(), people_drawn.get(), refl_in.is_some());
                 Some(st.pass.view().clone())
             });
-            if let (Some(m), Some(view)) = (samples, restir_view.as_ref()) && m.wall_diagnostics() {
-                m.capture(enc, "restir_diffuse", view);
+            if let Some(m) = samples {
+                m.capture_di(enc, restir_view.as_ref(), scene_light::enabled());
             }
             if restir_view.is_none() {
                 // No camera or an unavailable G-buffer bypasses encode.
