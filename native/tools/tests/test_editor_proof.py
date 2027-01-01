@@ -172,14 +172,19 @@ class EditorProofTests(unittest.TestCase):
                     self.assertFalse(target.is_symlink())
                     self.assertLess(time.time() - json.loads(source.read_text())["time"], 15)
                     task_feed.publish(base, dict(time=time.time(), tasks=[dict(seq=2)]))
+                rows = [dict(label="In progress")]
+                # The first stale warning still has the previous frame's rows.
+                if stale and frame > 2:
+                    rows.insert(0, dict(label="Task service", value="Stale"))
                 return dict(presented_frame=frame, editor_panel=dict(
-                    title="Tasks", rows=[dict(label="In progress")], task_seq=snap["tasks"][0]["seq"],
+                    title="Tasks", rows=rows, task_seq=snap["tasks"][0]["seq"],
                     warning="Task feed stale" if stale else None))
 
             editor_proof.check_feed(live, base, status)
             self.assertTrue(target.is_symlink())
             events = json.loads((base / "editor-feed.json").read_text())
             self.assertEqual([e["seq"] for e in events], [1, 1, 2])
+            self.assertEqual([e["frame"] for e in events], [1, 3, 4])
 
     def test_reject_stale_missing_or_invalid_presentation(self):
         row = dict(revision="play-4", presented_revision="play-4", presented_frame=42)

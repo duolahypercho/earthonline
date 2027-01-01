@@ -1215,9 +1215,6 @@ impl Session {
             self.drawer.pin_selection(&self.scene);
             let page = PAGES[i].0;
             self.diagnostics.presented(&self.stats, renderer, page == "Technology", frame, self.scene.version);
-            if matches!(page, "Tasks" | "Activity" | "Sessions") {
-                self.work.update(&self.dir);
-            }
             if page == "Renderer" {
                 self.drawer.launch.refresh(&self.dir, || crate::flags::rendering(renderer, &self.scene.catalog.models));
             }
@@ -1414,6 +1411,13 @@ impl Session {
             if let Some(w) = self.walk.as_mut() {
                 w.handoff(&p.request.command, frame, delivered && Instant::now() < p.request.deadline);
             }
+        }
+        // The task sequence in a reply belongs to the rows in this frame.
+        // Consume the next journal snapshot only after handing off all replies.
+        if let Some(i) = self.drawer.page(&self.scene)
+            && matches!(PAGES[i].0, "Tasks" | "Activity" | "Sessions")
+        {
+            self.work.update(&self.dir);
         }
         // Keep streaming and presenting while the private proof waits for
         // both feeds. Use one startup deadline and keep the RPC timeout.

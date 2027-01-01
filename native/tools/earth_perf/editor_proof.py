@@ -83,7 +83,9 @@ def check_feed(live, report, status):
             reply = status()
             panel = reply.get("editor_panel") or {}
             warning = panel.get("warning") or ""
+            service = [r.get("value") for r in panel.get("rows", []) if r["label"] == "Task service"]
             if (panel.get("title") == "Tasks" and panel.get("task_seq", 0) >= max(1, minimum)
+                    and service == (["Stale"] if stale else [])
                     and ("stale" in warning.lower() if stale else not warning)
                     and any(row["label"] == "In progress" for row in panel["rows"])):
                 return dict(frame=reply["presented_frame"], seq=panel["task_seq"], warning=warning)
