@@ -907,7 +907,10 @@ fn query_fallback(backend: wgpu::Backend, adapter: wgpu::Features, enabled: bool
 pub(crate) fn query_device(ctx: &GpuContext) -> serde_json::Value {
     let preview = eo_render::rt_scene::query_device::preview();
     let experimental = matches!(ctx.info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12);
-    let reason = if let Some(reason) = ctx.query_preview_fallback {
+    let software_only = eo_render::rt_scene::query_device::software_only();
+    let reason = if software_only && !ctx.ray_query {
+        Some("hardware ray queries disabled by --software-rays-only")
+    } else if let Some(reason) = ctx.query_preview_fallback {
         Some(reason)
     } else if experimental && preview && !matches!(ctx.info.device_type, wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu) {
         Some("query preview requires a discrete or integrated GPU")
@@ -919,6 +922,7 @@ pub(crate) fn query_device(ctx: &GpuContext) -> serde_json::Value {
     serde_json::json!({
         "backend": format!("{:?}", ctx.info.backend),
         "requested": eo_render::rt_scene::wanted(),
+        "software_only": software_only,
         "preview_requested": preview,
         "preview": preview && experimental,
         "preview_denied": preview && experimental && eo_render::rt_scene::wanted() && !ctx.ray_query,

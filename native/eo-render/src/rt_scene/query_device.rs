@@ -4,11 +4,23 @@ use wgpu::{Backend, DeviceType, Features};
 
 pub const SWITCHES: [&str; 2] = ["--ray-query-preview", "--no-ray-query-preview"];
 
-fn requested(raw: &[String]) -> bool {
+pub const SOFTWARE: [&str; 2] = ["--software-rays-only", "--no-software-rays-only"];
+
+fn selected(raw: &[String], pair: [&str; 2]) -> bool {
     raw.iter()
         .rev()
-        .find(|arg| SWITCHES.contains(&arg.as_str()))
-        .is_some_and(|arg| *arg == SWITCHES[0])
+        .find(|arg| pair.contains(&arg.as_str()))
+        .is_some_and(|arg| *arg == pair[0])
+}
+
+fn requested(raw: &[String]) -> bool {
+    selected(raw, SWITCHES)
+}
+
+/// Keep the original scene requests so they can resolve to software lighting.
+/// This permission applies to device creation, including preview backends.
+pub fn software_only() -> bool {
+    selected(crate::rt_gi::process_args(), SOFTWARE)
 }
 
 pub fn preview() -> bool {
@@ -38,7 +50,7 @@ pub(crate) fn eligible(
     wanted: bool,
     preview: bool,
 ) -> bool {
-    if !wanted || !features.contains(Features::EXPERIMENTAL_RAY_QUERY) {
+    if !wanted || software_only() || !features.contains(Features::EXPERIMENTAL_RAY_QUERY) {
         return false;
     }
     match backend {
@@ -108,6 +120,10 @@ fn lumen_query_device_checks_the_scene_capacity_before_enabling_queries() {
 #[test]
 fn lumen_query_device_never_implies_a_pass_or_enables_a_software_adapter() {
     let query = Features::EXPERIMENTAL_RAY_QUERY;
+    let [force, normal] = SOFTWARE.map(String::from);
+    assert!(!selected(&[], SOFTWARE));
+    assert!(!selected(&[force.clone(), normal.clone()], SOFTWARE));
+    assert!(selected(&[normal, force, SWITCHES[0].into()], SOFTWARE));
     let [on, off] = SWITCHES.map(String::from);
     assert!(!requested(&[]));
     assert!(!requested(&[on.clone(), off.clone()]));

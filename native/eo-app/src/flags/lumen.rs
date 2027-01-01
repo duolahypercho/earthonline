@@ -25,6 +25,7 @@ pub(super) fn pairs() -> impl Iterator<Item = [&'static str; 2]> {
         TRACE,
         CACHE,
         eo_render::rt_scene::query_device::SWITCHES,
+        eo_render::rt_scene::query_device::SOFTWARE,
         eo_render::light_field::RECEIVER_SWITCHES,
         eo_render::light_field::POSED_SWITCHES,
         eo_render::light_field::COVERAGE_SWITCHES,
@@ -162,7 +163,14 @@ impl Request {
 
     // A supervised restart verifies each requested switch. A subsequent
     // member override changes the group's coverage, not its launch argument.
-    pub(super) fn record_launch(self, on: &str, explicit: Option<bool>, entry: &mut Value) {
+    pub(crate) fn record_launch(self, on: &str, explicit: Option<bool>, entry: &mut Value) {
+        if on == eo_render::rt_scene::query_device::SOFTWARE[0] {
+            entry["unit"] = json!("boolean");
+            entry["range"] = json!([false, true]);
+            entry["default"] = json!(false);
+            entry["restart_required"] = json!(true);
+            entry["effect"] = json!("Open the device without hardware ray queries. Software lighting still needs its own scene inputs.");
+        }
         if on == eo_render::rt_scene::query_device::SWITCHES[0] {
             entry["unit"] = json!("boolean");
             entry["range"] = json!([false, true]);
@@ -416,6 +424,19 @@ mod tests {
                 assert_eq!(request.requested(flag), None);
             }
         }
+    }
+
+    #[test]
+    fn lumen_software_only_is_a_device_control_and_keeps_pass_requests() {
+        let [on, off] = eo_render::rt_scene::query_device::SOFTWARE;
+        assert!(recognizes(on) && recognizes(off));
+        let request = Request::parse(&[GROUP[0].into(), on.into()]);
+        assert_eq!(request, Request::parse(&[GROUP[0].into()]));
+        let mut entry = json!({});
+        request.record_launch(on, Some(true), &mut entry);
+        assert_eq!(entry["restart_required"], true);
+        assert_eq!(entry["default"], false);
+        assert_eq!(entry["range"], json!([false, true]));
     }
 
     #[test]

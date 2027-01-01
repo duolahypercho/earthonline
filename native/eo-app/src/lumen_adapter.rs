@@ -12,6 +12,45 @@ use eo_render::{
 use serde_json::json;
 
 #[test]
+#[ignore = "native device selection and software GPU fallback"]
+fn lumen_software_only_denies_queries_but_keeps_the_gi_request() {
+    let [force, normal] = rt_scene::query_device::SOFTWARE;
+    if !std::env::args().any(|a| a == force) {
+        // Device options are process arguments. Exercise the same parser as play.
+        let full = concat!(module_path!(), "::lumen_software_only_denies_queries_but_keeps_the_gi_request");
+        let name = full.split_once("::").unwrap().1;
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--ignored", "--nocapture", "--test-threads=1", "--",
+                   "--play", "--rt-gi", "--ambient-volume", normal, force])
+            .output().unwrap();
+        let out = String::from_utf8_lossy(&run.stdout);
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success() && out.contains("1 passed; 0 failed") && err.contains("forced software readback"),
+            "{out} {err}");
+        eprintln!("{err}");
+        return;
+    }
+    assert!(rt_scene::query_device::software_only());
+    let raw = std::env::args().skip_while(|s| s != "--play").collect::<Vec<_>>();
+    let args = crate::play::parse_args(&raw).unwrap();
+    assert!(args.look.lighting.rt_gi);
+    rt_scene::set_wanted(args.look.lighting.rt_gi);
+    let options = GpuOptions::default();
+    let ctx = GpuContext::new(GpuContext::create_instance(&options), None, options).unwrap();
+    let status = super::query_device(&ctx);
+    assert_eq!(status["requested"], true);
+    assert_eq!(status["software_only"], true);
+    assert_eq!(status["enabled"], false);
+    assert!(status["fallback_reason"].as_str().unwrap().contains(force));
+    assert!(!ctx.device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY));
+    let mut f = ShaderFeatures::of(&args.look, false, false, false);
+    resolve_ray_features(&args, &mut f, ctx.ray_query);
+    assert!(!f.rt_gi && !f.rt_reflect && args.look.lighting.rt_gi);
+    let sample = look::with_shader_features(f, || submit(&ctx));
+    eprintln!("forced software readback {sample} {status}");
+}
+
+#[test]
 #[ignore = "native GPU inventory and dispatch, one backend at a time"]
 fn lumen_native_adapter_receipt() {
     struct Restore(bool);

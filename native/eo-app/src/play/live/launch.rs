@@ -8,7 +8,7 @@ pub(super) const PAGE: &[&str] = &["Apply and restart", "Discard staged"];
 // Only renderer controls belong here. Level, process and diagnostic switches
 // must never become restart actions just because they are paired CLI flags.
 const GROUPS: &[(&str, &[&str])] = &[
-    ("Device", &["ray-query-preview"]),
+    ("Device", &["ray-query-preview", "software-rays-only"]),
     (
         "Geometry",
         &[
@@ -142,7 +142,9 @@ impl Launch {
                             .join(" · ")
                     })
                     .unwrap_or_default();
-                let note = if requires.is_empty() {
+                let note = if let Some(effect) = v["effect"].as_str() {
+                    format!("{group} · Restart required · {effect}")
+                } else if requires.is_empty() {
                     format!("{group} · Restart required · See Technology for actual use")
                 } else {
                     format!("{group} · Requires {requires}")
@@ -289,6 +291,22 @@ impl Launch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renderer_launch_only_stages_software_queries_without_flipping_a_pass() {
+        let mut menu = Launch::default();
+        let [force, normal] = eo_render::rt_scene::query_device::SOFTWARE;
+        let mut entry = json!({"switches":[force, normal], "control":"launch","requested":false});
+        crate::flags::lumen::Request::default().record_launch(force, Some(false), &mut entry);
+        menu.discover(&json!({"launch_switches":{"software-rays-only":entry}}));
+        assert_eq!(menu.len(), 1);
+        assert!(menu.entries[0].note.contains("hardware ray queries"));
+        let path = Path::new(".");
+        menu.edit(path, 2, 1, false).unwrap();
+        assert_eq!(menu.staged, BTreeMap::from([("software-rays-only".into(), true)]));
+        menu.edit(path, 2, -1, false).unwrap();
+        assert_eq!(menu.staged, BTreeMap::from([("software-rays-only".into(), false)]));
+    }
 
     #[test]
     fn renderer_launch_only_queues_advertised_switches_for_the_current_host() {
