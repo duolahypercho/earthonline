@@ -116,6 +116,26 @@ impl Coverage {
             &cards["page_budget"]["capacity"],
             "Occupied page slots in the surface cache",
         ));
+        if let Some(waiting) = life["awaiting_sync"].as_bool() {
+            let reason = visibility["fallback"].as_str().map(|s| s.replace('_', " "));
+            let state = if waiting {
+                "Awaiting sync"
+            } else if reason.is_some() {
+                "Reuse off"
+            } else {
+                "Synchronized"
+            };
+            rows.push(PhotoRow::new("Page state", state.into(), None).note(
+                if waiting {
+                    "A scene change invalidated these pages. Previous samples cannot describe this draw."
+                } else {
+                    reason.as_deref().unwrap_or("No scene update pending at the sampled frame")
+                },
+            ));
+            if waiting {
+                return rows;
+            }
+        }
         rows.push(pair(
             "Reused pages",
             &visibility["reused_pages"],
@@ -134,8 +154,25 @@ impl Coverage {
             )),
         );
         let c = &s["counters"];
-        if !c.is_object() {
+        if !c.is_object() || state != "recorded" {
             return rows;
+        }
+        let trace = &c["visibility"];
+        let raster = &c["multiview"];
+        if let (Some(reused), Some(ray), Some(direct)) = (
+            trace["reused_texels"].as_u64(),
+            trace["retraced_texels"].as_u64(),
+            raster["raster_hits"].as_u64(),
+        ) {
+            rows.push(PhotoRow::new("Card texels", format!("{ray} traced"), None)
+                .note(&format!("{direct} rasterized · {reused} reused · confirmed raster hits count as rays")));
+        }
+        for (name, key) in [("Far diffuse", "diffuse_probes"), ("Far reflections", "reflections")] {
+            let lane = &c["far_field"][key];
+            if let Some(used) = lane["used"].as_u64() {
+                rows.push(pair(name, &lane["changed"], &lane["queries"],
+                    &format!("Light changes per far query · {used} walls selected before final shading")));
+            }
         }
         rows.push(pair(
             "Matched lookups",
@@ -200,6 +237,27 @@ impl Coverage {
         }
         rows
     }
+}
+
+#[test]
+fn engine_dock_coverage_separates_raster_from_retracing_and_hides_invalidated_counts() {
+    let mut c = Coverage::default();
+    c.sample = json!({"frame":31, "revision":3, "state":"recorded",
+        "cards":{"bound":true, "cards":1, "page_budget":{"capacity":2},
+            "lifecycle":{"awaiting_sync":false, "invalidations":0,
+                "visibility":{"reused_pages":0,"recaptured_pages":1,"evicted_pages":0}}},
+        "counters":{"visibility":{"reused_texels":32, "retraced_texels":160},
+            "multiview":{"raster_hits":64, "confirmed_hits":10},
+            "far_field":{"diffuse_probes":{"used":5,"queries":8,"changed":3}},
+            "lookups":6,"matched":5}});
+    let rows = c.rows();
+    assert!(rows.iter().any(|r| r.label == "Card texels" && r.value == "160 traced"));
+    assert!(rows.iter().any(|r| r.label == "Far diffuse" && r.value == "3 / 8"));
+    assert!(!rows.iter().any(|r| r.label == "Far reflections"));
+    c.sample["cards"]["lifecycle"]["awaiting_sync"] = json!(true);
+    let rows = c.rows();
+    assert!(rows.iter().any(|r| r.label == "Page state" && r.value == "Awaiting sync"));
+    assert!(!rows.iter().any(|r| matches!(r.label.as_str(), "Card texels" | "Matched lookups" | "Reused pages" | "Far diffuse")));
 }
 
 #[test]
