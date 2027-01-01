@@ -274,6 +274,17 @@ fn lr_seed(@builtin(global_invocation_id) id:vec3u) {
                 },
                 ..super::SurfaceCache::layout_entry()
             },
+            // lr_position consults the same pose pool as capture and lookup.
+            // No registered live body in this static filter fixture.
+            wgpu::BindGroupLayoutEntry {
+                binding: 12,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                ..super::SurfaceCache::layout_entry()
+            },
             super::SurfaceCache::layout_entry(),
         ],
     });
@@ -302,6 +313,7 @@ fn lr_seed(@builtin(global_invocation_id) id:vec3u) {
     };
     let look = buffer(look::LOOK_UNIFORM_BYTES as u64, B::UNIFORM | B::COPY_DST);
     let atlas = buffer(super::BYTES + EXTRA_BYTES, B::STORAGE | B::COPY_SRC);
+    let pose = buffer(16, B::STORAGE);
     let output = buffer(16 * 48 + 256 * 16, B::COPY_DST | B::COPY_SRC);
     let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
@@ -310,6 +322,10 @@ fn lr_seed(@builtin(global_invocation_id) id:vec3u) {
             wgpu::BindGroupEntry {
                 binding: 0,
                 resource: look.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 12,
+                resource: pose.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: super::BINDING,

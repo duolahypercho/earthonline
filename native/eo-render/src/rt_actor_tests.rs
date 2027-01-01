@@ -419,8 +419,11 @@ fn observe_card_receivers(ctx: &GpuContext, opts: LookOptions) {
         source: wgpu::ShaderSource::Wgsl(
             (cards::capture_source()
                 + r#"
+@group(1) @binding(0) var<storage, read_write> projected: array<vec4f,2>;
 @compute @workgroup_size(1)
 fn resolve_receivers() {
+    projected[0] = vec4f(0.);
+    projected[1] = vec4f(0.);
     // Four authored surfaces and an empty location. Only one of the two
     // possible player locations can be occupied in any frame.
     for(var i=0u;i<5u;i++) {
@@ -430,6 +433,18 @@ fn resolve_receivers() {
         let h = rt_hit(o,d,0.,2.);
         if (h.hit) {
             let resolved = lc_surface(h,o+d*h.t,1.,bitcast<f32>(lc.settings.w));
+            if (lc_receiver(h) == 2u) {
+                let slot = lc.mesh_for_instance[h.card.x-1u];
+                let original = lc.meshes[slot-1u];
+                let posed = lc_pose(original);
+                var missing = original;
+                missing.center.w = 0.;
+                var stale = original;
+                stale.center.w += 1.;
+                projected[0] = vec4f(posed.center.xy, posed.extent.xy);
+                projected[1] = vec4f(lc_pose(missing).extent.x,lc_pose(stale).extent.x,
+                                     original.center.w, f32(i));
+            }
         }
     }
 }
@@ -437,9 +452,24 @@ fn resolve_receivers() {
             .into(),
         ),
     });
+    let observed = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 32,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let observation = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry { binding: 0, ..cards::SurfaceCache::layout_entry() }],
+    });
+    let output = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &observation,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: observed.as_entire_binding() }],
+    });
     let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
-        bind_group_layouts: &[Some(scene.bind_group_layout())],
+        bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&observation)],
         immediate_size: 0,
     });
     let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -452,11 +482,17 @@ fn resolve_receivers() {
     });
     let counts = d.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: cards::COUNTER_BYTES,
+        size: cards::COUNTER_BYTES + 32,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    for pose in [Some(0.), Some(1.25), None] {
+    // Preserve the original root movement and disappearance, then move
+    // only a live joint past the old projection. Reuse the slot for an
+    // actor at a different agent index and undo its bone translation.
+    for (pose, shift, actor) in [
+        (Some(0.), 0., 0), (Some(1.25), 0., 0), (None, 0., 0),
+        (Some(0.), 1.25, 0), (Some(1.25), -1.25, 1), (Some(1.25), 0., 1), (None, 0., 0),
+    ] {
         if let Some(x) = pose {
             let person = GpuAgent {
                 model: 1,
@@ -467,8 +503,11 @@ fn resolve_receivers() {
                 color: u32::MAX,
                 ..Default::default()
             };
-            assert_eq!(gpu.upload(q, &[person]), 1);
-            assert_eq!(gpu.upload_hero_player(q, &lib.bones[3..]), 96);
+            let stream = [GpuAgent::default(), person];
+            assert_eq!(gpu.upload(q, &stream[1-actor..]), actor + 1);
+            let mut palette = lib.bones[3..].to_vec();
+            palette[0][3] = shift;
+            assert_eq!(gpu.upload_hero_player(q, &palette), 96);
         } else {
             gpu.retire_simulation(q);
         }
@@ -481,14 +520,33 @@ fn resolve_receivers() {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, scene.bind_group(), &[]);
+            pass.set_bind_group(1, &output, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
         assert!(scene.lumen_surface_cache_counters(&mut enc, &counts, 0));
+        enc.copy_buffer_to_buffer(&observed, 0, &counts, cards::COUNTER_BYTES, 32);
         q.submit([enc.finish()]);
-        let report = scene.lumen_surface_cache_report(Some(&read_mapped(ctx, &counts).unwrap()));
+        let bytes = read_mapped(ctx, &counts).unwrap();
+        let (counts_bytes, pose_bytes) = bytes.split_at(cards::COUNTER_BYTES as usize);
+        let projected: [f32;8] = bytemuck::pod_read_unaligned(pose_bytes);
+        if let Some(x) = pose {
+            let center = x + shift;
+            let expected = [center, 1., 0.5, 0.6, 1., 1., (actor + 1) as f32, if center == 0. { 0. } else { 1. }];
+            for (a, b) in projected.into_iter().zip(expected) {
+                assert!((a-b).abs() < 1e-4, "{projected:?} != {expected:?}");
+            }
+        } else {
+            assert_eq!(projected, [0.;8]);
+        }
+        let report = scene.lumen_surface_cache_report(Some(counts_bytes));
         let registration = &report["registration_by_class"];
         let classes = &report["counters"]["coverage_by_class"];
-        eprintln!("Lumen pose={pose:?} registration={registration} coverage={classes}");
+        eprintln!("Lumen pose={pose:?} joint={shift} actor={actor} registration={registration} coverage={classes}");
+        if pose.is_some() {
+            // At least the visible side fills a 16 x 16 page. The former
+            // three-radius root box covered only 112 texels across both.
+            assert!(classes["skinned"]["captured_texels"].as_u64().unwrap() >= 256);
+        }
         let live = u32::from(pose.is_some());
         assert_eq!(registration["skinned"]["admitted"], live);
         assert_eq!(registration["rigid"]["admitted"], 2);

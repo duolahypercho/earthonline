@@ -123,6 +123,45 @@ fn lc_axis(p: vec3f, i: u32) -> vec3f {
     if (i == 1u) { return p.zxy; }
     return p;
 }
+// Decode the same signed-world order as rt_skin. A dynamic card follows
+// the current posed cut. Missing or unusable spans keep the root envelope
+// and ordinary hit-lighting fallback, never another slot's projection.
+fn lc_world_coord(ordered: u32) -> f32 {
+    return bitcast<f32>(ordered ^ select(0xffffffffu, 0x80000000u, (ordered >> 31u) != 0u));
+}
+fn lc_pose(mesh: LcMesh) -> LcMesh {
+    if (mesh.owner.z != RT_DYN_KIND_PERSON || mesh.center.w == 0. ||
+        (mesh.owner.y & RT_DYN_BIT) == 0u) { return mesh; }
+    let ib = (mesh.owner.y & 0x7fffffu) * RT_DYN_INST_WORDS;
+    if (ib >= RT_DYN_GEO_BASE_W || rt_dyn[ib+5u] != RT_DYN_KIND_PERSON) { return mesh; }
+    let geo = rt_dyn[ib+4u];
+    if (geo < LC_SKIN_FIRST || geo >= LC_SKIN_FIRST + 32u) { return mesh; }
+    let at = rt_dyn[RT_DYN_GEO_BASE_W + geo * RT_DYN_GEO_WORDS + 3u];
+    if (at != LC_SKIN_SPANS + (geo - LC_SKIN_FIRST) * 8u || at + 7u >= arrayLength(&rt_dyn)) {
+        return mesh;
+    }
+    if (rt_dyn[at+6u] != 0u || f32(rt_dyn[at+7u]) != mesh.center.w) { return mesh; }
+    var lo: vec3f;
+    var hi: vec3f;
+    for (var axis = 0u; axis < 3u; axis++) {
+        lo[axis] = lc_world_coord(~rt_dyn[at+axis]);
+        hi[axis] = lc_world_coord(rt_dyn[at+3u+axis]);
+    }
+    if (!all(lo <= hi)) { return mesh; }
+    return LcMesh(vec4f(lo * .5 + hi * .5, mesh.center.w),
+        vec4f(max(hi * .5 - lo * .5, vec3f(.01)), 0.), mesh.owner);
+}
+fn lc_projection(raw: LcPage, mesh: LcMesh) -> LcPage {
+    if (mesh.owner.z == RT_DYN_KIND_PERSON && mesh.center.w != 0.) {
+        return LcPage(mesh.center.xyz, raw.slot_face, mesh.extent.xyz, raw.next);
+    }
+    return raw;
+}
+fn lc_page(face: u32) -> LcPage {
+    let raw = lc.pages[face];
+    return lc_projection(raw, lc_pose(lc.meshes[raw.slot_face & 255u]));
+}
+
 fn lc_surface(h: RtHit, pos: vec3f, sky: f32, reach: f32) -> vec4f {
     lc_observe(4u);
     lc_coverage(h, 1u);
@@ -135,7 +174,7 @@ fn lc_surface(h: RtHit, pos: vec3f, sky: f32, reach: f32) -> vec4f {
         lc_observe(6u);
         return vec4f(0.);
     }
-    let m = lc.meshes[slot - 1u];
+    let m = lc_pose(lc.meshes[slot - 1u]);
     let local = pos - m.center.xyz;
     if (any(m.owner.xy != h.card.xy) || any(abs(local) > m.extent.xyz + .5 * LC_BIAS)) {
         lc_observe(7u);
@@ -153,7 +192,7 @@ fn lc_surface(h: RtHit, pos: vec3f, sky: f32, reach: f32) -> vec4f {
         var next = lc.heads[index];
         for (var count=0u; count<24u && next!=0u; count++) {
             let face = next - 1u;
-            let tile = lc.pages[face];
+            let tile = lc_projection(lc.pages[face], m);
             next = tile.next;
             let extent = lc_axis(tile.extent, axis);
             let p = lc_axis(pos - tile.center, axis);

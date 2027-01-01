@@ -108,7 +108,7 @@ fn lc_tile_word(x: u32, z: u32, word: u32) -> u32 {
 }
 @compute @workgroup_size(8,8,1)
 fn lc_capture(@builtin(global_invocation_id) id: vec3u) {
-    let page = lc.pages[id.z];
+    let page = lc_page(id.z);
     let m = lc.meshes[page.slot_face & 255u];
     let orientation = page.slot_face >> 16u;
     let axis = orientation / 2u;

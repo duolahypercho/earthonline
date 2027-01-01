@@ -35,7 +35,10 @@ struct SkJob {
 @group(0) @binding(1) var<storage, read> sk_vtx: array<u32>;
 @group(0) @binding(2) var<storage, read> sk_idx: array<u32>;
 @group(0) @binding(3) var<storage, read> sk_col: array<u32>;
-@group(0) @binding(4) var<storage, read_write> sk_out: array<u32>;
+struct SkPool {
+    words: array<u32>, // sk:pool
+}
+@group(0) @binding(4) var<storage, read_write> sk_out: SkPool;
 
 fn sk_baked_pose(job: SkJob, k: u32) -> AgPose {
     let w = (job.src_first + k) * 8u;
@@ -53,7 +56,7 @@ fn sk_baked_pose(job: SkJob, k: u32) -> AgPose {
 @group(0) @binding(5) var<storage, read> sk_hero: array<vec4<f32>>;
 
 fn sk_live_pose(job: SkJob, k: u32) -> AgPose {
-    if (job.live == 0u) {
+    if ((job.live & 1u) == 0u) {
         return sk_baked_pose(job, k);
     }
     // Fitted LOD1 retains LOD0 samples, including planted feet and morphs.
@@ -65,22 +68,59 @@ fn sk_live_pose(job: SkJob, k: u32) -> AgPose {
 }
 // END LIVE PORTRAIT
 
+// BEGIN CARD BOUNDS
+// sk:constants
+// Collect the positions already emitted by this job, including live
+// palettes and fitted poses. An ordered unsigned float and its complement
+// give both extrema via zero-initialized atomicMax, even west of the origin.
+var<workgroup> sk_box: array<atomic<u32>, 7>;
+fn sk_bound_point(world: vec3f) {
+    for (var axis = 0u; axis < 3u; axis++) {
+        let word = bitcast<u32>(world[axis]);
+        if ((word & 0x7f800000u) == 0x7f800000u) {
+            atomicMax(&sk_box[6], 1u);
+        }
+        let ordered = word ^ select(0x80000000u, 0xffffffffu, (word >> 31u) != 0u);
+        atomicMax(&sk_box[axis], ~ordered);
+        atomicMax(&sk_box[axis + 3u], ordered);
+    }
+}
+
+fn sk_publish_bounds(job: SkJob, k: u32) {
+    workgroupBarrier();
+    let slot = job.live >> 1u;
+    let at = slot * 8u;
+    let lane = k % 64u;
+    if (lane < 7u && k - lane < job.vcount) {
+        atomicMax(&sk_out.spans[at + lane], atomicLoad(&sk_box[lane]));
+    }
+    if (k == 0u) {
+        // Word three belongs to this skinned geometry only. Inactive or
+        // unsupported slots keep the zero initialized by SkinLayout.
+        sk_out.words[SK_FIRST_GEO + slot * 4u + 3u] = SK_CARD_START + at;
+        atomicStore(&sk_out.spans[at + 7u], (job.entry & 0x0fffffffu) + 1u);
+    }
+}
+// END CARD BOUNDS
+
 @compute @workgroup_size(64)
 fn rt_skin(@builtin(global_invocation_id) gid: vec3<u32>) {
     let job = sk_jobs[gid.y];
     let k = gid.x;
     if (k < job.vcount) {
         let pose = sk_live_pose(job, k);
+        // sk:point
         let o = job.out_v + k * 5u;
-        sk_out[o] = bitcast<u32>(pose.world.x);
-        sk_out[o + 1u] = bitcast<u32>(pose.world.y);
-        sk_out[o + 2u] = bitcast<u32>(pose.world.z);
+        sk_out.words[o] = bitcast<u32>(pose.world.x);
+        sk_out.words[o + 1u] = bitcast<u32>(pose.world.y);
+        sk_out.words[o + 2u] = bitcast<u32>(pose.world.z);
         let l2 = dot(pose.normal, pose.normal);
         let nn = select(vec3<f32>(0.0, 1.0, 0.0), pose.normal * inverseSqrt(max(l2, 1e-20)), l2 > 1e-10);
-        sk_out[o + 3u] = pack4x8snorm(vec4<f32>(nn, 0.0));
-        sk_out[o + 4u] = sk_col[job.col_off + k];
+        sk_out.words[o + 3u] = pack4x8snorm(vec4<f32>(nn, 0.0));
+        sk_out.words[o + 4u] = sk_col[job.col_off + k];
     }
     if (k < job.index_count) {
-        sk_out[job.out_i + k] = u32(i32(sk_idx[job.first_index + k]) + bitcast<i32>(job.index_shift));
+        sk_out.words[job.out_i + k] = u32(i32(sk_idx[job.first_index + k]) + bitcast<i32>(job.index_shift));
     }
+    // sk:publish
 }

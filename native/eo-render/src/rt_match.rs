@@ -166,6 +166,13 @@ pub const SKIN_REGION_WORDS: usize = 6 * 1024 * 1024;
 pub const SKIN_VERT_BASE_W: usize = LEAF_TOTAL_WORDS.div_ceil(5) * 5;
 /// The pool's size with the part on.
 pub const SKIN_TOTAL_WORDS: usize = SKIN_VERT_BASE_W + SKIN_REGION_WORDS;
+/// Optional six extrema, invalid flag and actor per slot. Only use slack
+/// after every vertex and index capacity, including paired player spans.
+pub(crate) const CARD_BOUNDS_START: usize = SKIN_TOTAL_WORDS - SKIN_SLOTS * 8;
+
+fn card_bounds_fit(layout: &SkinLayout, region: usize) -> bool {
+    region >= SKIN_REGION_WORDS && SKIN_VERT_BASE_W + layout.words_used() <= CARD_BOUNDS_START
+}
 /// The geometry table entries kept for the slots (the last `SKIN_SLOTS` of `DYN_GEO_CAP`).
 pub const SKIN_GEO_FIRST: usize = DYN_GEO_CAP - SKIN_SLOTS;
 
@@ -440,6 +447,8 @@ pub struct SkJobGpu {
     pub out_i: u32,
     pub map_offset: u32,
     pub hero_base: u32,
+    /// Bit zero selects a live portrait. Card-enabled dispatches carry
+    /// the actual pool slot above it, independent of pick ordering.
     pub live: u32,
 }
 const _: () = assert!(std::mem::size_of::<SkJobGpu>() == 48);
@@ -470,12 +479,29 @@ pub fn shader_source() -> String {
 }
 
 fn skin_shader(live: bool) -> String {
+    skin_variant(live, false)
+}
+
+fn skin_variant(live: bool, bounds: bool) -> String {
     let mut src = format!("{}\n{}\n{}", crate::wgsl!("agents_types.wgsl"), crate::wgsl!("agents_common.wgsl"), crate::wgsl!("rt_skin.wgsl"));
     if !live {
         let start = src.find("// BEGIN LIVE PORTRAIT").unwrap();
         let end = src.find("// END LIVE PORTRAIT").unwrap() + "// END LIVE PORTRAIT".len();
         src.replace_range(start..end, "");
         src = src.replace("sk_live_pose(", "sk_baked_pose(");
+    }
+    if bounds {
+        let first = crate::rt_scene::DYN_GEO_BASE_W + SKIN_GEO_FIRST * crate::rt_scene::DYN_GEO_WORDS;
+        crate::rt_waves::swap(&mut src, "words: array<u32>, // sk:pool",
+            &format!("words: array<u32, {CARD_BOUNDS_START}>, spans: array<atomic<u32>, {}>,", SKIN_SLOTS * 8));
+        crate::rt_waves::swap(&mut src, "// sk:constants", &format!(
+            "const SK_CARD_START = {CARD_BOUNDS_START}u; const SK_FIRST_GEO = {first}u;"));
+        crate::rt_waves::swap(&mut src, "// sk:point", "sk_bound_point(pose.world);");
+        crate::rt_waves::swap(&mut src, "// sk:publish", "sk_publish_bounds(job, k);");
+    } else {
+        let a = src.find("// BEGIN CARD BOUNDS").unwrap();
+        let b = src.find("// END CARD BOUNDS").unwrap() + "// END CARD BOUNDS".len();
+        src.replace_range(a..b, "");
     }
     src
 }
@@ -509,6 +535,8 @@ pub struct RtSkinGpu {
     bg0: wgpu::BindGroup,
     bg2: wgpu::BindGroup,
     jobs: wgpu::Buffer,
+    /// Same storage as binding four. Clear only the reserved tail.
+    card_pool: Option<wgpu::Buffer>,
     /// One BLAS a slot, created at the slot's capacity and built or refitted every frame it holds a body.
     pub(crate) blas: Vec<crate::rt_scene::refit::Moving>,
     /// The baked colours' bytes (the pass's own buffer).
@@ -522,6 +550,12 @@ impl RtSkinGpu {
     /// The pass over `inp` writing into `dyn_buf` (its words past `SKIN_VERT_BASE_W`), or None when
     /// nothing fits.
     pub fn new(device: &wgpu::Device, dyn_buf: &wgpu::Buffer, inp: &SkinInputs<'_>) -> Option<Self> {
+        Self::new_for_scene(device, dyn_buf, inp, false)
+    }
+
+    pub(crate) fn new_for_scene(
+        device: &wgpu::Device, dyn_buf: &wgpu::Buffer, inp: &SkinInputs<'_>, cards: bool,
+    ) -> Option<Self> {
         let region = (dyn_buf.size() as usize / 4).saturating_sub(SKIN_VERT_BASE_W).min(SKIN_REGION_WORDS);
         let layout = SkinLayout::plan(inp.sources, region, SKIN_MAX_VERTS);
         if layout.slots() == 0 {
@@ -529,8 +563,9 @@ impl RtSkinGpu {
         }
         use wgpu::util::DeviceExt;
         let hero_vertices = inp.hero_vertices.filter(|buf| can_bind_live_skin(&device.limits(), buf.size()));
+        let bounds = cards && card_bounds_fit(&layout, region);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rt-skin"), source: wgpu::ShaderSource::Wgsl(skin_shader(hero_vertices.is_some()).into()),
+            label: Some("rt-skin"), source: wgpu::ShaderSource::Wgsl(skin_variant(hero_vertices.is_some(), bounds).into()),
         });
         let cs = wgpu::ShaderStages::COMPUTE;
         let sbuf = |read_only| wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None };
@@ -586,7 +621,7 @@ impl RtSkinGpu {
                 crate::rt_scene::refit::Moving::new(device, "rt-skin-blas", s, size_descriptor(v, i))
             })
             .collect();
-        Some(RtSkinGpu { layout, player_pair, agent_buffer: inp.agents.clone(), hero_vertices: hero_vertices.cloned(), pipeline, bg0, bg2, jobs, blas, color_bytes: color_buf.size() })
+        Some(RtSkinGpu { layout, player_pair, card_pool: bounds.then(|| dyn_buf.clone()), agent_buffer: inp.agents.clone(), hero_vertices: hero_vertices.cloned(), pipeline, bg0, bg2, jobs, blas, color_bytes: color_buf.size() })
     }
 
     /// A lab library swap does not rebind the traced scene. Never combine a
@@ -613,7 +648,13 @@ impl RtSkinGpu {
             crate::lighting::empty_span(enc, lts, crate::lighting::Q_RT_SKIN, "rt-skin (idle)");
             return;
         }
-        let jobs: Vec<SkJobGpu> = picks.iter().map(|p| SkJobGpu::new(p, &self.layout)).collect();
+        let mut jobs: Vec<SkJobGpu> = picks.iter().map(|p| SkJobGpu::new(p, &self.layout)).collect();
+        if let Some(pool) = &self.card_pool {
+            enc.clear_buffer(pool, (CARD_BOUNDS_START * 4) as u64, Some((SKIN_SLOTS * 8 * 4) as u64));
+            for (job, pick) in jobs.iter_mut().zip(picks) {
+                job.live |= pick.slot << 1;
+            }
+        }
         queue.write_buffer(&self.jobs, 0, bytemuck::cast_slice(&jobs));
         let work = picks.iter().map(|p| p.key.vcount.max(p.key.index_count)).max().unwrap_or(0);
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rt-skin"), timestamp_writes: crate::lighting::compute_writes(lts, crate::lighting::Q_RT_SKIN) });
@@ -859,6 +900,23 @@ mod tests {
         assert!(!can_bind_live_skin(&limits, bytes + 1));
         limits.max_storage_buffers_per_shader_stage = 9;
         assert!(!can_bind_live_skin(&limits, bytes));
+    }
+
+    #[test]
+    fn lumen_skin_bounds_use_only_unallocated_words_and_validate_both_palettes() {
+        let mut layout = SkinLayout { hero_slots: 1, near_slots: 0, hero_v: 100, hero_i: 0, near_v: 0, near_i: 0 };
+        layout.hero_i = (CARD_BOUNDS_START - SKIN_VERT_BASE_W - layout.words_used()) as u32;
+        assert!(card_bounds_fit(&layout, SKIN_REGION_WORDS));
+        assert!(!card_bounds_fit(&layout, SKIN_REGION_WORDS - 1));
+        layout.hero_i += 1;
+        assert!(!card_bounds_fit(&layout, SKIN_REGION_WORDS));
+        for live in [false, true] {
+            let src = skin_variant(live, true);
+            let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("skin projection validate: {e:?}"));
+        }
     }
 
     #[test]

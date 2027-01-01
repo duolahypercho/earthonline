@@ -59,6 +59,7 @@ pub(crate) const BINDING: u32 = 21;
 // Preserve all 156 established counter offsets and the aligned header.
 pub(crate) const MODEL_START: usize = far::START + far::WORDS;
 const _: () = assert!(MODEL_START == 156 && SLOTS == 8192 && crate::rt_scene::STATIC_MODEL_MAX_GEOMS <= 256);
+const _: () = assert!(crate::rt_match::SKIN_SLOTS == 32 && crate::rt_scene::DYN_GEO_WORDS == 4);
 pub(crate) const COUNTER_BYTES: u64 = ((MODEL_START + 4) * 4) as u64;
 const SIDES: u32 = 6;
 // UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
@@ -419,6 +420,10 @@ fn directory(meshes: &[Instance], generation: u32) -> Vec<u32> {
         // projection a near and far plane on either side of the surface.
         let extent = ((m.max - m.min) * 0.5).max(Vec3::splat(0.01));
         data[at..at + 3].copy_from_slice(&center.to_array().map(f32::to_bits));
+        if let Owner::Skinned { actor, .. } = m.owner {
+            // A nonzero actor tag ties a posed span to this exact upload.
+            data[at + 3] = (actor as f32 + 1.).to_bits();
+        }
         data[at + 4..at + 7].copy_from_slice(&extent.to_array().map(f32::to_bits));
         let (kind, model) = match m.owner {
             Owner::Static(_) => (0, 0),
@@ -1078,8 +1083,8 @@ pub(crate) fn shader(earth: String, pass: &str) -> String {
         cards
     };
     s.push_str(&format!(
-        "const LC_SKIN_FIRST: u32 = {}u; const LC_RADIOSITY_TRACE = {trace};\n",
-        crate::rt_match::SKIN_GEO_FIRST
+        "const LC_SKIN_FIRST: u32 = {}u; const LC_SKIN_SPANS: u32 = {}u; const LC_RADIOSITY_TRACE = {trace};\n",
+        crate::rt_match::SKIN_GEO_FIRST, crate::rt_match::CARD_BOUNDS_START
     ));
     s.push_str(&cards);
     s

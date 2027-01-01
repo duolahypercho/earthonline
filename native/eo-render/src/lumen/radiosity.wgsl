@@ -43,7 +43,7 @@ fn lr_normal(t: LcTexel) -> vec3f {
     return lc_decode_normal(t.face.x);
 }
 fn lr_position(face: u32, xy: vec2u, depth: f32) -> vec3f {
-    let page = lc.pages[face];
+    let page = lc_page(face);
     let f = page.slot_face >> 16u;
     let uv = (vec2f(xy) + .5) * (2. / f32(LC_WIDTH)) - 1.;
     let z = (1. - depth * 2.) * select(-1., 1., (f & 1u) != 0u);
