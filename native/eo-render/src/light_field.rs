@@ -785,8 +785,7 @@ mod tests {
         assert!(rows.iter().all(|row| close(row[4..].iter().sum(), 1.)));
     }
 
-    #[test]
-    fn lumen_light_field_skips_empty_corners_before_tracing_gpu() {
+    fn matched_field_program() -> String {
         let reference = crate::radiance_cache::with_lumen_radiance_cache(true, || {
             with_shader_features(on(true, true), || crate::probe_seal::seal(compose(false)))
         });
@@ -849,6 +848,12 @@ fn furnace(@builtin(global_invocation_id) id:vec3u) {
     results[2u*mode+1u] = vec4f(f32(cost),f32(rays),length(before-after),0.);
 }
 "#;
+        src
+    }
+
+    #[test]
+    fn lumen_light_field_skips_empty_corners_before_tracing_gpu() {
+        let src = matched_field_program();
         let Some(rows) = crate::metal_energy_tests::read_grid(src,4,1) else {return;};
         for (i,row) in rows.iter().enumerate() {
             let [light,_,_,confidence,old,new,error,_] = *row;
@@ -862,6 +867,150 @@ fn furnace(@builtin(global_invocation_id) id:vec3u) {
                 assert!((light-1.).abs() < 1e-5 && confidence > 0.);
             }
         }
+    }
+
+    /// Lower-cost configuration at half of 1280 x 720. Keep the moments
+    /// and light fixtures above, but use the actual native visibility path
+    /// against a wall between the bright probes and the receivers. Timestamp
+    /// only gather passes, alternating their order after one warm pair.
+    #[test]
+    #[ignore = "requires ray queries and GPU pass timestamps"]
+    fn lumen_light_field_matched_half_rate_gpu_time() {
+        let ctx = crate::rt_scene::test_context().expect("ray query adapter");
+        assert!(ctx.timestamps);
+        with_shader_features(on(false,false), || timed_field(&ctx));
+    }
+
+    fn timed_field(ctx: &crate::GpuContext) {
+        use crate::rt_gi::lumen::speed::gpu::waves::read_buffer;
+        use crate::rt_scene::{RtScene, RtSceneInit, RtGeom, RtKey};
+        use crate::scene::{ObjectKind, Vertex};
+        use glam::Vec3;
+        use wgpu::{BufferUsages as B, util::DeviceExt};
+        let [width,height,_,_] = feed_extent((1280,720), None);
+        assert_eq!([width,height], [640,360]);
+        let (d,q) = (&ctx.device, &ctx.queue);
+        let upload = |contents:&[u8],usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label:None, contents, usage,
+        });
+        let triangle = [[1.,1.,3.25],[6.,1.,3.25],[3.5,6.,3.25]].map(|pos| Vertex {
+            pos, normal:0x7f0000, color:0x808080,
+        });
+        let vb = upload(bytemuck::cast_slice(&triangle), B::STORAGE|B::BLAS_INPUT);
+        let ib = upload(bytemuck::cast_slice(&[0u32,1,2]), B::STORAGE|B::BLAS_INPUT);
+        let mat = upload(bytemuck::cast_slice(&[0f32;64]), B::STORAGE);
+        let look = upload(&vec![0;crate::look::LOOK_UNIFORM_BYTES], B::UNIFORM);
+        let mut scene = RtScene::new(d,q,RtSceneInit {
+            vertex_buf:&vb, index_buf:&ib, material_buf:&mat, look_buf:&look,
+            kit_albedo_view:None, kit_orm_view:None, kit_normal_view:None, kit_layers:1,
+        });
+        scene.add(RtKey::Cell(0,0), vec![RtGeom {
+            base_vertex:0, vertex_count:3, first_index:0, index_count:3, material:0,
+            kind:ObjectKind::Terrain as u32,
+        }],Vec3::new(1.,1.,3.24),Vec3::new(6.,6.,3.26));
+        let mut enc = d.create_command_encoder(&Default::default());
+        scene.update(&mut enc,Vec3::splat(3.5));
+        let mut kernel = matched_field_program();
+        kernel.truncate(kernel.find("fn lrc_connected(").unwrap());
+        kernel += r#"
+fn lrc_connected(origin:vec3f,probe:vec3f)->bool {
+    /* lrc:visibility */ return false;
+}
+@group(1) @binding(0) var<storage,read_write> samples:array<vec4f>;
+fn receiver(id:vec2u)->vec3f {
+    mode = id.x / 160u;
+    rc.dims_pad[0] = vec4u(8u);
+    rc.origin_spacing[0].w = 1.;
+    rc_probe_state[0].published.w = 1.;
+    let pos = vec3f(3.32 + .36*f32(id.x)/640.,3.34 + .12*f32(id.y)/360.,3.5);
+    rc.frame_rot = vec4f(pos,0.);
+    return pos;
+}
+@compute @workgroup_size(8,8)
+fn before(@builtin(global_invocation_id) id:vec3u) {
+    let world = receiver(id.xy);
+    let n = vec3f(0.,1.,0.);
+    samples[640u*id.y+id.x] = original(0u,world,n,n);
+}
+@compute @workgroup_size(8,8)
+fn after(@builtin(global_invocation_id) id:vec3u) {
+    let world = receiver(id.xy);
+    let n = vec3f(0.,1.,0.);
+    samples[640u*id.y+id.x] = gather(0u,world,n,n);
+}
+"#;
+        let source = crate::rt_scene::module_source_for(&kernel,false);
+        validate(&source,"matched half-rate field receivers");
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label:None, source:wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label:None, entries:&[wgpu::BindGroupLayoutEntry {
+                binding:0,visibility:wgpu::ShaderStages::COMPUTE,
+                ty:wgpu::BindingType::Buffer {
+                    ty:wgpu::BufferBindingType::Storage{read_only:false},
+                    has_dynamic_offset:false,min_binding_size:None,
+                },count:None,
+            }],
+        });
+        let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label:None,bind_group_layouts:&[Some(scene.bind_group_layout()),Some(&layout)], immediate_size:0,
+        });
+        let pipes = ["before","after"].map(|name| d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label:Some(name),layout:Some(&pl),module:&module,entry_point:Some(name),
+            compilation_options:Default::default(),cache:None,
+        }));
+        let buffer = |size, usage| d.create_buffer(&wgpu::BufferDescriptor {
+            label:None, size, usage, mapped_at_creation:false,
+        });
+        let values = [0,1].map(|_| buffer(u64::from(width*height*16), B::STORAGE|B::COPY_SRC));
+        let groups = values.each_ref().map(|buf| d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label:None,layout:&layout, entries:&[wgpu::BindGroupEntry {
+                binding:0,resource:buf.as_entire_binding(),
+            }],
+        }));
+        const PAIRS: u32 = 9;
+        let times = d.create_query_set(&wgpu::QuerySetDescriptor {
+            label:None,ty:wgpu::QueryType::Timestamp,count:4*PAIRS,
+        });
+        let stamps = buffer(u64::from(4*PAIRS*8), B::QUERY_RESOLVE|B::COPY_SRC);
+        let mut order = Vec::new();
+        for pair in 0..PAIRS {
+            for n in 0..2 {
+                let side = ((pair+n)%2) as usize;
+                order.push(side);
+                let index = pair*4+n*2;
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label:None,timestamp_writes:Some(wgpu::ComputePassTimestampWrites {
+                        query_set:&times,beginning_of_pass_write_index:Some(index),end_of_pass_write_index:Some(index+1),
+                    }),
+                });
+                pass.set_pipeline(&pipes[side]);
+                pass.set_bind_group(0,scene.bind_group(),&[]);
+                pass.set_bind_group(1,&groups[side],&[]);
+                pass.dispatch_workgroups(width/8,height/8,1);
+            }
+        }
+        enc.resolve_query_set(&times,0..4*PAIRS,&stamps,0);
+        q.submit([enc.finish()]);
+        let ticks = bytemuck::pod_collect_to_vec::<u8,u64>(&read_buffer(ctx,&stamps));
+        let mut ms = [Vec::new(),Vec::new()];
+        for (side,t) in order.into_iter().zip(ticks.chunks_exact(2)).skip(2) {
+            assert!(t[1]>t[0], "nonpositive GPU timestamps {t:?}");
+            ms[side].push((t[1]-t[0]) as f64 * f64::from(q.get_timestamp_period()) * 1e-6);
+        }
+        let median = ms.clone().map(|mut samples| {
+            samples.sort_by(f64::total_cmp);
+            (samples[3]+samples[4]) * 0.5
+        });
+        let [old,new] = values.each_ref().map(|b| bytemuck::pod_collect_to_vec::<u8,[f32;4]>(&read_buffer(ctx,b)));
+        assert_eq!(old.len(),(width*height) as usize);
+        assert_eq!(old.len(),new.len());
+        for (a,b) in old.iter().zip(&new) {
+            assert!((a[0]-1.).abs()<1e-5 && a[3]>0., "blocked light leaked or lost receiver {a:?}");
+            assert!((0..4).all(|k| (a[k]-b[k]).abs()<1e-5), "differing receiver {a:?} vs {b:?}");
+        }
+        eprintln!("matched {width}x{height} light field GPU ms on {}, original vs early rejection medians {median:?}, samples {ms:?}",ctx.info.name);
     }
 
     // Run the production forward cache interpolation against analytical
