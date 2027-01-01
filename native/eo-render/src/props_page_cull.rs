@@ -261,15 +261,20 @@ pub(crate) fn vertex_box(model: &GpuPropModel, meshes: &[GpuPropMesh], indices: 
     (known && lo.iter().chain(&hi).chain([&wmax]).all(|v| v.is_finite())).then_some(VertexBox { lo, hi, wmax, blade })
 }
 
+/// The blade batch fits the ordinary views (rigid_vegetation/draw.rs).
+/// Its signed instance indices must also fit the last virtual page. An
+/// ambiguous stride or an unsafe page address keeps the original C0 draws.
+fn page_repeats(meshes: &[GpuPropMesh]) -> Option<u32> {
+    let mut repeats = meshes.iter().filter(|m| m.pad & REPEATED_MESH != 0).map(|m| m.pad & 0xffff);
+    let repeat = repeats.next().unwrap_or(1);
+    let limit = i32::MAX as u64 / (PAGES * u64::from(crate::props::INSTANCE_CAPACITY));
+    (repeat != 0 && u64::from(repeat) <= limit && repeats.all(|r| r == repeat)).then_some(repeat)
+}
+
 /// Each model's box and sway over every vertex any of its levels draws, and
-/// the repeats of the repeated streams. None where streams repeat by different
-/// counts, which the kernel could not tell apart.
+/// the repeats of the repeated streams.
 pub(crate) fn model_bounds(lib: &PropLibrary) -> Option<(Vec<ModelBound>, u32)> {
-    let mut repeats = lib.meshes.iter().filter(|m| m.pad & REPEATED_MESH != 0).map(|m| m.pad & 0xffff);
-    let repeat = repeats.next().unwrap_or(1).max(1);
-    if repeats.any(|r| r != repeat) {
-        return None;
-    }
+    let repeat = page_repeats(&lib.meshes)?;
     let shaped_crowns = crate::park_tree_mesh::wind_forms();
     Some((
         lib.models
@@ -343,7 +348,8 @@ impl PageCull {
         let params = buffer("prop page cull params", std::mem::size_of::<Params>() as u64, U::UNIFORM | U::COPY_DST);
         let models = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("prop page cull models"), contents: bytemuck::cast_slice(bounds), usage: U::STORAGE });
         let cmds = buffer("prop page commands", PAGES * 2 * u64::from(meshes) * crate::DRAW_ARGS_BYTES, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
-        let visible = buffer("prop page visible", PAGES * u64::from(cap) * 4, U::STORAGE);
+        let visible_usage = if cfg!(test) { U::STORAGE | U::COPY_SRC } else { U::STORAGE };
+        let visible = buffer("prop page visible", PAGES * u64::from(cap) * 4, visible_usage);
         let wind = Params { meshes, cap, models: bounds.len() as u32, repeats, ..Default::default() };
         let counts = buffer("prop page cull counts", COUNT_BYTES + 4, U::STORAGE | U::COPY_SRC | U::COPY_DST);
         let status = Status { feedback: crate::bounds::Feedback::new(device, COUNT_BYTES), frame: 0, last: (0, [0; 16]) };

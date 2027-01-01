@@ -99,6 +99,53 @@ fn pc_blade(flags: u32) -> vec2<f32> {
     return vec2<f32>(f32((flags >> 8u) & 2047u), f32((flags >> 19u) & 2047u)) * 0.001;
 }
 
+// The C0 lists are independently compacted in mesh order, then zero
+// filled (props_cull and props_offsets_large). Both parts of one mesh
+// refer to the same visible words, even at different command slots.
+// Undo blade repetition before comparing starts.
+fn pc_stride(first: u32) -> u32 {
+    return select(1u, pc.repeats, first >= 2u * pc.cap);
+}
+
+fn pc_find(part: u32, start: u32) -> u32 {
+    var lo = 0u;
+    var hi = pc.meshes;
+    while (lo < hi) {
+        let mid = lo + (hi - lo) / 2u;
+        let at = ((2u + part) * pc.meshes + mid) * 5u;
+        let first = pc_cmds[at + 4u];
+        let word = first / pc_stride(first);
+        if (pc_cmds[at + 1u] == 0u || word > start) {
+            hi = mid;
+        } else if (word < start) {
+            lo = mid + 1u;
+        } else {
+            return mid;
+        }
+    }
+    return pc.meshes;
+}
+
+// Keep draw ranges, command slots and per-command diagnostics separate.
+fn pc_emit(page: u32, part: u32, slot: u32, base: u32, out: u32, words: u32, repeats: u32) {
+    let cmd_at = ((2u + part) * pc.meshes + slot) * 5u;
+    atomicAdd(&pc_counts[page * 2u], out);
+    atomicAdd(&pc_counts[page * 2u + 1u], words - out);
+    if (pc_cmds[cmd_at] != 0u && words != 0u) {
+        let kept = select(0u, 1u << (page + 8u * part), out != 0u);
+        let cut_input = select(0u, 1u << (page + 24u), part == 1u);
+        if ((kept | cut_input) != 0u) {
+            atomicOr(&pc_counts[16], kept | cut_input);
+        }
+    }
+    let to = ((page * 2u + part) * pc.meshes + slot) * 5u;
+    pc_out_cmds[to] = pc_cmds[cmd_at];
+    pc_out_cmds[to + 1u] = out * repeats;
+    pc_out_cmds[to + 2u] = pc_cmds[cmd_at + 2u];
+    pc_out_cmds[to + 3u] = pc_cmds[cmd_at + 3u];
+    pc_out_cmds[to + 4u] = base * repeats;
+}
+
 @compute @workgroup_size(64)
 fn pc_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     let m = pc.meshes;
@@ -123,8 +170,13 @@ fn pc_cull(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     // cascade 0's words lie in [cap, 2 cap); a repeated stream's start is that times the repeats
-    let repeats = select(1u, pc.repeats, first >= 2u * pc.cap);
+    let repeats = pc_stride(first);
     let start = first / repeats;
+    // One writer per range. The cutout owns a mixed mesh so repeated
+    // blades keep the entire C0 list for both draws. For ordinary meshes
+    // pc_models bounds both parts, so a single page test covers both.
+    let other = pc_find(1u - part, start);
+    if (part == 0u && other < m) { return; }
     let words = instances / repeats;
     let vp = pc_views[3u + page].vp;
     let row_x = vec4<f32>(vp[0].x, vp[1].x, vp[2].x, vp[3].x);
@@ -155,19 +207,8 @@ fn pc_cull(@builtin(global_invocation_id) id: vec3<u32>) {
             out++;
         }
     }
-    atomicAdd(&pc_counts[page * 2u], out);
-    atomicAdd(&pc_counts[page * 2u + 1u], words - out);
-    if (pc_cmds[cmd_at] != 0u && words != 0u) {
-        let kept = select(0u, 1u << (page + 8u * part), out != 0u);
-        let cut_input = select(0u, 1u << (page + 24u), part == 1u);
-        if ((kept | cut_input) != 0u) {
-            atomicOr(&pc_counts[16], kept | cut_input);
-        }
+    pc_emit(page, part, slot, base, out, words, repeats);
+    if (other < m) {
+        pc_emit(page, 0u, other, base, out, words, 1u);
     }
-    let to = ((page * 2u + part) * m + slot) * 5u;
-    pc_out_cmds[to] = pc_cmds[cmd_at];
-    pc_out_cmds[to + 1u] = out * repeats;
-    pc_out_cmds[to + 2u] = pc_cmds[cmd_at + 2u];
-    pc_out_cmds[to + 3u] = pc_cmds[cmd_at + 3u];
-    pc_out_cmds[to + 4u] = base * repeats;
 }

@@ -63,6 +63,90 @@ fn the_kernel_validates() {
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
 }
 
+#[test]
+fn vsm_unsafe_blade_strides_keep_c0_lists() {
+    let mesh = |n| GpuPropMesh { pad: REPEATED_MESH | n, ..Default::default() };
+    let cap = u64::from(crate::props::INSTANCE_CAPACITY);
+    let last = (i32::MAX as u64 / (PAGES * cap)) as u32;
+    assert!(u64::from(last + 1) * crate::props::VIEWS * cap <= i32::MAX as u64);
+    assert_eq!(page_repeats(&[GpuPropMesh::default()]), Some(1));
+    assert_eq!(page_repeats(&[mesh(last), mesh(last)]), Some(last));
+    assert_eq!(page_repeats(&[mesh(last + 1)]), None);
+    assert_eq!(page_repeats(&[mesh(0)]), None);
+    assert_eq!(page_repeats(&[mesh(2), mesh(3)]), None);
+}
+
+/// As in the C0 prefix scan, a mixed mesh has two commands sharing a
+/// visible range. The independently compacted lists give them different
+/// slots. Repeated blades keep both instances even when one misses a page.
+#[test]
+#[ignore = "requires a native GPU"]
+fn vsm_mixed_prop_draws_share_the_correct_visible_instances_gpu() {
+    use wgpu::{BufferUsages as U, util::DeviceExt};
+    let options = crate::GpuOptions::default();
+    let ctx = crate::GpuContext::new(crate::GpuContext::create_instance(&options), None, options)
+        .expect("requires a GPU adapter for prop page culling");
+    let d = &ctx.device;
+    let model = ModelBound { lo: [-0.1; 3], hi: [0.1; 3], wmax: 0., flags: CULLABLE };
+    let cull = PageCull::new(d, (&[model], 3), 5, 8);
+    let init = |usage, contents: &[u8]| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None, usage, contents,
+    });
+    let mut matrices = [[0f32; 64]; 11];
+    for (slot, x) in [(0usize, 0f32), (7, 4.)] {
+        let vp = glam::Mat4::from_translation(glam::Vec3::new(-x, 0., 0.));
+        matrices[3 + slot][..16].copy_from_slice(&vp.to_cols_array());
+    }
+    let views = init(U::UNIFORM, bytemuck::cast_slice(&matrices));
+    let rows = [0f32, 4., 0., 4., 4., 0.].map(|x| {
+        let mut row = [0u32; 12];
+        row[0] = x.to_bits();
+        row[4..7].fill(1f32.to_bits());
+        row
+    });
+    let props = init(U::STORAGE, bytemuck::cast_slice(&rows));
+    let mut source = [0u32; 16];
+    source[8..14].copy_from_slice(&[0, 1, 2, 3, 4, 5]);
+    let visible = init(U::STORAGE, bytemuck::cast_slice(&source));
+    let mut lists = [[0u32; 5]; 20];
+    // Opaque only, wood with repeated blades, wood with ordinary cutouts.
+    lists[10..13].copy_from_slice(&[[3, 1, 10, 0, 8], [3, 2, 20, 1, 9], [3, 2, 40, 3, 12]]);
+    // Repeated blades, cutout only, ordinary cutouts. Raw starts are not sorted.
+    lists[15..18].copy_from_slice(&[[6, 6, 200, 1, 27], [3, 1, 300, 2, 11], [6, 2, 400, 3, 12]]);
+    let input = init(U::STORAGE, bytemuck::cast_slice(&lists));
+    let read = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size: 4 + cull.cmds.size() + cull.visible.size(),
+        usage: U::COPY_DST | U::MAP_READ, mapped_at_creation: false,
+    });
+    let mut enc = d.create_command_encoder(&Default::default());
+    cull.encode(d, &ctx.queue, &mut enc, &props, &visible, &input, &views, 0x81);
+    cull.copy_caster_classes(&mut enc, &read, 0);
+    enc.copy_buffer_to_buffer(&cull.cmds, 0, &read, 4, cull.cmds.size());
+    enc.copy_buffer_to_buffer(&cull.visible, 0, &read, 4 + cull.cmds.size(), cull.visible.size());
+    ctx.queue.submit([enc.finish()]);
+    let words: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+    assert_eq!(words[0], 0x81818181);
+    let (cmds, ids) = words[1..].split_at(cull.cmds.size() as usize / 4);
+    for (page, tree) in [(0usize, 5u32), (7, 4)] {
+        let draw = |slot: usize, repeats: usize, expected: &[u32]| {
+            let at = (page * 10 + slot) * 5;
+            let cmd = &cmds[at..at + 5];
+            let original = lists[10 + slot];
+            assert_eq!((cmd[0], &cmd[2..4]), (original[0], &original[2..4]));
+            assert_eq!(cmd[1] as usize, expected.len() * repeats);
+            assert_eq!(cmd[4] as usize % repeats, 0);
+            let start = cmd[4] as usize / repeats;
+            assert_eq!(&ids[start..start + expected.len()], expected, "page {page} slot {slot}");
+        };
+        draw(0, 1, if page == 0 { &[0] } else { &[] });
+        draw(1, 1, &[1, 2]);
+        draw(5, 3, &[1, 2]);
+        draw(6, 1, if page == 7 { &[3] } else { &[] });
+        draw(2, 1, &[tree]);
+        draw(7, 1, &[tree]);
+    }
+}
+
 /// Two live page slots. Compare the masks with the actual output commands
 /// as a cutout moves between pages, leaves both, and disappears from C0.
 #[test]
