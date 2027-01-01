@@ -37,6 +37,7 @@ fn source() -> String {
 enum Case {
     Sequence,
     Dense,
+    Doorway,
     Distribution,
     Seed,
     ControlSeed,
@@ -180,6 +181,20 @@ fn frames() -> Vec<Frame> {
             lamps.reverse();
         }
     }
+    // The same emitter moves left to right across the fixed triangle at
+    // half distance. The middle pair must be black on the first frame.
+    // Then switch emitters, turn the supply off, remove it and restore it.
+    let restored = lamp(3., 0., 96., [0., 0., 1.]);
+    for lights in [
+        vec![blue], vec![blue],
+        vec![lamp(0., 0., 128., [0., 0., 1.])],
+        vec![lamp(0., 0., 128., [0., 0., 1.])],
+        vec![red], vec![red],
+        vec![restored], vec![GpuLight { intensity: 0., ..restored }],
+        vec![], vec![restored], vec![restored],
+    ] {
+        frames.push(Frame { case: Case::Doorway, ..cut("moving past occluder", lights, 0., true) });
+    }
     frames
 }
 
@@ -196,7 +211,7 @@ fn expected(frame: &Frame, x: usize) -> (usize, [f64; 3]) {
         let range = f64::from(li.range);
         let cosine = ly / dist;
         assert!(cosine > 0.65);
-        if dist >= range || li.dir[1] > 0. { continue; }
+        if dist >= range || li.dir[1] > 0. || li.intensity <= 0. { continue; }
         // Kind 2 signals use the authored cone. A negative outer cosine
         // selects the roof beacon's broader lobe. The surface cosine and
         // the emitter's direction cosine differ for a tilted signal.
@@ -334,7 +349,7 @@ fn verify(frames: &[Frame], data: &[u8]) {
                     if frame.case == Case::Reset { assert_eq!(fresh, temporal); }
                 }
                 Case::Seed | Case::ControlSeed | Case::Dense => assert_eq!(fresh, temporal),
-                Case::Sequence => {}
+                Case::Sequence | Case::Doorway => {}
             }
             if i == 0 {
                 // No prior and identical receiver support. A reservoir
@@ -438,7 +453,15 @@ fn split_direct_spatial_rgb_and_current_support_gpu() {
                 compilation_options: Default::default(), cache: None,
             })
         });
+    let filter = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("doorway bilateral"), layout: None, module: &module,
+        entry_point: Some("restir_bilateral"), compilation_options: Default::default(), cache: None,
+    });
     let cuts = frames();
+    let moving = cuts.iter().filter(|f| f.case == Case::Doorway).count();
+    let filtered = make_tex(d, "doorway filtered", WH, RestirDi::FORMAT);
+    let filtered_read = buf(RGB * moving as u64, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+    let mut sample = 0;
     let dst = buf(STEP * cuts.len() as u64, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
     let order = buf(ORDER_BUFFER_BYTES, wgpu::BufferUsages::STORAGE);
     let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
@@ -459,7 +482,7 @@ fn split_direct_spatial_rgb_and_current_support_gpu() {
         // depths differ by less than the production reprojection guard.
         let vp = glam::Mat4::IDENTITY.to_cols_array_2d();
         let (seed, history) = match frame.case {
-            Case::Sequence => (i as u32, i > 0),
+            Case::Sequence | Case::Doorway => (i as u32, i > 0),
             Case::Distribution | Case::Dense => (1000 + i as u32, false),
             Case::Seed | Case::ControlSeed => (2000, false),
             Case::Reset => (2001, false),
@@ -513,10 +536,59 @@ fn split_direct_spatial_rgb_and_current_support_gpu() {
             },
             raw.texture().size(),
         );
+        if frame.case == Case::Doorway {
+            let group = |index, entries: &[wgpu::BindGroupEntry<'_>]| d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None, layout: &filter.get_bind_group_layout(index), entries,
+            });
+            let params = group(1, &[be(0, u.as_entire_binding())]);
+            let images = group(2, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(7, T(&filtered))]);
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&filter);
+                pass.set_bind_group(1, &params, &[]);
+                pass.set_bind_group(2, &images, &[]);
+                pass.dispatch_workgroups(WH.0.div_ceil(8), WH.1.div_ceil(8), 1);
+            }
+            enc.copy_texture_to_buffer(
+                filtered.texture().as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &filtered_read,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: RGB * sample, bytes_per_row: Some(ROW), rows_per_image: None,
+                    },
+                },
+                filtered.texture().size(),
+            );
+            sample += 1;
+        }
         let at = STEP * i as u64 + RGB;
         enc.copy_buffer_to_buffer(&fresh, 0, &dst, at, BANK);
         enc.copy_buffer_to_buffer(&hist[cur], 0, &dst, at + BANK, BANK);
     }
     ctx.queue.submit([enc.finish()]);
     verify(&cuts, &crate::read_mapped(&ctx, &dst).unwrap());
+    let data = crate::read_mapped(&ctx, &filtered_read).unwrap();
+    let images: Vec<_> = data.chunks_exact(RGB as usize).collect();
+    assert_eq!(images.len(), 11);
+    let mut peak_error = 0f64;
+    for (i, (image, frame)) in images.iter().zip(cuts.iter().filter(|f| f.case == Case::Doorway)).enumerate() {
+        let (_, rgb) = expected(frame, 0);
+        for (p, pixel) in image.chunks_exact(8).enumerate() {
+            let actual = bytemuck::pod_read_unaligned::<[u16; 4]>(pixel)
+                .map(crate::scene_light::f16_to_f32).map(f64::from);
+            for (got, target) in actual.into_iter().zip(rgb) {
+                if target == 0. {
+                    assert_eq!(got, 0., "history leak frame {i} pixel {p}");
+                } else {
+                    let error = (got / target - 1.).abs();
+                    assert!(error <= 0.0011, "doorway frame {i} pixel {p}: {got} != {target}");
+                    peak_error = peak_error.max(error);
+                }
+            }
+        }
+    }
+    for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 9), (9, 10)] {
+        assert_eq!(images[a], images[b], "filtered replay drifted between {a} and {b}");
+    }
+    eprintln!("11 filtered lamp frames, peak relative error {peak_error:.6}, zero stale RGB in dark channels");
 }
