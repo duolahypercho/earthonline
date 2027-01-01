@@ -242,11 +242,14 @@ def inspect(live, report):
     change({"panel": "Point lights"})
     capture("04a-before-light", "Point lights", {"Light": "—"})
     light_id = change({"light.inspection": {"position": [x, y + 2, z], "kelvin": 3200,
-                                             "candela": 800, "range": 12}})
-    lit = {"Light": "inspection", "Candela": "800 cd", "Kelvin": "3200 K", "Range": "12.0 m"}
+                                             "candela": 20000, "range": 12}})
+    lit = {"Light": "inspection", "Candela": "20000 cd", "Kelvin": "3200 K", "Range": "12.0 m"}
     capture("04-light", "Point lights", lit)
     observe("04-light")
-    assets = request("assets", prefix="vehicle/")["assets"] or request("assets", prefix="person/")["assets"]
+    # A person fits an interior inspection point. Keep the actual vehicle
+    # catalog for the independent asset-scope changes below.
+    vehicle_assets = request("assets", prefix="vehicle/")["assets"]
+    assets = request("assets", prefix="person/")["assets"] or vehicle_assets
     if not assets:
         raise ValueError("No resident playable asset for the editor check")
     change({"panel": "Objects"})
@@ -256,7 +259,7 @@ def inspect(live, report):
     observe("05-object")
     # Exercise independent sessions on actual catalog entries. The scene is
     # private. Do not rely on another project shipping a particular model.
-    vehicles = [a for a in assets if a.startswith("vehicle/") and "at.asset/" + a not in before]
+    vehicles = [a for a in vehicle_assets if a.startswith("vehicle/") and "at.asset/" + a not in before]
     if len(vehicles) >= 2:
         other = uuid.uuid4().hex
         scopes = ["asset/" + a for a in vehicles[:2]]
