@@ -17,6 +17,10 @@ pub fn ui_views(format: wgpu::TextureFormat) -> &'static [wgpu::TextureFormat] {
     if format == HDR_FORMAT { &[] } else { &[wgpu::TextureFormat::Rgba8Unorm] }
 }
 
+pub(crate) fn present_mode(args: &Args) -> wgpu::PresentMode {
+    if args.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync }
+}
+
 fn supports_hdr(caps: &wgpu::SurfaceCapabilities) -> bool {
     // The legacy formats list is for Auto. Some backends only advertise
     // floating-point targets in the explicit color-space table.
@@ -136,7 +140,7 @@ impl Display {
         if !matches!(overlay, Overlay::None) && plain != config.format {
             config.view_formats = vec![plain];
         }
-        config.present_mode = if args.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+        config.present_mode = present_mode(args);
         surface.configure(&ctx.device, &config);
         Ok((config, Self {
             next_read,

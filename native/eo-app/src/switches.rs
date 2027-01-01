@@ -149,9 +149,6 @@ impl Switch {
     const fn inert(self) -> Self {
         Switch { status: Status::Inert, ..self }
     }
-    const fn reserved(self) -> Self {
-        Switch { status: Status::Reserved, ..self }
-    }
     const fn value(self, v: &'static str) -> Self {
         Switch { value: Some(v), ..self }
     }
@@ -223,7 +220,7 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-street-trees")
         .probe(|a, _| Some(a.props2.inventory_trees))
         .calls(&["inventory_trees::set_enabled("]),
-    row("--tree-walk-room", "--no-tree-walk-room", C::Args, L::Leaves, false, false, "eo-props furniture::set_tree_walk_room (eo-app props.rs, as the furniture is installed)", "(opt-in until its play-look captures and bench) a list tree on a walk under SF's minimum for a street tree takes its through route on the drawn walk paving behind the band")
+    row("--tree-walk-room", "--no-tree-walk-room", C::Args, L::Leaves, false, false, "eo-props furniture::set_tree_walk_room (eo-app props.rs, as the furniture is installed)", "(High and Hyper play) a list tree on a walk under SF's minimum for a street tree takes its through route on the drawn walk paving behind the band")
         .group("--no-street-trees")
         .probe(|a, _| Some(a.props2.tree_walk_room))
         .calls(&["set_tree_walk_room("]),
@@ -342,7 +339,7 @@ pub const SWITCHES: &[Switch] = &[
     row("--arbor2", "--no-arbor2", C::Args, L::Query, false, true, "eo-props arbor::set_arbor2 (main.rs, with --arbor)", "the arbor trees grown (arbor::grow2): size classes, maintenance histories, space colonization")
         .probe(|a, _| Some(a.props2.arbor2))
         .calls(&["set_arbor2("]),
-    row("--arbor-fit", "--no-arbor-fit", C::Args, L::Leaves, false, false, "eo-props arbor::set_arbor_fit (main.rs, with --arbor --arbor2)", "(opt-in until captures and a blind review) the arbor variants fitted to the drawn height per taxon, near cards no larger than the species' true leaf (arbor::fit)")
+    row("--arbor-fit", "--no-arbor-fit", C::Args, L::Leaves, false, false, "eo-props arbor::set_arbor_fit (main.rs, with --arbor --arbor2)", "(High and Hyper play) the arbor variants fitted to the drawn height per taxon, near cards no larger than the species' true leaf (arbor::fit)")
         .probe(|a, _| Some(a.props2.arbor_fit))
         .calls(&["set_arbor_fit("]),
     row("--grown-trees", "--no-grown-trees", C::Args, L::Leaves, false, false, "eo-app props.rs (the library's `heroes`, with --arbor --arbor2; eo-props arbor::hero3::cook_heroes_with)", "the pollarded London planes' hero level to 20 m: welded wood, this year's shoots, every leaf on its shoot (eo-render props_lib2/arbor_hero.rs)")
@@ -631,9 +628,6 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-gg3-vegetation")
         .probe(|_, r| Some(eo_landmarks::vegetation::Gg3::from_args(r).naip_planting))
         .calls(&[".naip_planting"]),
-    row("", "--no-veg-scans", C::CommandLine, L::Leaves, false, false, "none", "RESERVED: nothing reads it (eo-landmarks vegetation.rs:245-248; Gg3::from_args never asks for it)")
-        .reserved()
-        .group("--no-gg3-vegetation"),
     row("", "--no-cliff-rock-cover", C::CommandLine, L::Leaves, true, true, "eo-landmarks vegetation::plantable (cliff_rock_cover; ground_cover.rs)", "no plant on a cliff over a beach, mapped bare rock or a sand cliff")
         .group("--no-gg3-vegetation")
         .probe(|_, r| Some(eo_landmarks::vegetation::Gg3::from_args(r).cliff_rock_cover))
@@ -722,7 +716,7 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-plant-detail")
         .probe(|_, r| Some(eo_landmarks::vegetation::PlantDetail::from_args(r).bank_casters))
         .calls(&[".bank_casters"]),
-    row("--shrub-leaves", "", C::CommandLine, L::Leaves, false, false, "eo-landmarks vegetation::plant_detail (shrub_leaves)", "opt-in: the coastal shrubs' near level as leaves on twigs, not photo cards (held back 2026-12-09: drew as a dark solid mass in play)")
+    row("--shrub-leaves", "--no-shrub-leaves", C::CommandLine, L::Leaves, false, false, "eo-landmarks vegetation::plant_detail (shrub_leaves)", "opt-in: the coastal shrubs' near level as leaves on twigs, not photo cards (held back 2026-12-09: drew as a dark solid mass in play)")
         .group("--no-plant-detail")
         .probe(|_, r| Some(eo_landmarks::vegetation::PlantDetail::from_args(r).shrub_leaves))
         .calls(&[".shrub_leaves"]),
@@ -737,7 +731,7 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-plant-detail")
         .probe(|_, r| Some(eo_landmarks::vegetation::PlantDetail::from_args(r).plant_cast_rule))
         .calls(&[".plant_cast_rule", "plant_casters(", "plant_cast_h0("]),
-    row("--plant-bark", "", C::CommandLine, L::Leaves, false, false, "eo-landmarks vegetation::plant_detail (plant_bark)", "opt-in: one procedural-wood path for the bank willow's limbs and wands, the verge's roots and logs and the tea-tree hedge's stems (welded limbs, bark in metres, measured bark classes)")
+    row("--plant-bark", "--no-plant-bark", C::CommandLine, L::Leaves, false, false, "eo-landmarks vegetation::plant_detail (plant_bark)", "opt-in: one procedural-wood path for the bank willow's limbs and wands, the verge's roots and logs and the tea-tree hedge's stems (welded limbs, bark in metres, measured bark classes)")
         .group("--no-plant-detail")
         .probe(|_, r| Some(eo_landmarks::vegetation::PlantDetail::from_args(r).plant_bark))
         .calls(&[".plant_bark"]),
@@ -842,18 +836,14 @@ pub const SWITCHES: &[Switch] = &[
         .calls(&["palace_lawn_layers("]),
     row("--palace-turf-cover", "--no-palace-turf-cover", C::CommandLine, L::Leaves, false, false, "eo-render landmarks::palace_turf_cover (palace_turf.wgsl, lawn_blades_draw.wgsl)", "living-leaf turf cover on the Palace of Fine Arts lawns and east verge (opt-in, with --palace-lawn-layers)")
         .calls(&["palace_turf_cover("]),
-    // ---- taken by the `--ui` window's parser only (ui.rs:880, "main's roofs_flags"), read by nothing since e79a3fb02 ----
-    row("--yard-lidar-trees", "--no-yard-lidar-trees", C::CommandLine, L::Leaves, false, false, "none since e79a3fb02 (ui.rs:880 takes it for main.rs roofs_flags, which no longer reads it: main.rs:3634-3645)", "INERT: eo-props lidar_trees::set_enabled (lidar_trees.rs:40) has no caller since e79a3fb02, so ENABLED stays false (lidar_trees.rs:38) and the residential lidar trees (eo-app props.rs:2690) are never drawn. main.rs and play.rs refuse it")
-        .inert()
+    // Launch switches shared by the title, play and capture paths.
+    row("--yard-lidar-trees", "--no-yard-lidar-trees", C::CommandLine, L::Leaves, false, false, "eo-props lidar_trees::enabled", "Residential trees measured by the installed lidar pack")
         .calls(&["lidar_trees::set_enabled(", "lidar_trees::enabled("]),
-    row("", "--no-yard-plants", C::CommandLine, L::Leaves, true, true, "none since e79a3fb02 (ui.rs:880 takes it for main.rs roofs_flags, which no longer reads it)", "INERT: eo-props yards::set_plants_enabled (yards.rs:42) has no caller since e79a3fb02, so the yards' plants stay on with --yard-detail (yards.rs:28, 48-50). main.rs and play.rs refuse it")
-        .inert()
+    row("", "--no-yard-plants", C::CommandLine, L::Leaves, true, true, "eo-props yards::plants_enabled", "Plants and dependent props in measured yards with --yard-detail")
         .calls(&["set_plants_enabled(", "plants_enabled("]),
-    row("", "--no-ground-green", C::CommandLine, L::Leaves, true, true, "none since e79a3fb02 (ui.rs:880 takes it for main.rs roofs_flags, which no longer reads it)", "INERT: eo-render ground2::set_on (ground2.rs:177) has no caller since e79a3fb02, so the built city's yard-vegetation green (ground2.rs:12-18, 347) stays on. main.rs and play.rs refuse it")
-        .inert()
+    row("", "--no-ground-green", C::CommandLine, L::Leaves, true, true, "eo-render ground2::on", "Measured vegetation colour on built ground")
         .calls(&["ground2::set_on(", "on(\"green\")"]),
-    row("", "--no-ground-hills", C::CommandLine, L::Leaves, true, true, "none since e79a3fb02 (ui.rs:880 takes it for main.rs roofs_flags, which no longer reads it)", "INERT: eo-render ground2::set_on (ground2.rs:177) has no caller since e79a3fb02, so the unbuilt ground's and parks' summer-grass, scrub and grove tones (ground2.rs:19-23, 347) stay on. main.rs and play.rs refuse it")
-        .inert()
+    row("", "--no-ground-hills", C::CommandLine, L::Leaves, true, true, "eo-render ground2::on", "Grass, scrub and grove tones on unbuilt ground")
         .calls(&["ground2::set_on(", "on(\"hills\")"]),
 ];
 
@@ -867,6 +857,10 @@ pub const SHARED: &[(&str, &str)] = &[
 
 /// The vegetation-like names the parsers accept that are not vegetation, each with why.
 pub const NOT_VEGETATION: &[(&str, &str)] = &[
+    ("--golden-gate-toll-canopy", "the toll plaza roof over the lanes (eo-data toll_plaza)"),
+    ("--no-golden-gate-toll-canopy", "as --golden-gate-toll-canopy"),
+    ("--stacked-portal-cover", "the road deck above a portal (eo-structures)"),
+    ("--no-stacked-portal-cover", "as --stacked-portal-cover"),
     ("--planet-turf", "the regional view's surveyed grass: a planet option only play.rs parses (flags.rs `planet` lists it)"),
     ("--no-planet-turf", "as --planet-turf"),
     ("--planet-trees", "the regional view's trees from the city's own library: a planet option only play.rs parses, as --planet-turf"),
@@ -973,11 +967,11 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-black-point-rockweed", "as --black-point-rockweed"),
     ("--bike-lane-green", "the bike lanes' green paint (eo-street options bike_lane_green): street markings"),
     ("--no-bike-lane-green", "as --bike-lane-green"),
-    // (the `--ui` window's names for main.rs roofs_flags, ui.rs:879-880)
-    ("--no-roof-plant", "the roofs' mechanical plant (rooftop units; eo-kit roof_plant_allowance): buildings; ui.rs takes it, nothing reads it since e79a3fb02"),
-    ("--no-yard-objects", "the rear yards' objects (eo-props yards items, props_lib2 yard_items): props; ui.rs takes it, nothing reads it since e79a3fb02"),
-    ("--no-yard-stairs", "the yards' houses' back stairs, doors and downspouts (props_lib2 yard_backs): buildings; ui.rs takes it, nothing reads it since e79a3fb02"),
-    ("--no-yard-wood", "the yards' timber framing and fences (eo-props yards wood_enabled): props; ui.rs takes it, nothing reads it since e79a3fb02"),
+    // Site controls whose subjects are structures or props.
+    ("--no-roof-plant", "the roofs' mechanical plant (rooftop units; eo-kit roof_plant_allowance): buildings"),
+    ("--no-yard-objects", "the rear yards' objects (eo-props yards items, props_lib2 yard_items): props"),
+    ("--no-yard-stairs", "the yards' houses' back stairs, doors and downspouts (props_lib2 yard_backs): buildings"),
+    ("--no-yard-wood", "the yards' timber framing and fences (eo-props yards wood_enabled): props"),
     // Golden Gate Park's layers that are not vegetation (`Args::park_layers_mut`; the play look's step 13)
     ("--no-golden-gate-park", "the park as a place (lakes, paths, buildings); its vegetation is in its --park-* rows"),
     ("--no-park-polo-track", "the Polo Fields cycling track's measured asphalt finish: paving"),
@@ -1001,71 +995,39 @@ pub const CROSS_FAMILY_GROUPS: &[(&str, &str)] = &[
     ("--no-aaa-buildings", "the tier's AAA building and skyline bits, the street trees' leaf tint and sky wrap among them (quality.rs:1171)"),
 ];
 
-/// Registered names only the `--ui` window's parser takes (ui.rs:880): main.rs and play.rs
-/// refuse them, and nothing reads them (their rows are inert).
-pub const UI_ONLY: &[&str] = &["--yard-lidar-trees", "--no-yard-lidar-trees", "--no-yard-plants", "--no-ground-green", "--no-ground-hills"];
+/// The census checks this exception list against all three parsers.
+pub const UI_ONLY: &[&str] = &[];
 
 /// Registered names (and rows' groups) the `--ui` window's parser (ui.rs `Flags::parse_with`)
 /// refuses today (`unknown argument ... with --ui`): most of the nature bits, the GG2, GG3,
-/// Grass2, Grass3, plant detail and flora tables, the park's layers, the far layer's. The
+/// Grass2, Grass3 and flora tables, the park's layers, the far layer's. The
 /// census keeps this list exact; the window's parsing is A2's (`--ui` is not the play look).
 pub const UI_REFUSES: &[&str] = &[
-    "--bank-casters", "--bare-ground", "--canopy-light", "--crown-light", "--far-canopy", "--far-palms", "--fern-pinnae", "--ground-cover", "--hill-cover", "--house-street-garden", "--ivy-albedo", "--lawn-albedo",
+    "--bare-ground", "--canopy-light", "--crown-light", "--far-canopy", "--far-palms", "--ground-cover", "--hill-cover", "--house-street-garden", "--lawn-albedo",
     "--lawn-keep", "--lawn-mask-threads", "--lawn-pattern", "--lawn-tone", "--leaf-diag", "--leaf-shade", "--leaf-venation", "--measured-canopy", "--mown-grass", "--natural-ground",
-    "--no-bank-casters", "--no-bare-ground", "--no-blade-shading", "--no-bloom-date", "--no-bluff-scrub", "--no-canopy-light", "--no-city-canopy-trees",
-    "--no-city-grass", "--no-city-planting", "--no-cliff-rock-cover", "--no-coastal-trees", "--no-crown-light", "--no-far-canopy", "--no-far-palms", "--no-far-species",
-    "--no-far-tree-density", "--no-far-tree-light", "--no-fern-pinnae", "--no-flora", "--no-flora-flowers", "--no-gg2-far", "--no-gg2-vegetation", "--no-gg3",
-    "--no-gg3-vegetation", "--no-golden-gate-park-all", "--no-grass-color-variety", "--no-grass-ramp", "--no-grass2", "--no-grass3", "--no-ground-cover",
-    "--no-hill-cover", "--no-hlod-trees", "--no-house-street-garden", "--no-ivy-albedo", "--no-lawn-albedo", "--no-lawn-keep", "--no-lawn-mask-threads",
+    "--no-bare-ground", "--no-blade-shading", "--no-bloom-date", "--no-bluff-scrub", "--no-canopy-light", "--no-city-canopy-trees",
+    "--no-city-grass", "--no-city-planting", "--no-cliff-rock-cover", "--no-crown-light", "--no-far-canopy", "--no-far-palms", "--no-far-species",
+    "--no-far-tree-density", "--no-far-tree-light", "--no-flora", "--no-flora-flowers", "--no-gg2-far",
+    "--no-gg3-vegetation", "--no-golden-gate-park-all", "--no-grass-color-variety", "--no-grass-ramp", "--no-grass2", "--no-grass3",
+    "--no-hill-cover", "--no-hlod-trees", "--no-house-street-garden", "--no-lawn-albedo", "--no-lawn-keep", "--no-lawn-mask-threads",
     "--no-lawn-pattern", "--no-lawn-tone", "--no-leaf-shade", "--no-leaf-venation", "--no-lidar-trees", "--no-mat-free-meadow", "--no-measured-canopy", "--no-meadow-breakup", "--no-meadow-cover",
     "--no-meadow-types", "--no-mown-grass", "--no-naip-planting", "--no-natural-ground", "--no-palm-detail", "--no-palm-leaflets", "--no-palm-variety",
     "--no-park-aaa-assets", "--no-park-aerial-ground", "--no-park-bank-flowers", "--no-park-bed-edges", "--no-park-canopy", "--no-park-conservatory",
     "--no-park-crown-views", "--no-park-cycle-verge", "--no-park-flower-detail", "--no-park-ground-cover", "--no-park-habitat", "--no-park-margins",
-    "--no-park-materials", "--no-park-polo-hedge", "--no-park-trees", "--no-park-turf-fibres", "--no-park-verge-life", "--no-plant-cast-rule", "--no-plant-detail", "--no-scrub-bloom",
-    "--no-scrub-mounds", "--no-scrub-species", "--no-sward-park-map", "--no-temporal-lod-fade", "--no-tunnel-plant-clearance", "--no-turf", "--no-turf-sward", "--no-sward-light", "--no-one-lawn",
-    "--no-veg-scans", "--no-verge-bark", "--no-wet-foliage", "--palm-detail", "--palm-leaflets", "--palm-variety", "--park-aaa-assets", "--park-aerial-ground",
+    "--no-park-materials", "--no-park-polo-hedge", "--no-park-trees", "--no-park-turf-fibres", "--no-park-verge-life", "--no-scrub-bloom",
+    "--no-scrub-mounds", "--no-scrub-species", "--no-sward-park-map", "--no-temporal-lod-fade", "--no-tunnel-plant-clearance", "--no-turf", "--no-turf-sward", "--no-sward-light",
+    "--no-wet-foliage", "--palm-detail", "--palm-leaflets", "--palm-variety", "--park-aaa-assets", "--park-aerial-ground",
     "--park-bank-flowers", "--park-bed-edges", "--park-canopy", "--park-conservatory", "--park-crown-views", "--park-cycle-verge", "--park-flower-detail",
     "--park-ground-cover", "--park-habitat", "--park-margins", "--park-materials", "--park-polo-hedge", "--park-trees", "--park-turf-fibres",
-    "--park-verge-life", "--plant-bark", "--plant-cast-rule", "--shrub-leaves", "--one-lawn", "--open-scrub", "--sward-light", "--temporal-lod-fade", "--turf", "--turf-sward", "--verge-bark", "--wet-foliage",
+    "--park-verge-life", "--open-scrub", "--sward-light", "--temporal-lod-fade", "--turf", "--turf-sward", "--wet-foliage",
 ];
 
-/// Registered names the `--ui` window's parser takes and drops: the parse does not set the
-/// feature as the form says (the census keeps this list exact). `--street-trees` and
-/// `--no-street-trees` have a no-op arm there (ui.rs:863) ahead of `Props2Args::parse_flag`,
-/// so the window's street trees keep their plain-run state whichever is given.
-pub const UI_DROPS: &[&str] = &["--street-trees"];
+/// The UI parser must apply every accepted vegetation switch. The census
+/// compares the observed exceptions with this list, including when it is empty.
+pub const UI_DROPS: &[&str] = &[];
 
-/// Registered names (and rows' groups) play.rs's `parse_full` refuses today (`--play:
-/// unknown argument`), besides `UI_ONLY`'s: a kill switch a player cannot pass. The census
-/// keeps this list exact; a later slice adds the arms (parsing is out of A1's scope).
-pub const PLAY_REFUSES: &[&str] = &[
-    // the coastal vegetation's GG2 and GG3 tables (main.rs takes them by table, play.rs has no such arm)
-    "--no-gg2-vegetation",
-    "--no-coastal-trees",
-    "--no-gg3-vegetation",
-    "--no-naip-planting",
-    "--no-veg-scans",
-    "--no-cliff-rock-cover",
-    "--no-far-species",
-    "--no-far-tree-light",
-    "--no-bloom-date",
-    "--no-grass-color-variety",
-    // the flora pass's table
-    "--no-flora",
-    "--no-scrub-species",
-    "--no-grass-ramp",
-    "--no-bluff-scrub",
-    "--no-flora-flowers",
-    // the cross-family roll-ups (CROSS_FAMILY_GROUPS)
-    "--no-gg3",
-    // the far layer's (eo-render far_city::SWITCHES, hlod::HlodOptions::FLAGS)
-    "--no-gg2-far",
-    "--no-far-tree-density",
-    "--no-hlod-trees",
-    // main.rs's own arm
-    "--lawn-mask-threads",
-    "--no-lawn-mask-threads",
-];
+/// Every registered vegetation row outside UI_ONLY must work in play.
+pub const PLAY_REFUSES: &[&str] = &[];
 
 /// Every registered row whose `on` or `off` form is `name`.
 pub fn rows_named(name: &str) -> impl Iterator<Item = &'static Switch> + '_ {

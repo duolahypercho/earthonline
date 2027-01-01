@@ -32,7 +32,10 @@ use eo_sim::native::{Chain, NativeSource};
 
 /// The switches: (`--no-corridor-traffic` absent, `--no-deck-walkers` absent).
 pub fn switches() -> (bool, bool) {
-    let args: Vec<String> = std::env::args().collect();
+    switches_in(&std::env::args().collect::<Vec<_>>())
+}
+
+pub(super) fn switches_in(args: &[String]) -> (bool, bool) {
     let has = |s: &str| args.iter().any(|a| a == s);
     let traffic = !has("--no-corridor-traffic");
     (traffic, traffic && !has("--no-deck-walkers"))

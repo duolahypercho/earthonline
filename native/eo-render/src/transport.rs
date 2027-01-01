@@ -2,7 +2,7 @@
 //! The capture and play parsers accept the same switches in command order.
 use std::sync::OnceLock;
 
-pub const FEATURES: [&str; 12] = [
+pub const TRANSPORT_SWITCHES: [&str; 12] = [
     "conserve-energy",
     "integrated-skylight",
     "directional-visibility",
@@ -17,7 +17,7 @@ pub const FEATURES: [&str; 12] = [
     "night-irradiance",
 ];
 
-const ALL: u32 = (1 << FEATURES.len()) - 1;
+const ALL: u32 = (1 << TRANSPORT_SWITCHES.len()) - 1;
 
 /// Limit a capture to one enabled option. Never enable an option disabled
 /// on the command line, so one camera file can be run on both sides.
@@ -26,7 +26,7 @@ pub struct Selection(Option<usize>);
 
 impl Selection {
     pub fn only(name: &str) -> Option<Self> {
-        FEATURES
+        TRANSPORT_SWITCHES
             .iter()
             .position(|&f| f == name)
             .map(|i| Self(Some(i)))
@@ -42,7 +42,7 @@ impl Selection {
 
     pub fn names(self) -> impl Iterator<Item = &'static str> {
         let bits = self.active();
-        FEATURES
+        TRANSPORT_SWITCHES
             .into_iter()
             .enumerate()
             .filter_map(move |(i, name)| (bits & (1 << i) != 0).then_some(name))
@@ -59,7 +59,7 @@ fn switch(arg: &str) -> Option<(u32, bool)> {
     let (name, on) = name
         .strip_prefix("no-")
         .map_or((name, true), |n| (n, false));
-    let bits = 1 << FEATURES.iter().position(|&f| f == name)?;
+    let bits = 1 << TRANSPORT_SWITCHES.iter().position(|&f| f == name)?;
     Some((bits, on))
 }
 
@@ -88,7 +88,7 @@ pub(crate) struct Plan {
 /// Read the same per-feature mask that specializes the light transport shader.
 pub fn launch_options(args: &[String]) -> impl Iterator<Item = (&'static str, bool)> {
     let plan = Plan::parse(args);
-    FEATURES.into_iter().enumerate().map(move |(i, name)| (name, plan.mask & (1 << i) != 0))
+    TRANSPORT_SWITCHES.into_iter().enumerate().map(move |(i, name)| (name, plan.mask & (1 << i) != 0))
         .chain([("light-transport", plan.mask == ALL), ("transport-fast", plan.fast)])
 }
 
@@ -361,7 +361,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     fn independent_transport_switches_restore_the_previous_look() {
         assert_eq!(resolve(["--play", "--play-look", "--quality", "hyper"]), 0);
         assert!(!is_switch(concat!("--light-transport", "-extra")));
-        for (i, name) in FEATURES.iter().enumerate() {
+        for (i, name) in TRANSPORT_SWITCHES.iter().enumerate() {
             let selection = Selection::only(name).unwrap();
             assert_eq!(selection.restrict(ALL), 1 << i);
             assert_eq!(selection.restrict(ALL ^ (1 << i)), 0);

@@ -91,46 +91,23 @@ pub fn amber_aperture() -> [f64; 5] {
 }
 
 pub fn zonal_lens() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| emitting_lenses()
-        && std::env::args().any(|a| a == "--golden-gate-lens-angles")
-        && !std::env::args().any(|a| a == "--no-golden-gate-lens-angles"))
+    super::road_review().angles
 }
 
-fn measured_housings() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::args().any(|a| a == "--golden-gate-lamp-housings")
-            && !std::env::args().any(|a| a == "--no-golden-gate-lamp-housings")
-    })
+pub(super) fn measured_housings() -> bool {
+    super::road_review().housings
 }
 
 pub fn emitting_lenses() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        super::surveyed_surfaces()
-            && measured_housings()
-            && std::env::args().any(|a| a == "--golden-gate-lens-light")
-            && !std::env::args().any(|a| a == "--no-golden-gate-lens-light")
-    })
+    super::road_review().lenses
 }
 
-fn formed_arms() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::args().any(|a| a == "--golden-gate-lamp-arms")
-            && !std::env::args().any(|a| a == "--no-golden-gate-lamp-arms")
-    })
+pub(super) fn formed_arms() -> bool {
+    super::road_review().arms
 }
 
 pub(super) fn distant_standards_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        crate::suspension::distant_bridge_decks()
-            && super::surveyed_surfaces()
-            && std::env::args().any(|a| a == "--golden-gate-distant-lamps")
-            && !std::env::args().any(|a| a == "--no-golden-gate-distant-lamps")
-    })
+    super::road_review().distant
 }
 
 pub(crate) struct Lamp {

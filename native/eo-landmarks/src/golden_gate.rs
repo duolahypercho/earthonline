@@ -32,6 +32,89 @@ mod pylon_survey;
 mod pylons;
 pub use legs::{CELL_FT, cell_m, cell_outline, face_runs};
 
+#[derive(Clone, Copy)]
+struct RoadReview {
+    distant: bool,
+    arms: bool,
+    housings: bool,
+    lenses: bool,
+    angles: bool,
+    railing: bool,
+}
+
+impl RoadReview {
+    fn from_args(args: &[String]) -> Self {
+        let request = eo_data::bridge_survey::RoadRequests(args);
+        let decks = request.selected("--distant-bridge-decks", "--no-distant-bridge-decks");
+        let surfaces = request.gate_surfaces();
+        let housings = request.selected("--golden-gate-lamp-housings", "--no-golden-gate-lamp-housings");
+        let lenses = surfaces && housings && request.selected("--golden-gate-lens-light", "--no-golden-gate-lens-light");
+        Self {
+            distant: decks && surfaces && request.selected("--golden-gate-distant-lamps", "--no-golden-gate-distant-lamps"),
+            arms: request.selected("--golden-gate-lamp-arms", "--no-golden-gate-lamp-arms"),
+            housings,
+            lenses,
+            angles: lenses && request.selected("--golden-gate-lens-angles", "--no-golden-gate-lens-angles"),
+            railing: request.selected("--golden-gate-safety-railing", "--no-golden-gate-safety-railing"),
+        }
+    }
+}
+
+fn road_review() -> RoadReview {
+    static OPTIONS: std::sync::OnceLock<RoadReview> = std::sync::OnceLock::new();
+    *OPTIONS.get_or_init(|| RoadReview::from_args(&std::env::args().collect::<Vec<_>>()))
+}
+
+pub fn road_options_in(args: &[String]) -> [(&'static str, bool); 17] {
+    let request = eo_data::bridge_survey::RoadRequests(args);
+    let f = marin::finish_in(args);
+    let r = RoadReview::from_args(args);
+    [
+        ("distant-bridge-decks", request.selected("--distant-bridge-decks", "--no-distant-bridge-decks")),
+        ("golden-gate-finish", f.finish),
+        ("golden-gate-surfaces", f.surfaces),
+        ("golden-gate-pavement", f.pavement),
+        ("golden-gate-wheel-wear", f.wheels),
+        ("golden-gate-deck-seals", f.seals),
+        ("golden-gate-exposed-aggregate", f.aggregate),
+        ("golden-gate-distant-lamps", r.distant),
+        ("golden-gate-lamp-arms", r.arms),
+        ("golden-gate-lamp-housings", r.housings),
+        ("golden-gate-lens-angles", r.angles),
+        ("golden-gate-lens-light", r.lenses),
+        ("golden-gate-road-landings", request.gate_landing()),
+        ("golden-gate-safety-railing", r.railing),
+        ("golden-gate-toll-canopy", request.toll_canopy()),
+        ("golden-gate-toll-cushions", request.toll_cushions()),
+        ("golden-gate-toll-lanes", request.toll_lanes()),
+    ]
+}
+
+/// Bridge and roadway choices after resolving shared options and their
+/// prerequisites. Object visibility still depends on the loaded scene.
+pub fn road_options() -> [(&'static str, bool); 17] {
+    let (aggregate, seals) = marin::pavement_requests();
+    [
+        ("distant-bridge-decks", suspension::distant_bridge_decks()),
+        ("golden-gate-finish", approach_finish()),
+        ("golden-gate-surfaces", surveyed_surfaces()),
+        ("golden-gate-pavement", deck_pavement()),
+        ("golden-gate-wheel-wear", wheel_wear()),
+        ("golden-gate-deck-seals", seals),
+        ("golden-gate-exposed-aggregate", aggregate),
+        ("golden-gate-distant-lamps", lamps::distant_standards_enabled()),
+        ("golden-gate-lamp-arms", lamps::formed_arms()),
+        ("golden-gate-lamp-housings", lamps::measured_housings()),
+        ("golden-gate-lens-angles", zonal_lens()),
+        ("golden-gate-lens-light", emitting_lenses()),
+        ("golden-gate-road-landings", eo_data::bridge_survey::gate_south_landing_enabled()),
+        ("golden-gate-safety-railing", roadside_rail::enabled()),
+        ("golden-gate-toll-canopy", eo_data::toll_plaza::enabled()),
+        ("golden-gate-toll-cushions", eo_data::toll_plaza::cushions_enabled()),
+        ("golden-gate-toll-lanes", eo_data::bridge_survey::toll_lanes_enabled()),
+    ]
+}
+
 /// The legs' cell rule's INFERRED proportions (golden_gate/legs.rs), for the renderer's mirror of it.
 pub fn legs_recess_cells() -> f64 {
     legs::RECESS_CELLS

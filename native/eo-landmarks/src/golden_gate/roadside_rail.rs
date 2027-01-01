@@ -11,11 +11,7 @@ use crate::suspension::{Frame, stations};
 use serde_json::Value;
 
 pub fn enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::args().any(|a| a == "--golden-gate-safety-railing")
-            && !std::env::args().any(|a| a == "--no-golden-gate-safety-railing")
-    })
+    super::road_review().railing
 }
 
 #[derive(Clone, Copy, Debug)]

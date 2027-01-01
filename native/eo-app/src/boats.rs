@@ -15,6 +15,56 @@ use glam::{DQuat, DVec3, EulerRot, Vec3};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// The fleet shares one GPU allocation outside the tile lists. Keep the
+/// meshes the loader actually registered, including its close-view fallback.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FleetModels {
+    hulls: [bool; eo_props::boats::BODIES.len()],
+    close: [bool; eo_props::boats::BODIES.len()],
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub(crate) struct Inventory {
+    pub ready: bool,
+    pub slots: usize,
+    pub hulls: usize,
+    pub close: usize,
+    pub afloat: usize,
+}
+
+impl FleetModels {
+    pub fn read(models: &[eo_render::props_lib::GpuPropModel]) -> Self {
+        use eo_render::props_lib::NONE;
+        let mut result = Self::default();
+        for i in 0..result.hulls.len() {
+            if let Some(model) = models.get(eo_render::props_lib2::BOAT_BASE as usize + i) {
+                result.hulls[i] = model.meshes[0] != NONE;
+                result.close[i] = model.meshes[3] != NONE && model.lod[2] > 0.0;
+            }
+        }
+        result
+    }
+
+    /// Inspect the submitted instance block only on an inventory request.
+    /// A posed boat and a hull with a usable cabin are separate facts.
+    pub fn inventory(&self, ready: bool, ids: impl Iterator<Item = u32>, poses: &[GpuPropInstance]) -> Inventory {
+        let mut result = Inventory { ready, ..Default::default() };
+        for (slot, id) in ids.enumerate() {
+            result.slots += 1;
+            if !ready { continue; }
+            let Some(i) = id.checked_sub(eo_render::props_lib2::BOAT_BASE) else { continue };
+            let i = i as usize;
+            if self.hulls.get(i) != Some(&true) { continue; }
+            result.hulls += 1;
+            result.close += usize::from(self.close[i]);
+            if let Some(pose) = poses.get(slot) {
+                result.afloat += usize::from(pose.model == id && pose.pad & eo_props::boats::AFLOAT_BIT != 0);
+            }
+        }
+        result
+    }
+}
+
 /// Boats past this from the camera lie at rest (a 10 m hull is a few pixels there).
 pub const FLOAT_RADIUS_M: f64 = 2500.0;
 /// Boats within this of the camera float on the sea's exact height over each point
@@ -139,6 +189,10 @@ impl Trace {
 }
 
 impl BoatMotion {
+    pub(crate) fn poses(&self) -> &[GpuPropInstance] {
+        &self.instances
+    }
+
     /// `repo`: where the bodies' files are, for their hull forms (`dry_hulls`: `--no-dry-hulls` reads none).
     pub fn new(fleet: Arc<Fleet>, models: Vec<u32>, water: Arc<eo_water::WaterData>, repo: std::path::PathBuf, dry_hulls: bool) -> Self {
         let instances = rest_instances(&fleet, &models);
@@ -384,6 +438,26 @@ fn rest_instance(m: &Moored, sea_y: f64, model: u32) -> GpuPropInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_counts_only_uploaded_hulls_and_matching_poses() {
+        use eo_render::props_lib::{GpuPropModel, NONE};
+        use eo_render::props_lib2::BOAT_BASE as first;
+        let mut rows = vec![GpuPropModel { meshes: [NONE; 4], ..Default::default() }; first as usize + 3];
+        rows[first as usize].meshes = [0, 1, 2, 3];
+        rows[first as usize].lod[2] = 35.0;
+        rows[first as usize + 1].meshes = [4, 5, 6, NONE];
+        let library = FleetModels::read(&rows);
+        let ids = [first, first + 1, first + 2, first + 1, first + 1];
+        let mut moved = ids.map(|id| instance(DVec3::ZERO, DQuat::IDENTITY, id));
+        moved[3].pad = 0;
+        moved[4].model = first;
+        let queued = library.inventory(false, ids.into_iter(), &moved);
+        assert_eq!((queued.slots, queued.hulls, queued.close, queued.afloat), (5, 0, 0, 0));
+        let resident = library.inventory(true, ids.into_iter(), &moved);
+        assert_eq!((resident.slots, resident.hulls, resident.close, resident.afloat), (5, 4, 1, 2));
+        assert_eq!(library.inventory(true, ids.into_iter(), &[]).afloat, 0);
+    }
 
     fn repo() -> std::path::PathBuf {
         let mut root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));

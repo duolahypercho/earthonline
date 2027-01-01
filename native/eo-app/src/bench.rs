@@ -1097,7 +1097,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         let mut io = lab::Io { ctx: &ctx, renderer: &mut renderer, world: &world, models: &mut models, props: &mut props, agents: &mut agents, args, color: &color, attach, resolve, targets: &targets, segs: &segs, here: None, world_s: args.look.sky.world_time_s };
         return lab::run(&mut io, &dir);
     }
-    // matched captures (`EO_CAPTURE_POSES=<file>` renders a pose file; `--capture-park` renders the park cameras): each pose settled, then captured.
+    // Settle each camera before rendering a pose file or `--capture-golden-gate-park`.
     let poses_env = std::env::var("EO_CAPTURE_POSES").ok();
     if poses_env.is_some() || args.capture_park {
         let dir = args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out"));
@@ -2785,17 +2785,16 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["stand_ins"] = crate::quality::stand_ins_json(args); // procedural models for absent prop GLBs (`--stand-ins`)
     out["surveyed_furniture"] = crate::quality::surveyed_furniture_json(args); // the furniture walk's mode (`--surveyed-furniture`)
     out["tree_basins"] = crate::quality::tree_basins_json(args); // the street trees' basins (`--tree-basins`)
-    let street_pbr_on = args.look.street_pbr || crate::street_pbr();
+    let street_pbr_on = crate::models::street_material_enabled(args);
     out["street_pbr"] = serde_json::json!(street_pbr_on); // the street's physically based surface (`--street-pbr`)
-    out["street_wear"] = serde_json::json!(street_pbr_on || crate::street_wear()); // the carriageway's distress by its causes (`--street-wear`)
-    out["road_wear"] = serde_json::json!(street_pbr_on || crate::road_wear()); // the lanes' traffic wear (`--road-wear`)
-    out["pavement_age"] = serde_json::json!(street_pbr_on || crate::pavement_age()); // the pavement by the city's survey (`--pavement-age`)
+    out["road_wear"] = serde_json::json!(eo_render::cc0_decals::road_wear()); // the lanes' traffic wear (`--road-wear`)
+    out["pavement_age"] = serde_json::json!(eo_render::cc0_decals::pavement_age()); // the pavement by the city's survey (`--pavement-age`)
     out["streetscape"] = serde_json::json!(eo_street::options::streetscape()); // worldwide streetscape layout & semantics (`--streetscape`)
     out["streetscape_far_lod"] = serde_json::json!(eo_street::options::streetscape_far_lod()); // streetscape far/coarse static levels (`--streetscape-far-lod`)
     out["auto_merge_gaps"] = serde_json::json!(eo_street::options::auto_merge_gaps()); // Phase I safe auto-merge (`--no-auto-merge`)
     out["procedural_signs"] = serde_json::json!(eo_street::options::procedural_signs()); // S7/props procedural traffic signs (`--no-procedural-signs`)
     out["streetscape_traffic_laws"] = serde_json::json!(eo_street::options::streetscape_traffic_laws()); // StreetContract traffic laws (`--no-streetscape-traffic-laws`)
-    out["streetscape_look"] = serde_json::json!(crate::streetscape_look()); // layout-driven street/sidewalk PBR (`--streetscape-look`)
+    out["streetscape_look"] = serde_json::json!(eo_render::street::streetscape_look()); // layout-driven street/sidewalk PBR (`--streetscape-look`)
     out["aged_signs"] = serde_json::json!(eo_render::props::aged_signs()); // physically weathered traffic & storefront signage (`--aged-signs`)
     out["optics_pbr"] = serde_json::json!(eo_render::optics_pbr::enabled()); // roughness-first PBR, reflection purity & 4K micro-detail (`--optics-pbr`)
     out["pbr_pipeline"] = eo_render::pbr_pipeline::report_json();
@@ -2840,19 +2839,20 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["structure_weather"] = serde_json::json!(args.look.structure_weather); // bridge/viaduct/tunnel weathering (`--structure-weather`)
     out["car_signals"] = serde_json::json!(args.look.car_signals); // live vehicle signals & emergency strobes (`--car-signals`)
     out["injury_fx"] = serde_json::json!(args.look.injury_fx); // optional incident smoke/debris (`--no-injury-fx`)
-    out["street_tapers"] = serde_json::json!(crate::street_tapers()); // the kerbs tapered at plain joints (`--street-tapers`)
+    out["street_tapers"] = serde_json::json!(eo_street::options::tapers()); // the kerbs tapered at plain joints (`--street-tapers`)
     out["market_brick"] = serde_json::json!(eo_street::options::market_brick()); // Market Street's surveyed brick footways (`--market-brick`)
     out["urban_curb_edges"] = serde_json::json!(eo_street::options::urban_curb_edges()); // vertical concrete curb edges on paved sidewalks (`--urban-curb-edges`)
-    out["bikeways"] = serde_json::json!(crate::bikeways()); // the bike lanes as the network builds them (`--bikeways`)
+    out["bikeways"] = serde_json::json!(eo_street::options::bikeways()); // the bike lanes as the network builds them (`--bikeways`)
     out["bike_lane_green"] = serde_json::json!(eo_street::options::bike_lane_green()); // their green at the standards' colour (`--bike-lane-green`)
     out["white_posts"] = serde_json::json!(eo_render::weathering::white_posts()); // their tubular markers white (`--white-posts`)
     out["matte_lane_paint"] = serde_json::json!(eo_render::weathering::matte_lane_paint()); // a wide coloured surfacing matte (`--matte-lane-paint`)
     out["survey_parking"] = serde_json::json!(eo_street::options::survey_parking()); // parking from the city's survey (`--survey-parking`)
     out["midblock_crossings"] = serde_json::json!(eo_street::options::midblock()); // mid-block crossings (`--midblock-crossings`)
-    out["street_aggregate"] = serde_json::json!(street_pbr_on || crate::street_aggregate()); // the hot mix's stones near the eye (`--street-aggregate`)
-    out["plaza_setts"] = serde_json::json!(street_pbr_on || crate::plaza_setts()); // the setts' joints filled, their wear and polished crowns (`--plaza-setts`)
-    out["walk_relief"] = serde_json::json!(street_pbr_on || crate::walk_relief()); // the kerbs' segments and spalls, the walk's joints in relief (`--walk-relief`)
-    out["street_glare"] = serde_json::json!(street_pbr_on || crate::street_glare()); // the polished binder's layer toward grazing (`--street-glare`)
+    let street_line = std::env::args().skip(1).collect::<Vec<_>>();
+    let street_bits = crate::models::street_detail_bits(&street_line, street_pbr_on);
+    for (name, mask) in crate::models::STREET_DETAILS {
+        out[name.replace('-', "_")] = serde_json::json!(street_bits & mask != 0);
+    }
     out["quay_fill"] = serde_json::json!(crate::quay_fill()); // the promenade paved on to the street's walk (`--quay-fill`)
     out["car_detail"] = crate::quality::car_detail_json(args); // far bodies and nearer full-detail cars (`--car-detail`)
     out["sf_patrol_sedan"] = serde_json::json!(args.sf_patrol_sedan); // the new patrol sedan (`--sf-patrol-sedan`)

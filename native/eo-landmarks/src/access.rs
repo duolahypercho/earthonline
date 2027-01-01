@@ -1682,9 +1682,7 @@ fn gg_frame(js: &LandmarksJs) -> GgFrame {
 /// The east sidewalk on the bridge's panels, including the plates around both
 /// towers. The sidewalk is present with either version of the bridge railing.
 pub fn golden_gate_sidewalk(js: &LandmarksJs, height_at: &dyn Fn(f64, f64) -> Option<f64>) -> Deck {
-    let surveyed_landings = crate::golden_gate::surveyed_surfaces()
-        && std::env::args().any(|a| a == "--golden-gate-road-landings")
-        && !std::env::args().any(|a| a == "--no-golden-gate-road-landings");
+    let surveyed_landings = eo_data::bridge_survey::gate_south_landing_enabled();
     build_gate_sidewalk(js, height_at, surveyed_landings)
 }
 

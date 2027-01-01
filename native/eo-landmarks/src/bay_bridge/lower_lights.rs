@@ -10,20 +10,11 @@ use crate::geometry::{MeshArrays, Rgb};
 use crate::suspension::{Frame, stations};
 
 pub fn enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::args().any(|arg| arg == "--bay-lower-lighting")
-            && !std::env::args().any(|arg| arg == "--no-bay-lower-lighting")
-    })
+    super::road_review().lower
 }
 
 pub fn linear_lenses() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        enabled()
-            && std::env::args().any(|a| a == "--bay-linear-lenses")
-            && !std::env::args().any(|a| a == "--no-bay-linear-lenses")
-    })
+    super::road_review().linear
 }
 
 // Lower bound for a Lambertian diffuser supplying one panel's average

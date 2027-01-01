@@ -72,9 +72,6 @@ threads    eo-server  test:integration  1
 # the Mac is checked only where native/README.md lists it. A fix deletes the
 # line; a line whose test passes fails the run until it is deleted.
 fails      eo-app         bin:eo-app        garage_decks::tests::every_storey_ceiling_and_upper_apron_has_soffit  # 833 Mission's ground storey has no ceiling above it
-fails      eo-app         bin:eo-app        play::house_tests::fitted_dining_is_walkable_from_the_closed_door_to_the_bed_and_kitchen  # a chair seat has no collision at its authored height
-fails      eo-app         bin:eo-app        play::house_tests::photo_terrace_keeps_the_door_bed_and_stairs_reachable  # the body's shoulders catch the open door
-fails      eo-app         bin:eo-app        play::house_tests::sewn_furniture_keeps_the_door_and_upstairs_route_clear  # the body's shoulders catch the open door
 fails      eo-app         bin:eo-app        play::promenade_tests::coastal_promenades_support_walkers_stair_traversal_and_vehicle_wheels  # ambient walker 13's feet sink 4 mm into the concrete
 fails      eo-app         bin:eo-app        station::tests::the_installed_station_loads_on_its_layout  # the station art was built on another layout
 fails      eo-look        lib               atmosphere::cie_sky_tests::the_sky_gradient_away_from_the_horizon_within_the_cie_clear_skies  # the sky away from the horizon falls outside the CIE clear skies (x1.03 and more)

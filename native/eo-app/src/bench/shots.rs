@@ -3757,6 +3757,8 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         // (`--prop-inventory`, PR1) the resident props by model: what draws them, where their positions come from.
         let resident = io.props.resident_counts();
         m.insert("prop_inventory".into(), eo_props::inventory::resident_json(resident.iter()));
+        m.insert("plant_models".into(), json!(io.props.stats.plant_models));
+        m.insert("boat_inventory".into(), json!(io.props.boat_inventory()));
     }
     m.insert("notes".into(), json!(notes));
     if let Some(w) = walk_chroma {

@@ -69,7 +69,7 @@ impl Finish {
 /// `FINISH_COATED`): bronze and black coats lie under them, bare and clear-coated metal over them.
 pub const COATED: [&str; 2] = ["--coated-aluminium", "--no-coated-aluminium"];
 
-fn coated_in(args: impl Iterator<Item = String>) -> bool {
+pub fn coated_in(args: impl Iterator<Item = String>) -> bool {
     args.filter(|a| COATED.contains(&a.as_str())).last().is_some_and(|a| a == COATED[0])
 }
 

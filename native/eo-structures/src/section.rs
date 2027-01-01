@@ -134,11 +134,7 @@ pub(crate) struct Section {
 
 /// Use the California edge-line colors in the driver's direction of travel.
 pub(crate) fn travel_edge_colors() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::args().any(|s| s == "--structure-edge-lines")
-            && !std::env::args().any(|s| s == "--no-structure-edge-lines")
-    })
+    crate::road_review().edges
 }
 
 /// The section of piece `p` (segment `seg`) in its chain's frame. `class_lane`

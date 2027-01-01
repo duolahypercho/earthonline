@@ -74,6 +74,20 @@ fn on_unless_off(args: &[String], name: &str) -> bool {
     crate::last_switch_in(args, name).unwrap_or(true)
 }
 
+pub(crate) fn launch_options(raw: &[String]) -> impl Iterator<Item = (&'static str, bool)> + use<> {
+    let enabled = on_unless_off(raw, "map-pois");
+    let palette = palette_in(raw);
+    let layers = ["map-rail-lines", "map-station-icons", "map-layers", "map-hide-lines", "map-declutter", "map-walk-time"]
+        .map(|name| (name, enabled && on_unless_off(raw, name)));
+    layers.into_iter().chain([
+        ("map-pois", enabled), ("map-places", enabled && places_enabled_in(raw)),
+        ("map-palette", enabled && palette != MapPalette::Classic),
+        ("map-palette-signal", enabled && palette == MapPalette::Signal),
+        ("map-palette-glass", enabled && palette == MapPalette::Glass),
+        ("map-palette-harbor", enabled && palette == MapPalette::Harbor),
+    ])
+}
+
 /// `--no-map-station-icons`: the pause map's stations as dots, as before. On by default.
 pub fn station_icons_enabled() -> bool {
     on_unless_off(&std::env::args().collect::<Vec<_>>(), "map-station-icons")

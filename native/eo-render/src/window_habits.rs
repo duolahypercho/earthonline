@@ -75,12 +75,16 @@ const IN_THE_DARK: f64 = 0.4;
 /// entrance halls 200 (EN 12464-1 asks 100, and 200 where people sit).
 const NEAR_LUX: [f32; 4] = [40.0, 750.0, 500.0, 200.0];
 
-fn on_in(args: &[String]) -> bool {
+pub fn on_in(args: &[String]) -> bool {
     last_of(args, &SWITCHES)
 }
 
 fn last_of(args: &[String], pair: &[&str; 2]) -> bool {
     args.iter().rev().find(|a| pair.contains(&a.as_str())).is_some_and(|a| a == pair[0])
+}
+
+pub fn relief_in(args: &[String]) -> bool {
+    on_in(args) && last_of(args, &RELIEF)
 }
 
 /// The relief's switch, or the resident lab's `covering_relief`; only with the coverings.

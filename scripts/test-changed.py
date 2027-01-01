@@ -45,7 +45,7 @@ def run_capture(cmd: list[str], cwd: Path = REPO_ROOT) -> str:
     return res.stdout
 
 
-def get_changed_files(base: str | None) -> set[str]:
+def get_changed_files(base: str | None) -> tuple[set[str], str]:
     files: set[str] = set()
     # Unstaged + staged + untracked
     for cmd in (
@@ -67,10 +67,42 @@ def get_changed_files(base: str | None) -> set[str]:
             capture_output=True,
         )
         if check.returncode == 0:
+            base = "main"
             out = run_capture(["git", "diff", "--name-only", "main...HEAD"])
             files.update(line.strip() for line in out.splitlines() if line.strip())
 
-    return files
+    return files, base or "HEAD"
+
+
+DECISIONS = "native/tools/registry/decisions.json"
+CONTROLS = {DECISIONS, "native/tools/registry/switches.json", "native/tools/switch_registry.py"}
+
+
+def review_crates(before: list[dict], after: list[dict]) -> set[str]:
+    """A review-only change must run the census and the behavior it names."""
+    previous = {name: group for group in before for name in group["features"]}
+    crates = {"eo-app"}
+    for group in after:
+        if all(previous.get(name) == group for name in group["features"]):
+            continue
+        crates.add(group["owner"])
+        source = Path(group["test"].partition("#")[0])
+        if len(source.parts) < 3 or source.parts[0] != "native":
+            raise ValueError(f"Invalid behavior test path in {DECISIONS}: {source}")
+        crates.add(source.parts[1])
+    return crates
+
+
+def control_targets(files: set[str], base: str) -> set[str]:
+    if not files.intersection(CONTROLS):
+        return set()
+    if DECISIONS not in files:
+        return {"eo-app"}
+    ancestor = run_capture(["git", "merge-base", base, "HEAD"]).strip()
+    prior = run_capture(["git", "ls-tree", "--name-only", ancestor, "--", DECISIONS])
+    before = json.loads(run_capture(["git", "show", f"{ancestor}:{DECISIONS}"])) if prior else []
+    current = REPO_ROOT / DECISIONS
+    return review_crates(before, json.loads(current.read_text()) if current.exists() else [])
 
 
 def load_metadata() -> dict:
@@ -242,7 +274,7 @@ def main() -> int:
     if args.check_listed:
         return report_unlisted(load_metadata())
 
-    changed = get_changed_files(args.base)
+    changed, base = get_changed_files(args.base)
     if not changed:
         if not args.list:
             print("No changed files detected. Nothing to test.")
@@ -253,6 +285,11 @@ def main() -> int:
         return 1
     crate_dirs, rev_deps = load_workspace_graph(meta)
     direct, all_crates = map_files_to_crates(changed, crate_dirs)
+    reviews = control_targets(changed, base)
+    if missing := reviews - crate_dirs.keys():
+        print(f"Unknown crates in {DECISIONS}: {', '.join(sorted(missing))}", file=sys.stderr)
+        return 1
+    direct.update(reviews)
 
     if all_crates:
         targets = sorted(crate_dirs.keys())

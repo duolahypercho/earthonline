@@ -338,21 +338,12 @@ pub fn clear() {
 /// - `1` / `true` / `on` / `yes` / `stderr`: enabled (stderr + HUD drawer)
 /// - any other non-empty string: enabled and appended to that file path (plus stderr + HUD)
 pub fn init_from_env() {
-    let raw = std::env::var("EO_DEVLOGS").ok();
-    let Some(val) = raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-        return;
-    };
-    let lower = val.to_ascii_lowercase();
-    if matches!(lower.as_str(), "0" | "false" | "off" | "no") {
+    let output = crate::perf_log::LogOutput::from_env("EO_DEVLOGS");
+    if !output.enabled {
         return;
     }
-    let path = if matches!(lower.as_str(), "1" | "true" | "on" | "yes" | "stderr") {
-        None
-    } else {
-        Some(PathBuf::from(val))
-    };
     let filter = std::env::var("EO_DEVLOGS_FILTER").ok();
-    configure(true, path.as_deref(), filter.as_deref());
+    configure(true, output.path.as_deref(), filter.as_deref());
 }
 
 fn push_ring_locked(s: &mut DevLogState, time_s: f64, level: Level, tag: String, message: String) -> u64 {

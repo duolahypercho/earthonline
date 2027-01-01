@@ -7,7 +7,6 @@
 //! `WORLD`, `SIM`, `UI`, `AUDIO`, `NET`, `APP`) into stderr, optional file
 //! output, and the live `eo-ui` HUD drawer — with zero overhead when off.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eo_render::devlog::{self, Channel, Level};
@@ -20,7 +19,7 @@ static RUN_OVERRIDE: AtomicBool = AtomicBool::new(false);
 /// Process-local visibility preference independent of the log sinks and filters.
 static SHOW_HUD: AtomicBool = AtomicBool::new(true);
 
-fn drawer_requested(args: &[String]) -> bool {
+pub(crate) fn drawer_requested(args: &[String]) -> bool {
     args.iter().rev().find_map(|arg| match arg.as_str() {
         "--devlogs-hud" => Some(true),
         "--no-devlogs-hud" => Some(false),
@@ -33,51 +32,13 @@ pub fn hud_visible() -> bool {
     devlog::enabled() && SHOW_HUD.load(Ordering::Relaxed)
 }
 
-/// Parse `--devlogs [PATH]`, `--no-devlogs`, `--devlogs-filter CSV` plus
-/// `EO_DEVLOGS` / `EO_DEVLOGS_FILTER` env vars once at process start.
-pub fn init_from_cli_and_env() {
-    devlog::init_from_env();
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    SHOW_HUD.store(drawer_requested(&args), Ordering::Relaxed);
-    let mut enable = devlog::enabled();
-    let mut path: Option<PathBuf> = devlog::log_path();
-    let mut filter: Option<String> = std::env::var("EO_DEVLOGS_FILTER").ok();
-    let mut cli_set = false;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--devlogs" => {
-                enable = true;
-                cli_set = true;
-                if let Some(next) = args.get(i + 1)
-                    && !next.starts_with('-')
-                {
-                    path = Some(PathBuf::from(next));
-                    i += 1;
-                }
-            }
-            "--no-devlogs" => {
-                enable = false;
-                cli_set = true;
-            }
-            "--devlogs-filter" => {
-                enable = true;
-                cli_set = true;
-                if let Some(next) = args.get(i + 1) {
-                    filter = Some(next.clone());
-                    i += 1;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-
-    if cli_set {
+pub(crate) fn start(raw: &[String], out: &eo_render::perf_log::LogOutput, filter: Option<&str>, explicit: bool) {
+    SHOW_HUD.store(drawer_requested(raw), Ordering::Relaxed);
+    if explicit {
         RUN_OVERRIDE.store(true, Ordering::Relaxed);
-        devlog::configure(enable, path.as_deref(), filter.as_deref());
     }
+    let path = if out.enabled { out.path.as_deref() } else { None };
+    devlog::configure(out.enabled, path, filter);
 }
 
 /// Shared CLI argument consumer for `main.rs`, `play.rs`, and `ui.rs` parsers.

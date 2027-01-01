@@ -3,6 +3,7 @@
 import math
 import random
 from mathutils import Vector
+from beaver_metric_placement import ACROSS_M, DEPTH_M, SETBACK
 
 
 def rainwater(emit, tube, box, copper, strap, ceramic):
@@ -413,12 +414,7 @@ def settled_coverlet(deep_drop=False):
     return sample
 
 
-# This shell fits the surveyed 21 Beaver parcel at 1.308 m per across unit
-# and 1.295 m per depth unit. Size hardware and joinery in installed metres.
-ACROSS_M = 1.308
-DEPTH_M = 1.295
 ENTRY_CENTER = 5.95
-SETBACK = 0.34  # Place the door behind the arch, beyond a full standing landing.
 LEAF_HALF = 0.96 / (2 * ACROSS_M)
 FRONT = SETBACK + 0.15 - 0.045 / (2 * DEPTH_M)
 BACK = SETBACK + 0.15 + 0.045 / (2 * DEPTH_M)

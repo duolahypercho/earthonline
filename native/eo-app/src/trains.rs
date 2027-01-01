@@ -31,6 +31,22 @@ fn switch(name: &str) -> bool {
     asked(name).unwrap_or(true)
 }
 
+/// Resolve the same default-on controls as the train builder, before
+/// process-wide startup. A rider gesture needs both a train and a rider.
+pub(crate) fn launch_options(raw: &[String], subway: bool) -> impl Iterator<Item = (&'static str, bool)> + use<> {
+    let selected = |name| crate::last_switch_in(raw, name).unwrap_or(true);
+    let trains = subway && selected("trains");
+    let riders = trains && selected("rail-riders");
+    let service = [
+        "trains-cache", "central-subway", "rail-terminal", "rail-entrances", "rail-cabin",
+        "rail-destinations", "mission-stations", "rail-information", "rail-glazing", "train-patina",
+    ].map(|name| (name, trains && selected(name)));
+    service.into_iter().chain([
+        ("trains", trains), ("rail-riders", riders), ("rail-gestures", riders && selected("rail-gestures")),
+        ("muni-lrv4", trains && crate::last_switch_in(raw, "muni-lrv4") == Some(true)),
+    ])
+}
+
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     eo_landmarks::features::subway() && *ON.get_or_init(|| switch("trains"))

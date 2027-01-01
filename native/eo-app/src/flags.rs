@@ -13,6 +13,25 @@ use anyhow::{Context, Result, bail, ensure};
 use eo_render::look::LookOptions;
 use serde_json::Value;
 
+/// Process switches read directly by the renderer before the first frame.
+/// The launch report records requests. Adapter and OS support still apply.
+pub(crate) const RENDERER_KILLS: &[&str] = &[
+    eo_render::counted::MotionBounds::SWITCH, eo_render::counted::CutWindow::SWITCH,
+    eo_render::counted::TurnMemory::SWITCH, eo_render::counted::OverflowWindow::SWITCH,
+    eo_render::probe::ProbeFaceCounts::SWITCH, eo_render::look::RecoveryCascades::SWITCH,
+    eo_render::alloc::VmBlocks::SWITCH, "--no-lamp-spread", "--no-far-street-light",
+];
+
+pub(crate) fn renderer_override(flag: &str, look: &mut LookOptions) -> bool {
+    match flag {
+        "--no-atlas2" => look.facade &= !eo_render::facade::RUN_ATLAS2,
+        "--no-probe" => look.facade &= !eo_render::facade::RUN_PROBE,
+        "--no-probe-defer" => look.facade &= !eo_render::facade::RUN_PROBE_DEFER,
+        _ => return RENDERER_KILLS.contains(&flag),
+    }
+    true
+}
+
 /// One live boolean flag: its live-editor field name, its CLI parameter base
 /// (`--<cli>` / `--no-<cli>`), and its `LookOptions` accessors.
 pub struct FlagSpec {
@@ -1175,6 +1194,9 @@ fn normalize(s: &str) -> String {
 /// (`cloud_shadows`, `cloud-shadows`, `contact`, `contact-shadows`, `npc_realism`, ...).
 pub fn index_of(name: &str) -> Option<usize> {
     let n = normalize(name);
+    // The quality parser accepts both spellings. The final live flag
+    // replay must order them together, including the play preset's entry.
+    let n = if n == "train-platform-light" { "rail-lighting".to_owned() } else { n };
     if n.is_empty() {
         return None;
     }
@@ -1477,6 +1499,30 @@ pub fn resolve_cli(raw: &[String], sky: &mut LookOptions) {
             };
         }
         (spec.set)(sky, v);
+    }
+    apply_layer_limits(raw, sky);
+}
+
+/// A preset or a detail bit cannot re-enable an explicitly disabled layer.
+pub(crate) fn apply_layer_limits(raw: &[String], look: &mut LookOptions) {
+    if raw.iter().any(|arg| arg == "--no-cc0") {
+        look.cc0 = 0;
+    }
+    if raw.iter().any(|arg| arg == "--no-sky")
+        && raw.iter().any(|s| matches!(s.as_str(), "--play" | "--play-look" | "--connect" | "--ui" | "--capture-ui" | "--ui-bench"))
+    {
+        // The simulation reads the same weather state for tyre grip, even in
+        // a headless route or a capture without the sky passes.
+        let s = look.sky;
+        look.sky = eo_render::sky::SkyOptions {
+            weather: s.weather,
+            weather_fx: s.weather_fx,
+            continuous_weather: s.continuous_weather,
+            seed: s.seed,
+            world_time_s: s.world_time_s,
+            moon_day: s.moon_day,
+            ..eo_render::sky::SkyOptions::off()
+        };
     }
 }
 

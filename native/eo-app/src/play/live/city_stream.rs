@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn city_stream_only_samples_current_city_requests_once_per_presentation() {
-        let status = Command::Status { actor: "display".into() };
+        let status = Command::Status { actor: "display".into(), include_features: false };
         let frame = Command::Frame { revision: Some("abc-2".into()), native_frame: true };
         let current = json!({
             "revision": "abc-2", "presented_revision": "abc-2", "rendering": {},

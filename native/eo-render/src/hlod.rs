@@ -301,9 +301,13 @@ impl HlodOptions {
 
     /// From the command line (see `FLAGS`).
     pub fn from_env() -> Self {
+        Self::from_args(&std::env::args().collect::<Vec<_>>())
+    }
+
+    /// The launcher reports the same layer and material choices as the renderer.
+    pub fn from_args(args: &[String]) -> Self {
         let mut o = Self::default();
         o.path = draw_path();
-        let args: Vec<String> = std::env::args().collect();
         let val = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<f64>().ok());
         if args.iter().any(|a| a == "--no-hlod") {
             o.on = false;

@@ -241,6 +241,11 @@ pub fn set_enabled(on: bool) {
     ROOF_COLOURS_ON.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether the loader will look for a table, independently of file availability.
+pub fn enabled() -> bool {
+    ROOF_COLOURS_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Enable or disable one roof feature (`contrast`, `neutral`, `parapet`, `patches`, `plant`).
 pub fn set_feature(name: &str, on: bool) {
     let slot = match name {
@@ -258,7 +263,7 @@ pub fn set_feature(name: &str, on: bool) {
 /// else `roof-colours-v1.bin.gz` in `native_assets()`, or failing that `TABLE_PATH`
 /// under the repository root.
 pub fn table_path(repo_root: &Path) -> Option<PathBuf> {
-    if !ROOF_COLOURS_ON.load(std::sync::atomic::Ordering::Relaxed) {
+    if !enabled() {
         return None;
     }
     let own = native_assets().join("roof-colours-v1.bin.gz");

@@ -71,7 +71,10 @@ impl Flags {
     }
 
     fn traffic_street_plan(&self) -> bool {
-        self.switch("--traffic-street-plan", "--no-traffic-street-plan", false)
+        self.traffic().street_plan.unwrap_or(false)
+    }
+    fn traffic(&self) -> eo_server::TrafficOptions {
+        eo_server::TrafficOptions::from_args(&self.args)
     }
 }
 
@@ -92,7 +95,7 @@ fn server_config(f: &Flags) -> Result<ServerConfig> {
     c.streets = !f.has("--no-streets");
     c.resident_origins = f.switch("--resident-origins", "--no-resident-origins", c.resident_origins);
     c.structures = f.structures();
-    c.traffic_contact = f.switch("--traffic-contact", "--no-traffic-contact", c.traffic_contact);
+    c.traffic_contact = f.traffic().contact;
     // (`--car-damage`, off by default) each car's crash record, kept here and sent to the clients
     c.car_damage = f.switch("--car-damage", "--no-car-damage", c.car_damage);
     // (`--crash-crumple`, off by default) cars fold up in a crash, with the record
@@ -118,7 +121,7 @@ fn main() -> Result<()> {
     eo_street::options::set_survey_parking(f.switch("--survey-parking", "--no-survey-parking", false));
     eo_street::options::set_midblock(f.switch("--midblock-crossings", "--no-midblock-crossings", false));
     // `--no-traffic-lane-openings`: a lane opening beside a through lane gets no way in (eo-sim).
-    eo_sim::native::set_lane_openings(!f.has("--no-traffic-lane-openings"));
+    eo_sim::native::set_lane_openings(f.traffic().lane_openings);
     // `--ground-scale S` before anything reads the scale.
     if let Some(v) = f.get("--ground-scale") {
         let s = eo_data::groundscale::parse_scale(&v)?;
@@ -159,7 +162,7 @@ fn serve_main(f: &Flags) -> Result<()> {
     cfg.car_damage = f.switch("--car-damage", "--no-car-damage", true);
     cfg.crash_crumple = f.switch("--crash-crumple", "--no-crash-crumple", true);
     let t = Instant::now();
-    let (game, source) = load_with_traffic_plan(cfg.streets, cfg.structures, f.traffic_street_plan(), !f.has("--no-traffic-passing"))?;
+    let (game, source) = load_with_traffic_plan(cfg.streets, cfg.structures, f.traffic_street_plan(), f.traffic().passing)?;
     eprintln!("eo-server: world loaded in {:.1} s", t.elapsed().as_secs_f64());
     let mut server = Server::start(cfg, game, source)?;
     if f.has("--planet") && !f.has("--no-planet") {
@@ -397,7 +400,7 @@ fn bench_main(f: &Flags) -> Result<()> {
     let warmup: f64 = f.num("--warmup", 8.0);
     let cfg = server_config(f)?;
     let t = Instant::now();
-    let (game, source) = load_with_traffic_plan(cfg.streets, cfg.structures, f.traffic_street_plan(), !f.has("--no-traffic-passing"))?;
+    let (game, source) = load_with_traffic_plan(cfg.streets, cfg.structures, f.traffic_street_plan(), f.traffic().passing)?;
     eprintln!("bench: world loaded in {:.1} s", t.elapsed().as_secs_f64());
     let mut reports = vec![];
     for n in counts {
@@ -433,7 +436,7 @@ fn bench_main(f: &Flags) -> Result<()> {
 fn bandwidth_main(f: &Flags) -> Result<()> {
     let seconds: f64 = f.num("--seconds", 20.0);
     let cfg = server_config(f)?;
-    let (game, source) = load_with_traffic_plan(cfg.streets, cfg.structures, f.traffic_street_plan(), !f.has("--no-traffic-passing"))?;
+    let (game, source) = load_with_traffic_plan(cfg.streets, cfg.structures, f.traffic_street_plan(), f.traffic().passing)?;
     let mut reports = vec![];
     let at = eo_data::groundscale::plan([1539.0, -366.0]); // the spawn on the scaled plan
     let around = format!("{},{},80", at[0], at[1]);
@@ -471,7 +474,7 @@ fn bandwidth_main(f: &Flags) -> Result<()> {
 fn predict_main(f: &Flags) -> Result<()> {
     let seconds: f64 = f.num("--seconds", 40.0);
     let cfg = server_config(f)?;
-    let (game, source) = load_with_traffic_plan(cfg.streets, cfg.structures, f.traffic_street_plan(), !f.has("--no-traffic-passing"))?;
+    let (game, source) = load_with_traffic_plan(cfg.streets, cfg.structures, f.traffic_street_plan(), f.traffic().passing)?;
     let mut reports = vec![];
     let profiles: Vec<(String, Conditions)> = match f.get("--net-sim") {
         Some(s) => vec![(format!("net_sim_{s}"), Conditions::parse(&s).ok_or_else(|| anyhow!("--net-sim"))?)],

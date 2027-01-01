@@ -8,11 +8,7 @@ use eo_data::CaStandards;
 
 /// A shared upper headwall retains the island above the intermediate slab.
 pub fn stacked_portal_cover() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::args().any(|a| a == "--stacked-portal-cover")
-            && !std::env::args().any(|a| matches!(a.as_str(), "--no-stacked-portal-cover" | "--no-yerba-buena-section"))
-    })
+    crate::road_review().cover
 }
 
 /// The mapped upper transition viaduct leaves the east portal on a

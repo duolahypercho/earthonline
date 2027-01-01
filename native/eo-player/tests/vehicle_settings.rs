@@ -183,6 +183,21 @@ fn number(name: &str, v: f64) -> Fields {
     Fields::from([(name.to_owned(), Value::Number(v))])
 }
 
+#[test]
+fn shared_tyre_readout_distinguishes_a_single_vehicle_override() {
+    let _settings = settings_lock();
+    let car = settings::Car::Sedan;
+    settings::edit(settings::ALL, &number("tyre_slip", 0.0)).unwrap();
+    settings::edit(car.record(), &number("tyre_slip", 1.0)).unwrap();
+    assert!(settings::of(car).tyre_slip);
+    assert!(!settings::tyre_slip());
+    settings::edit(settings::ALL, &number("tyre_slip", 1.0)).unwrap();
+    assert!(settings::tyre_slip());
+    settings::undo().unwrap();
+    assert!(!settings::tyre_slip());
+    assert!(settings::of(car).tyre_slip);
+}
+
 /// The live editor sends `vehicle.all` whole, with only what someone changed in it: one switch
 /// turned on in a running game must not take back what the game was started with.
 #[test]

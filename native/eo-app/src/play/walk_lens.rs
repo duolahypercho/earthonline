@@ -11,7 +11,7 @@ pub(super) struct WalkingLens {
 
 impl WalkingLens {
     pub fn from_args(raw: &[String], play_look: bool) -> Self {
-        let close = flag_default(raw, "--close-camera", "--no-close-camera", play_look) && !raw.iter().any(|s| s == "--default-camera");
+        let close = flag_default(raw, "--close-camera", "--no-close-camera", play_look) && crate::low_camera_choice(raw) != Some(false);
         Self { close, focus: flag_default(raw, "--player-focus", "--no-player-focus", close) }
     }
 

@@ -184,6 +184,42 @@ pub fn configure(
     TAG_MASK.store(mask, Ordering::Relaxed);
 }
 
+/// A log destination before the application applies command line overrides.
+/// Resolving it never creates a file or starts a logger.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct LogOutput {
+    pub enabled: bool,
+    pub path: Option<PathBuf>,
+}
+
+impl LogOutput {
+    pub fn from_env(key: &str) -> Self {
+        Self::from_value(&std::env::var(key).unwrap_or_default())
+    }
+
+    fn from_value(value: &str) -> Self {
+        let value = value.trim();
+        match value.to_ascii_lowercase().as_str() {
+            "" | "0" | "false" | "off" | "no" => Self::default(),
+            "1" | "true" | "on" | "yes" | "stderr" => Self { enabled: true, path: None },
+            _ => Self { enabled: true, path: Some(PathBuf::from(value)) },
+        }
+    }
+}
+
+#[test]
+fn log_destinations_preserve_case_and_resolve_before_opening_a_sink() {
+    for value in ["", "  ", "0", "FALSE", "Off", "no"] {
+        assert_eq!(LogOutput::from_value(value), LogOutput::default());
+    }
+    for value in ["1", "TRUE", "on", "yes", " stderr "] {
+        assert_eq!(LogOutput::from_value(value), LogOutput { enabled: true, path: None });
+    }
+    let value = LogOutput::from_value(" Draft/StageOne.log ");
+    assert!(value.enabled);
+    assert_eq!(value.path.as_deref(), Some(Path::new("Draft/StageOne.log")));
+}
+
 /// Initialize from `EO_PERF_LOG`, `EO_PERF_TAGS`, `EO_PERF_HITCH_MS`, `EO_PERF_INTERVAL_MS`.
 ///
 /// `EO_PERF_LOG` values:
@@ -191,23 +227,14 @@ pub fn configure(
 /// - `1` / `true` / `on` / `stderr`: enabled to stderr
 /// - any other non-empty string: enabled and appended to that file path (plus stderr)
 pub fn init_from_env() {
-    let raw = std::env::var("EO_PERF_LOG").ok();
-    let Some(val) = raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-        return;
-    };
-    let lower = val.to_ascii_lowercase();
-    if matches!(lower.as_str(), "0" | "false" | "off" | "no") {
+    let output = crate::perf_log::LogOutput::from_env("EO_PERF_LOG");
+    if !output.enabled {
         return;
     }
-    let path = if matches!(lower.as_str(), "1" | "true" | "on" | "yes" | "stderr") {
-        None
-    } else {
-        Some(PathBuf::from(val))
-    };
     let tags = std::env::var("EO_PERF_TAGS").ok();
     let hitch_ms = std::env::var("EO_PERF_HITCH_MS").ok().and_then(|s| s.parse::<f64>().ok());
     let interval = std::env::var("EO_PERF_INTERVAL_MS").ok().and_then(|s| s.parse::<u64>().ok());
-    configure(true, path.as_deref(), tags.as_deref(), hitch_ms, interval);
+    configure(true, output.path.as_deref(), tags.as_deref(), hitch_ms, interval);
 }
 
 /// Emit a single tagged performance log line if `tag` is enabled.

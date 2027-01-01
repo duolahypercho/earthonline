@@ -60,6 +60,12 @@ fn streets(bytes: &[u8]) -> Result<Vec<Street>> {
     Ok(rows)
 }
 
+/// The street pack is separate from the nursery's catalogue and texture files.
+pub fn street_pack_installed() -> Result<bool> {
+    let Some(root) = SET.root() else { return Ok(false) };
+    Ok(root.join("street.json.gz").try_exists()?)
+}
+
 /// Configure before the prop library and impostors are requested.
 pub fn set_street_pack(on: bool) -> Result<()> {
     if on && STREET.get().is_none() {
@@ -72,7 +78,7 @@ pub fn set_street_pack(on: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn active() -> bool {
+pub fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed) && natural_leaves() && enabled()
 }
 
@@ -81,6 +87,29 @@ pub(super) fn source_hash(h: &mut Sha256) {
         h.update(include_bytes!("collection.rs"));
         h.update(STREET.get().unwrap());
     }
+}
+
+pub(super) fn active_bytes() -> Option<&'static [u8]> {
+    active().then(|| STREET.get().unwrap().as_slice())
+}
+
+// The primary shape of every surveyed species occupies its original slot.
+// Keep the measured size, the extra shapes and all placement IDs.
+pub(super) fn replace_primary_shapes(records: &mut [forms::Record], bytes: &[u8]) -> Result<()> {
+    for Street { tree, sprigs } in streets(bytes)? {
+        let slot = index(tree.row).context("missing tree slot")?;
+        let form = records.get_mut(slot).context("missing species shape")?;
+        ensure!(form.shape == 0 && form.tree.row == tree.row && form.tree.key == tree.key,
+            "tree pack shape mismatch");
+        form.crown.replace_sprigs(tree.row, sprigs)?;
+        form.tree = tree;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn installed_street_data() -> Result<Option<Vec<u8>>> {
+    street_pack_installed()?.then(|| read("street")).transpose()
 }
 
 // Substitute the skeleton and shoot frames together at all distances.

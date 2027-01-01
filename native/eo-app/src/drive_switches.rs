@@ -9,6 +9,10 @@ use std::sync::Mutex;
 
 const RECORD: &str = "car/drive";
 
+pub(crate) fn setting(sw: &drive_next::Switch) -> (&'static str, String) {
+    (RECORD, sw.name.replace('-', "_"))
+}
+
 fn push(name: &str, on: bool) {
     drive_next::set(name, on);
     match name {
@@ -90,7 +94,8 @@ pub(crate) fn sync() {
         s.set_drawn(RECORD);
         let here = Here { ..crate::scoped_settings::in_city(&s) };
         for (i, sw) in SWITCHES.iter().enumerate().filter(|(_, sw)| sw.live) {
-            let field = format!("{RECORD}.{}", sw.name.replace('-', "_"));
+            let (record, parameter) = setting(sw);
+            let field = format!("{record}.{parameter}");
             let on = s.resolve_number(&field, &here, f64::from(u8::from(launched[i])))? >= 0.5;
             if on != drive_next::on(sw.name) {
                 push(sw.name, on);

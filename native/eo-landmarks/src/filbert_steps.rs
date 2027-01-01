@@ -114,11 +114,6 @@ fn cache_read_enabled() -> bool {
     *ON.get_or_init(|| !std::env::args().any(|a| a == CACHE_SWITCH || a == "--no-cache"))
 }
 
-fn cache_write_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| !std::env::args().any(|a| a == "--no-cache"))
-}
-
 /// Built Filbert Street Steps geometry, lights, and walkable collision triangles.
 #[derive(Clone, Debug, Default)]
 pub struct FilbertSteps {
@@ -4198,9 +4193,12 @@ pub fn build_cached(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
     if !enabled() {
         return FilbertSteps::default();
     }
+    let Some(cache) = crate::features::cache_dir() else {
+        return build(ground);
+    };
     let t0 = Instant::now();
     let key = cache_key(ground);
-    let cache_path = cache_file_path(&eo_data::native_cache_dir(), &key);
+    let cache_path = cache_file_path(&cache, &key);
 
     if cache_read_enabled() {
         if let Ok(bytes) = std::fs::read(&cache_path) {
@@ -4216,15 +4214,13 @@ pub fn build_cached(ground: &dyn Fn(f64, f64) -> f64) -> FilbertSteps {
     }
 
     let built = build(ground);
-    if cache_write_enabled() {
-        if let Some(parent) = cache_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let bytes = serialize_cache(&key, &built);
-        let tmp = cache_path.with_extension(format!("tmp.{}", std::process::id()));
-        if std::fs::write(&tmp, &bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, &cache_path);
-        }
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let bytes = serialize_cache(&key, &built);
+    let tmp = cache_path.with_extension(format!("tmp.{}", std::process::id()));
+    if std::fs::write(&tmp, &bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &cache_path);
     }
     let forced = if cache_read_enabled() { "" } else { " (--no-filbert-steps-cache)" };
     eprintln!(

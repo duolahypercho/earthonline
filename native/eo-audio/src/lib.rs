@@ -73,18 +73,24 @@ impl Output {
     /// `--no-audio` and `--audio-null` on the command line; else `default`.
     /// Benches pass `Null` as the default and are never given the device.
     pub fn from_args(default: Output) -> Output {
-        let has = |f: &str| std::env::args().any(|a| a == f);
-        // a recording of the game's mix: it runs to the null output, never to a speaker
-        if tap::folder().is_some() {
+        Self::select(default, std::env::args(), tap::folder().is_some())
+    }
+
+    /// Resolve the mixer before opening a device. A recording always uses
+    /// the null sink. Otherwise disabling the mix wins in either order.
+    pub fn select(default: Output, args: impl IntoIterator<Item = impl AsRef<str>>, recording: bool) -> Output {
+        if recording {
             return Output::Null;
         }
-        if has("--no-audio") {
-            Output::Off
-        } else if has("--audio-null") || default == Output::Null {
-            Output::Null
-        } else {
-            default
+        let mut selected = default;
+        for arg in args {
+            match arg.as_ref() {
+                "--no-audio" => return Output::Off,
+                "--audio-null" => selected = Output::Null,
+                _ => {}
+            }
         }
+        selected
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -98,6 +104,19 @@ impl Output {
 /// A playing source, as the caller holds it (0: none).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Handle(pub u32);
+
+#[test]
+fn a_recording_and_a_benchmark_never_open_the_device() {
+    use Output::*;
+    assert_eq!(Output::select(Device, ["--play"], false), Device);
+    assert_eq!(Output::select(Null, ["--bench"], false), Null);
+    assert_eq!(Output::select(Device, ["--audio-null"], false), Null);
+    for flags in [["--no-audio", "--audio-null"], ["--audio-null", "--no-audio"]] {
+        assert_eq!(Output::select(Device, flags, false), Off);
+        assert_eq!(Output::select(Null, flags, false), Off);
+        assert_eq!(Output::select(Device, flags, true), Null);
+    }
+}
 
 impl Handle {
     pub fn is_some(self) -> bool {

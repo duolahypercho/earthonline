@@ -211,6 +211,13 @@ const LIGHT: &[Row] = &[
 /// The engine under it: geometry and shadows in pages, streamed textures, people with strand hair,
 /// and the houses' and streets' finished detail.
 const ENGINE: &[Row] = &[
+    ("wire-gauge", &[]),
+    ("wire-junctions", &[]),
+    ("tree-walk-room", &[]),
+    ("arbor-fit", &[]),
+    ("fern-pinnae", &[]),
+    ("ivy-albedo", &[]),
+    ("verge-bark", &[]),
     ("photoreal-trees", &[]),
     ("fig-assembly", &[]),
     ("nanite-pages", &[]),
@@ -498,7 +505,6 @@ const WORLD_TRIAL: &[Row] = &[
     ("water-lean", &[]),
     ("water-physics", &[]),
     ("water-wind-texture", &[]),
-    ("arbor-fit", &[]),
     ("canopy-light", &[]),
     ("grown-trees", &[]),
     ("leaf-litter", &[]),
@@ -515,8 +521,6 @@ const WORLD_TRIAL: &[Row] = &[
     ("street-trees", &[]),
     ("sward-light", &[]),
     ("tree-basins", &[]),
-    ("tree-walk-room", &[]),
-    ("verge-bark", &[]),
 ];
 
 /// What a tier without ray tracing leaves alone.
@@ -530,6 +534,11 @@ pub(crate) fn trial(name: &str) -> bool {
     WORLD_TRIAL.iter().any(|r| r.0 == name)
 }
 
+/// The launcher puts measured defaults before the marker and user options after it.
+pub(crate) fn inserted_count(raw: &[String]) -> usize {
+    raw.iter().position(|s| s == DONE).unwrap_or(0)
+}
+
 /// `--quality low` and `medium` keep their own light and geometry.
 fn small(raw: &[String]) -> bool {
     raw.iter().rposition(|a| a == "--quality").and_then(|i| raw.get(i + 1)).is_some_and(|q| q == "low" || q == "medium")
@@ -539,8 +548,8 @@ fn small(raw: &[String]) -> bool {
 /// (`--play`, or `--play-look` for its captures and benchmarks), turned off, or completed.
 pub(crate) fn completed(raw: &[String]) -> Option<Vec<String>> {
     let has = |s: &str| raw.iter().any(|a| a == s);
-    let play = has("--play-look") || (has("--play") && !has("--bench"));
-    if !play || has("--no-play-look") || has("--connect") || has(DONE) || has(OFF) {
+    let play = crate::play::look_by_default(raw, has("--play") && !has("--bench"));
+    if !play || has("--connect") || has(DONE) || has(OFF) {
         return None;
     }
     let mut words = Vec::new();
@@ -638,6 +647,14 @@ mod tests {
 
     #[test]
     fn daily_residents_preserve_explicit_vehicle_entry_and_its_alias() {
+        // Parsing full Play defaults writes process-wide switches, including the trolley wires.
+        crate::switch_census::isolated_test(
+            "measured::tests::daily_residents_preserve_explicit_vehicle_entry_and_its_alias",
+            check_vehicle_entry_alias,
+        );
+    }
+
+    fn check_vehicle_entry_alias() {
         for (tail, expected) in [
             ("--no-car-door-animation", false),
             ("--vehicle-entry --no-car-door-animation", false),

@@ -5,14 +5,9 @@
 
 use crate::{Chain, ChainKind, EndKind};
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::args().any(|arg| arg == "--joined-road-decks")
-            && !std::env::args().any(|arg| arg == "--no-joined-road-decks")
-    })
+    crate::road_review().decks
 }
 
 /// True when two chains meeting at a shared node form a direct bridge-deck to
