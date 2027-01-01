@@ -1,11 +1,13 @@
 """Synthetic positive and negative controls for camera evidence replay."""
 import hashlib
+import json
 import struct
 import tempfile
 import unittest
 from pathlib import Path
 
 import cluster_feedback as replay
+import nanite_play as play
 
 
 class Feedback(unittest.TestCase):
@@ -142,6 +144,145 @@ class Feedback(unittest.TestCase):
         self.c["kit_triangles"] = 2
         with self.assertRaisesRegex(ValueError, "wrong replay count"):
             self.verify()
+
+
+class EditorPlay(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.on, self.off = Path(tmp.name) / "on", Path(tmp.name) / "off"
+        for folder, active in ((self.on, True), (self.off, False)):
+            folder.mkdir()
+            args = ["--play", "--nanite-pages" if active else "--no-nanite-pages"]
+            (folder / "inputs.json").write_text(json.dumps(dict(
+                args=args, commits={"worktree": "a" * 40}, editor_check=True)))
+            log = "Earth live READY\n"
+            if active:
+                log += "Nanite camera: 2 rigid UV0 cutout slots registered for hardware visibility\n"
+            (folder / "result.log").write_text(log)
+            trace = []
+            for i, name in enumerate(play.VIEWS):
+                frame = 40 + i * 10
+                trace.append(dict(image=name, frame=frame + 2, revision="city",
+                                  camera=dict(eye_m=[1, 2, 3], forward=[1, 0, 0], fov_y_deg=65),
+                                  viewport=[64, 48]))
+                feedback = dict(submitted_serial=frame, submitted_frame=frame,
+                                submitted_revision="city", submitted_copy_skipped=False,
+                                consumed_serial=frame - 1, state="measured",
+                                source_frame=frame - 1, source_revision="city")
+                pages = dict(applied=True, requested=True, nanite_lod=True,
+                             runtime=dict(feedback=feedback, compressed_clusters=15,
+                                          graph_partition=dict(state="active", parents=3),
+                                          fine_reads=dict(active=True, uploaded_pages=2)),
+                             coverage=dict(active_banks=dict(kit=2), frame=dict(visible=1)))
+                n = dict(observed_frame=frame, observed_serial=frame, consumed_serial=frame - 1,
+                         observed_revision="city", retired_through=0, source_shading_active=True,
+                         visited=20, candidates=4, decoded=3, overflow=0, cross_page_selected=1,
+                         visibility_input=9, shading_triangles=8, tiny_samples=6, tiny_triangles=1,
+                         hardware_triangles=8, hybrid_passes=1, cutout_visible_samples=8, kit_paint_decodes=2,
+                         kit_paint_samples=dict(visible=20, compute_reads=12, fragment_decodes=8, ordinary_decodes=5))
+                row = dict(presented_frame=frame, presented_revision="city", revision="city", same_frame=True)
+                activation = dict(revision="city", features={
+                    "nanite-pages": dict(launch_request=active, resolved=active)})
+                base = dict(nanite_pages=pages if active else None)
+                doc = dict(earth_status=dict(row, rendering=dict(base, nanite_observation=n if active else None)),
+                           earth_features=dict(row, rendering=dict(base, activation=activation)))
+                (folder / (name + ".renderer.json")).write_text(json.dumps(doc))
+            (folder / "editor.json").write_text(json.dumps(trace))
+
+    def change(self, callback, folder=None):
+        for path in (folder or self.on).glob("*.renderer.json"):
+            data = json.loads(path.read_text())
+            callback(data)
+            path.write_text(json.dumps(data))
+
+    def compare(self):
+        return play.compare(self.on, self.off)
+
+    def test_distinct_image_and_feedback_frames_and_off_control(self):
+        report = self.compare()
+        self.assertEqual(report["status"], "ACTIVITY_ONLY")
+        row = report["enabled"]["views"]["01-play"]
+        self.assertEqual((row["frame"], row["image_frame"], row["consumed"]["frame"]), (40, 42, 39))
+        self.assertEqual(row["observation"]["paint"]["compute_reads"], 12)
+        self.assertEqual(row["observation"]["cutout_visible_samples"], 8)
+        self.assertEqual(report["disabled"]["views"]["01-play"]["pages"], "off")
+
+    def test_zero_activity_and_absent_paint_are_not_credit(self):
+        def clear(doc):
+            n = doc["earth_status"]["rendering"]["nanite_observation"]
+            n.pop("kit_paint_samples")
+            n.update(cutout_visible_samples=0, decoded=0, visibility_input=0, shading_triangles=0)
+        self.change(clear)
+        report = self.compare()
+        self.assertEqual(report["status"], "PARTIAL")
+        self.assertEqual(report["enabled"]["registered_cutout_slots"], 2)
+        self.assertIn("P-N08 UV0 mask winners", report["gaps"])
+        self.assertIn("P-N09 paint consumers", report["gaps"])
+        self.assertIn("no winning camera triangles", report["gaps"])
+
+    def test_lagging_feedback_cannot_fill_a_missing_observation(self):
+        def lag(doc):
+            doc["earth_status"]["rendering"]["nanite_observation"] = None
+            for row in doc.values():
+                row["rendering"]["nanite_pages"]["runtime"]["cutout_visible_samples"] = 917
+        self.change(lag)
+        report = self.compare()
+        self.assertIsNone(report["enabled"]["views"]["01-play"]["observation"])
+        self.assertIn("P-N08 UV0 mask winners", report["gaps"])
+
+    def test_corrupt_pending_copy_and_mismatched_feature_frame(self):
+        self.change(lambda d: d["earth_status"]["rendering"]["nanite_observation"].update(observed_frame=5))
+        with self.assertRaisesRegex(ValueError, "stale pending"):
+            self.compare()
+        self.change(lambda d: d["earth_features"].update(presented_frame=8))
+        with self.assertRaisesRegex(ValueError, "different presented_frame"):
+            self.compare()
+
+    def test_consumed_copy_needs_same_revision_and_serial(self):
+        def consume(doc):
+            status = doc["earth_status"]
+            sample = status["rendering"].pop("nanite_observation")
+            for row in doc.values():
+                runtime = row["rendering"]["nanite_pages"]["runtime"]
+                runtime.update(sample)
+                f = runtime["feedback"]
+                f.update(source_frame=status["presented_frame"], age_frames=0, source_shading_active=True,
+                         consumed_serial=f["submitted_serial"], source_serial=f["submitted_serial"])
+        self.change(consume)
+        view = self.compare()["enabled"]["views"]["01-play"]
+        self.assertEqual(view["observation"]["source"], "consumed")
+        self.assertEqual(view["observation"]["cutout_visible_samples"], 8)
+
+    def test_reports_fallback_and_rejects_negative_samples(self):
+        def fallback(doc):
+            for row in doc.values():
+                row["rendering"]["nanite_pages"].update(applied=False, fallback="layout unavailable")
+        self.change(fallback)
+        result = self.compare()
+        self.assertEqual(result["status"], "PARTIAL")
+        self.assertIn("layout unavailable", result["enabled"]["views"]["01-play"]["reasons"])
+        self.change(lambda d: d["earth_status"]["rendering"]["nanite_observation"]
+                    .update(cutout_visible_samples=-7))
+        with self.assertRaisesRegex(ValueError, "invalid count"):
+            self.compare()
+
+    def test_off_control_must_be_disabled(self):
+        self.change(lambda d: d["earth_features"]["rendering"]["activation"]["features"]
+                    ["nanite-pages"].update(resolved=True), self.off)
+        with self.assertRaisesRegex(ValueError, "still active"):
+            self.compare()
+
+    def test_invalid_gpu_after_ready_and_camera_mismatch(self):
+        trace = self.off / "editor.json"
+        entries = json.loads(trace.read_text())
+        entries[0]["camera"]["eye_m"][0] += 1
+        trace.write_text(json.dumps(entries))
+        with self.assertRaisesRegex(ValueError, "different editor cameras"):
+            self.compare()
+        (self.off / "result.log").write_text("Earth live READY\n[DEV:GPU][ERR] wgpu uncaptured error\n")
+        with self.assertRaisesRegex(ValueError, "invalid renderer"):
+            self.compare()
 
 
 if __name__ == "__main__":

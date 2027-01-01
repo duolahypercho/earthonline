@@ -1,0 +1,218 @@
+"""Read the native --editor-check proof directories. Never launch the game."""
+import json
+import math
+from pathlib import Path
+import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from earth_perf import proof
+sys.path.pop(0)
+
+# Each of these edits has its own paired renderer survey in editor_proof.
+VIEWS = ("01-play", "04-light", "05-object", "10a-coverage", "11-restored")
+SAMPLES = ("visited", "candidates", "decoded", "overflow", "cross_page_selected",
+           "cross_page_fallback", "visibility_input", "shading_triangles",
+           "hardware_triangles", "tiny_triangles", "tiny_samples", "hybrid_passes",
+           "cutout_visible_samples", "kit_paint_decodes")
+PAINT = ("visible", "compute_reads", "fragment_decodes", "ordinary_decodes")
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def numbers(row, keys):
+    result = {k: row.get(k) for k in keys}
+    for k, n in result.items():
+        require(n is None or type(n) is int and n >= 0, f"invalid count {k}")
+    return result
+
+
+def check_log(path):
+    ready = False
+    slots = None
+    with path.open(errors="replace") as lines:
+        for i, line in enumerate(lines, 1):
+            # Older producers could write READY and images after a failed
+            # Queue::submit. Never trust the final line or the images alone.
+            if ((hasattr(proof, "renderer_error") and proof.renderer_error(line))
+                    or any(s in line.lower() for s in ("uncaptured error", "gpu: device lost",
+                           "wgpu error", "validation error", "renderer failed:", "panicked at",
+                           "earth live proof failed:", "[dev:gpu][err]", "shader parsing error"))):
+                raise ValueError(f"invalid renderer in {path}:{i}")
+            ready |= line.strip() == "Earth live READY"
+            match = re.search(r"Nanite camera: (\d+) rigid UV0 cutout slots registered", line)
+            if match:
+                slots = int(match[1])
+    require(ready, f"{path} lacks native play readiness")
+    return slots
+
+
+def paired(path):
+    doc = json.loads(path.read_text())
+    status, survey = doc["earth_status"], doc["earth_features"]
+    # Use the producer's validation for current revision, city and agent
+    # state. Establish that both halves of the stored pair still agree.
+    for key in ("revision", "presented_revision", "presented_frame", "same_frame"):
+        require(status[key] == survey[key], f"different {key} in {path}")
+    require(status["same_frame"] is True, f"unpaired frame in {path}")
+    proof.paired_reply(dict(status, feature_rendering=survey["rendering"]))
+    require(status["rendering"]["nanite_pages"] == survey["rendering"]["nanite_pages"],
+            f"Nanite status and survey disagree in {path}")
+    return status, survey["rendering"]["activation"]["features"]
+
+
+def observation(renderer, runtime, revision, frame):
+    """A pending exact readback and a previously consumed copy are different samples."""
+    f = runtime.get("feedback") or {}
+    n = renderer.get("nanite_observation")
+    serial = f.get("submitted_serial")
+    same = (f.get("submitted_revision") == revision and f.get("submitted_frame") == frame
+            and type(serial) is int and serial > 0)
+    if n is not None:
+        require(same and n["observed_frame"] == frame and n["observed_revision"] == revision
+                and n["observed_serial"] == serial and n["consumed_serial"] == f["consumed_serial"]
+                and max(n["consumed_serial"], n["retired_through"]) < serial
+                and f["submitted_copy_skipped"] is False, "stale pending Nanite copy")
+        active = n["source_shading_active"]
+        source = "pending"
+    elif (same and f.get("state") == "measured" and f.get("source_serial") == serial
+          and f.get("consumed_serial") == serial and f.get("age_frames") == 0
+          and f.get("source_revision") == revision and f.get("source_frame") == frame):
+        n, active, source = runtime, f["source_shading_active"], "consumed"
+    else:
+        return None
+    out = numbers(n, SAMPLES)
+    require(not out["overflow"], "Nanite traversal overflow")
+    paint = n.get("kit_paint_samples")
+    if paint is not None:
+        paint = numbers(paint, PAINT)
+        require(None not in paint.values(), "incomplete paint measurement")
+    require(type(active) is bool, "missing shading state")
+    require(active or (not any(out[k] for k in SAMPLES[6:]) and paint is None),
+            "shading measurements on a bypassed view")
+    return dict(out, source=source, serial=serial, shading=active, paint=paint)
+
+
+def view(path, image, enabled):
+    status, features = paired(path)
+    frame, revision = status["presented_frame"], status["revision"]
+    require(image["revision"] == revision and image["frame"] > frame,
+            f"image and survey differ in {path}")
+    camera = image["camera"]
+    for k in ("eye_m", "forward"):
+        require(len(camera[k]) == 3 and all(math.isfinite(x) for x in camera[k]), "bad camera")
+    require(0 < camera["fov_y_deg"] < 180 and len(image["viewport"]) == 2
+            and all(type(v) is int and v > 0 for v in image["viewport"]), "bad view")
+    r = status["rendering"]
+    pages = r["nanite_pages"] or {}
+    survey = features["nanite-pages"]
+    require(survey["launch_request"] is enabled, f"wrong nanite-pages request in {path}")
+    if pages:
+        require(type(pages.get("applied")) is bool and type(pages.get("requested")) is bool,
+                f"unknown page activation in {path}")
+    if not enabled:
+        require(not pages.get("applied") and not pages.get("requested")
+                and not survey.get("resolved"), f"disabled pages still active in {path}")
+    runtime = pages.get("runtime") or {}
+    coverage = pages.get("coverage") or {}
+    reads = runtime.get("fine_reads") or {}
+    graph = runtime.get("graph_partition") or {}
+    feedback = runtime.get("feedback") or {}
+    previous = coverage.get("frame") or {}
+    sample = observation(r, runtime, revision, frame)
+    reasons = [why for why in (survey.get("inactive_reason"), pages.get("fallback"),
+               runtime.get("fallback"), reads.get("fallback"), coverage.get("camera_fallback")) if why]
+    active = bool(pages.get("applied") is True and pages.get("requested") is True
+                  and survey.get("resolved") is True and not coverage.get("parked"))
+    return dict(frame=frame, image_frame=image["frame"], revision=revision,
+                pages="applied" if active else "fallback" if enabled else "off",
+                reasons=reasons, observation=sample,
+                lod=pages.get("nanite_lod"), compressed=runtime.get("compressed_clusters"),
+                graph=dict(state=graph.get("state"), **numbers(graph, (
+                    "roots", "parents", "source_triangles", "root_triangles"))),
+                reads=dict(active=reads.get("active"), **numbers(reads, (
+                    "depth", "queue_limit", "completed", "uploaded_pages", "misses",
+                    "stale", "failures", "degraded_pages", "recovered"))),
+                banks=numbers(coverage.get("active_banks") or {}, ("kit", "building", "model", "landmark")),
+                consumed=dict(state=feedback.get("state"), frame=feedback.get("source_frame"),
+                    revision=feedback.get("source_revision"), serial=feedback.get("source_serial"),
+                    **numbers(previous, ("visible", "fine", "coarse", "groups_drawn", "groups_refined",
+                                         "kit_visible", "kit_triangles", "rejected_count"))))
+
+
+def run(folder, enabled):
+    slots = check_log(folder / "result.log")
+    inputs = json.loads((folder / "inputs.json").read_text())
+    args = inputs["args"]
+    switches = [s for s in args if s in ("--nanite-pages", "--no-nanite-pages")]
+    require(inputs.get("editor_check") is True and "--play" in args and switches
+            and (switches[-1] == "--nanite-pages") == enabled, f"wrong editor-check inputs in {folder}")
+    commits = list(inputs["commits"].values())
+    require(len(commits) == 1 and re.fullmatch("[0-9a-f]{40}", commits[0]), "missing proof commit")
+    trace = json.loads((folder / "editor.json").read_text())
+    rows = {e["image"]: e for e in trace if e.get("image") in VIEWS}
+    samples = {}
+    for name in VIEWS:
+        samples[name] = view(folder / (name + ".renderer.json"), rows[name], enabled)
+    frames = [sample["frame"] for sample in samples.values()]
+    require(frames == sorted(set(frames)), f"repeated or reordered play views in {folder}")
+    poses = [(rows[name]["camera"], rows[name]["viewport"]) for name in VIEWS]
+    return dict(directory=str(folder), commit=commits[0], registered_cutout_slots=slots,
+                views=samples), poses, args
+
+
+def compare(on, off):
+    left, poses, args = run(on, True)
+    right, reference, controls = run(off, False)
+    require(poses == reference, "different editor cameras or viewport")
+    gaps = []
+    if left["commit"] != right["commit"]:
+        gaps.append("different revisions")
+
+    def others(flags):
+        return [s for s in flags if not s.startswith(("--nanite-", "--no-nanite-"))]
+
+    if others(args) != others(controls):
+        gaps.append("other launch arguments differ")
+    if any((x["observation"] or {}).get("shading_triangles") for x in right["views"].values()):
+        gaps.append("control still has camera material winners")
+    views = list(left["views"].values())
+    current = [x for x in views if x["pages"] == "applied" and x["observation"]]
+    samples = [x["observation"] for x in current]
+    # A valid frame can have no eligible geometry. Count positive observations
+    # per view, never sum the same surface or a cumulative counter over edits.
+    seen = {
+        "P-N01 decoded": [x for x in samples if x["decoded"]],
+        "P-N02 cross-page selected": [x for x in samples if x["cross_page_selected"]],
+        "P-N03 fine uploads": [x for x in current if x["reads"]["active"] and x["reads"]["uploaded_pages"]],
+        "P-N04 LOD traversal": [x for x in current if x["lod"] and x["observation"]["visited"]
+                                 and x["observation"]["candidates"]],
+        "P-N05 graph parents registered": [x for x in current if x["graph"]["state"] == "active"
+                                            and x["graph"]["parents"]],
+        "P-N06 active banks": [x for x in current if any(x["banks"].values())],
+        "P-N07 hybrid samples": [x for x in samples if x["shading"] and x["tiny_samples"]
+                                   and x["tiny_triangles"] and x["hardware_triangles"]],
+        "P-N08 UV0 mask winners": [x for x in samples if x["shading"] and x["cutout_visible_samples"]],
+        "P-N09 paint consumers": [x for x in samples if x["shading"] and x["kit_paint_decodes"]
+                                   and x["paint"] and x["paint"]["visible"] and x["paint"]["compute_reads"]],
+    }
+    gaps.extend(k for k, v in seen.items() if not v)
+    if len(current) != len(views):
+        gaps.append("missing exact-frame readback or page fallback")
+    if any(x["reasons"] or x["reads"]["degraded_pages"] for x in views):
+        gaps.append("reported fallback")
+    if any(x["paint"] and x["paint"]["compute_reads"] + x["paint"]["fragment_decodes"]
+           != x["paint"]["visible"] for x in samples):
+        gaps.append("paint consumers differ from pre-depth coverage")
+    visible = any(x["shading"] and x["visibility_input"] and x["shading_triangles"] for x in samples)
+    if not visible:
+        gaps.append("no winning camera triangles")
+    return dict(status="PARTIAL" if gaps else "ACTIVITY_ONLY", gaps=gaps,
+                views_with_activity={k: len(v) for k, v in seen.items()},
+                scope=("Activation only. Consumed counts may predate a survey. Coverage is before ordinary "
+                       "city depth. Paint counts exclude textures and lighting. No inference about parity, "
+                       "single evaluation, travel, cracks, material identity, motion or task acceptance."),
+                enabled=left, disabled=right)
