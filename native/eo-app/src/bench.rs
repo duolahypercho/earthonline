@@ -675,7 +675,8 @@ fn late_to_water(start: u64, lights: &[u64], frame: &[u64]) -> Option<[u64; LATE
     if start == 0 || composite == 0 || rest == 0 || water == 0 {
         return None;
     }
-    let before = [l::Q_RT_SHARC, l::Q_RT_PRE_VEL, l::Q_RT_RESTIR_DI, l::Q_RT_GI, l::Q_RT_REFLECT, l::Q_RT_SHADOW, l::Q_RESTIR_DI]
+    let before = [l::Q_RT_SHARC, l::Q_RT_PRE_VEL, l::Q_RT_RESTIR_DI, l::Q_RT_GI, l::Q_RT_REFLECT,
+                  l::Q_RT_GLASS, l::Q_RT_SHADOW, l::Q_RESTIR_DI]
         .into_iter()
         .map(|q| lights[q as usize + 1])
         .max()?;
@@ -3396,6 +3397,12 @@ mod budget_tests {
         frame[eo_render::Q_WATER_FFT as usize + 1] = 48;
         frame[eo_render::Q_WATER_PPR as usize + 1] = 53;
         assert_eq!(super::late_to_water(10, &lights, &frame), Some([20, 12, 3, 3, 5, 7]));
+        // The mirror pass is timed separately and can finish after reflection.
+        lights[l::Q_RT_GLASS as usize + 1] = 39;
+        assert_eq!(super::late_to_water(10, &lights, &frame), Some([29, 3, 3, 3, 5, 7]));
+        // The light-field feed belongs after water. It must never move this boundary.
+        lights[l::Q_LIGHT_FIELD as usize + 1] = 71;
+        assert_eq!(super::late_to_water(10, &lights, &frame), Some([29, 3, 3, 3, 5, 7]));
         assert_eq!(super::late_to_water(10, &[], &frame), None);
         lights[l::Q_CITY_REST as usize + 1] = 0;
         assert_eq!(super::late_to_water(10, &lights, &frame), None);

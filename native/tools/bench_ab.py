@@ -180,15 +180,42 @@ def verdict(delta: float, noise: float | None) -> str:
 
 
 def top_pass(base: list[dict], new: list[dict], name: str) -> tuple[str, float] | None:
-    """The pass whose serial share moved most between the sides' medians."""
-    def per_pass(runs):
-        acc: dict[str, list[float]] = {}
-        for r in runs:
-            seg = next((s for s in r["segments"] if s["name"] == name), None)
-            for k, v in ((seg or {}).get("gpu_serial_ms") or {}).items():
+    """Attribute movement without changing the main timestamp sum used for cost."""
+    coarse = ("water_fft", "water_copy_and_ppr", "water_and_glass")
+    finer = ("lighting_before_composite", "rt_composite", "city_rest", *coarse)
+
+    def samples(runs):
+        for run in runs:
+            for seg in run["segments"]:
+                if seg["name"] != name:
+                    continue  # A retry of a different route.
+                serial = seg.get("gpu_serial_ms") or {}
+                detail = seg.get("late_to_water_serial_ms") or {}
+                count = (seg.get("wall_interval_ms_two_frames_in_flight") or {}).get("n")
+                split = {}
+                if type(count) is int and count > 0 and all(k in serial for k in coarse):
+                    for key in finer:
+                        part = detail.get(key) or {}
+                        value = part.get("median")
+                        if (part.get("n") == count and type(value) in (float, int)
+                                and math.isfinite(value) and value >= 0):
+                            split[key] = value
+                yield serial, split
+
+    left, right = list(samples(base)), list(samples(new))
+    # A partial split or an older run requires the same coarse groups on both sides.
+    complete = all(len(split) == len(finer) for _, split in left + right)
+
+    def per_pass(rows):
+        acc = {}
+        for serial, split in rows:
+            if complete:
+                serial = {**serial, **split}
+            for k, v in serial.items():
                 acc.setdefault(k, []).append(v)
         return {k: statistics.median(v) for k, v in acc.items()}
-    a, b = per_pass(base), per_pass(new)
+
+    a, b = per_pass(left), per_pass(right)
     moves = [(k, b[k] - a.get(k, 0.0)) for k in b]
     return max(moves, key=lambda kv: abs(kv[1])) if moves else None
 

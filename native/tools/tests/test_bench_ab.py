@@ -111,6 +111,36 @@ class BenchAb(unittest.TestCase):
             s["wall_interval_ms_two_frames_in_flight"] = invalid
             self.assertIsNone(bench_ab.compare([sample], [sample])["segments"][0]["wall"])
 
+    def test_top_pass_separates_lighting_and_water_without_recounting_them(self):
+        def walk(light, water):
+            s = seg("walk", {"water_fft": 0, "water_copy_and_ppr": 0,
+                             "water_and_glass": light + water + 1, "sky": 1}, 2)
+            s["wall_interval_ms_two_frames_in_flight"] = {"n": 5, "elapsed_ms": 50, "p99": 11}
+            detail = {"lighting_before_composite": light, "rt_composite": 0.5, "city_rest": 0.5,
+                      "water_fft": 0, "water_copy_and_ppr": 0, "water_and_glass": water}
+            s["late_to_water_serial_ms"] = {k: {"median": v, "n": 5} for k, v in detail.items()}
+            return s
+
+        a, b = walk(4, 1), walk(7, 0.5)
+        base, new = [run("a", [a])], [run("b", [b])]
+        row = bench_ab.compare(base, new)["segments"][0]
+        self.assertEqual(row["top_pass"], ("lighting_before_composite", 3))
+        self.assertEqual(row["gpu"]["base"], 7)
+        self.assertEqual(row["gpu"]["new"], 9.5)
+        self.assertEqual(row["wall"]["new"]["fps"], 100)
+        self.assertEqual(bench_ab.top_pass(base, [run("w", [walk(4, 3)])], "walk"),
+                         ("water_and_glass", 2))
+
+        # Never compare detailed labels on one side with coarse labels on the other.
+        coarse = ("water_and_glass", 2.5)
+        part = b["late_to_water_serial_ms"]["rt_composite"]
+        for broken in [{"n": 4, "median": 0.5}, {"n": 5, "median": float("nan")}, {}]:
+            b["late_to_water_serial_ms"]["rt_composite"] = broken
+            self.assertEqual(bench_ab.top_pass(base, new, "walk"), coarse)
+        b["late_to_water_serial_ms"]["rt_composite"] = part
+        del a["late_to_water_serial_ms"]
+        self.assertEqual(bench_ab.top_pass(base, new, "walk"), coarse)
+
     def test_gpu_is_the_serial_sum_with_water_and_glass(self):
         s = seg("waterfront", {"city": 1.2, "water_and_glass": 1.3, "post": 0.5}, 1.8, used_split={"gpu_draw": 1.2})
         self.assertAlmostEqual(bench_ab.gpu_ms(s), 3.0)
