@@ -100,6 +100,7 @@ class Physical(NamedTuple):
     rows: list
     pinned: int
     sizes: list
+    bank_replay: bool = False
 
 
 def strip_words(data, pos, limit):
@@ -180,7 +181,7 @@ def physical_layout(rows, spans, pinned, pages):
                   and sum(child[15] if child[14] else max(child[9], child[11]) for child in kids) == source
                   and fine == (kids[0][8] & ~compressed)
                   and any(not child[8] & previous for child in kids), "bad stream siblings")
-        else:
+        elif spans is not None:
             start, end, lo, hi = spans[i]
             check(start % 3 == end % 3 == 0 and end-start >= max(count, detail) and lo <= hi,
                   "bad stream span")
@@ -200,6 +201,7 @@ def physical_layout(rows, spans, pinned, pages):
         offset = coarse & (previous - 1)
         words = count//3 if page == PINNED else count
         if coarse & compressed:
+            check(spans is not None, "missing packed bank header")
             check(offset < len(packet)//4, "bad compressed address")
             header, = struct.unpack_from("<I", packet, offset*4)
             words = header & 0xffff
@@ -212,7 +214,7 @@ def physical_layout(rows, spans, pinned, pages):
             for word, in struct.iter_unpack("<I", memoryview(packet)[4*(offset+2):4*(offset+words)]):
                 checksum = ((checksum ^ word) * 0x01000193) & PINNED
             check(checksum == struct.unpack_from("<I", packet, 4*(offset+1))[0], "bad packet checksum")
-        if not children:
+        if not children and spans is not None:
             if page != PINNED:
                 packet, offset, words = pages[page], fine, detail//3
             faces = struct.unpack_from(f"<{words}I", packet, 4*offset)
@@ -272,7 +274,56 @@ def physical_cook(path, key, objects, clusters, pages, directory_bytes, root_byt
     return Physical(rows, len(pinned), [len(page) for page in detail])
 
 
-def load_roster(folder, c):
+def clip_banks(c, history, active):
+    """Retain only the current assignments. A reused address needs a fresh table."""
+    if "bank_sources" not in c:
+        history.clear()
+        return None
+    sources = c["bank_sources"]
+    check(isinstance(sources, list) and len(sources) <= len(active), "invalid bank source count")
+    incoming = {}
+    for entry in sources:
+        check(isinstance(entry, dict) and type(entry.get("bank")) is int
+              and entry["bank"] not in incoming, "duplicate bank source")
+        incoming[entry["bank"]] = entry
+    result = {}
+    for a in active:
+        bank = a["bank"]
+        identity = (a["first_serial"], a["object"], a["tile"], a["source"])
+        previous = history.get(bank)
+        update = incoming.pop(bank, None)
+        if previous and identity == previous[0]:
+            check(update is None, "repeated bank source")
+            result[bank] = previous
+        else:
+            check(not previous or identity[0] > previous[0][0], "reused bank serial")
+            check(update and tuple(update.get(k) for k in ("first_serial", "object", "tile", "source")) == identity,
+                  "stale or missing bank source")
+            table, pinned, sizes = update["clusters_le"], update["pinned_bytes"], update["page_bytes"]
+            check(isinstance(table, str) and len(table) == a["clusters"]*2*CLUSTER.size
+                  and type(pinned) is int and 0 < pinned <= 128*128*12 and pinned % 4 == 0
+                  and isinstance(sizes, list) and len(sizes) == a["pages"]
+                  and all(type(n) is int and 0 < n <= PAGE_BYTES and n % 4 == 0 for n in sizes),
+                  "bad bank source extent")
+            raw = bytes.fromhex(table)
+            data = raw + struct.pack(f"<{1+len(sizes)}I", pinned, *sizes)
+            check(len(raw) == a["clusters"]*CLUSTER.size
+                  and hashlib.sha256(data).hexdigest() == update["sha256"], "bank source digest mismatch")
+            rows = list(CLUSTER.iter_unpack(raw))
+            check(all(row[3] == 0 for row in rows), "nonlocal bank source")
+            # Only metadata is in the clip. Validate addresses and hierarchy,
+            # leaving face payload verification to the physical stream reader.
+            physical_layout(rows, None, range(pinned), [range(n) for n in sizes])
+            result[bank] = (identity, rows, sizes)
+        _, rows, sizes = result[bank]
+        check(len(rows) == a["clusters"] and len(sizes) == a["pages"], "changed bank extent")
+    check(not incoming, "unassigned bank source")
+    history.clear()
+    history.update(result)
+    return result
+
+
+def load_roster(folder, c, history=None):
     """Reconstruct the GPU bank addresses, including holes from retired tiles."""
     r = c["roster"]
     banks, active = r["banks"], r["active"]
@@ -311,6 +362,7 @@ def load_roster(folder, c):
     check(c["clusters"] == stat + sum(a["clusters"] for a in active), "cluster roster mismatch")
     check(c["pages"] == pages + sum(a["pages"] for a in active), "page roster mismatch")
 
+    recorded = clip_banks(c, {} if history is None else history, active)
     pages_status = c.get("nanite_pages") or {}
     reads = (pages_status.get("runtime") or {}).get("fine_reads") or {}
     if reads.get("directory_bytes"):
@@ -329,7 +381,10 @@ def load_roster(folder, c):
         check(owners.isdisjoint(row[3] for row in stream.rows), "duplicate static and bank object")
         # Camera banks can append exact source-only tails to a disk prefix.
         # Their cache IDs alone cannot reconstruct those additional faces.
-        return Physical(stream.rows, stream.pinned + banks*128*128*12, stream.sizes)
+        if recorded is None or not active:
+            return Physical(stream.rows, stream.pinned + banks*128*128*12, stream.sizes)
+    else:
+        stream = None
 
     def read(root, key, n, m, p):
         if not key:
@@ -343,7 +398,7 @@ def load_roster(folder, c):
         check(record is not None, "bake counts differ")
         return record
 
-    static = read(folder, r["static_cache"], objects, stat, pages) if stat else ([], 0, [])
+    static = stream[:3] if stream else (read(folder, r["static_cache"], objects, stat, pages) if stat else ([], 0, []))
     if not static:
         return None
     rows, pinned, sizes = static
@@ -351,13 +406,16 @@ def load_roster(folder, c):
     rows = rows + [None]*(nodes*banks)
     sizes = sizes + [0]*(slots*banks)
     for a in active:
-        bank, obj, key = a["bank"], a["object"], a["cache"]
-        base = folder.parent if folder.is_file() else folder
-        local = read(base / "kit", key, 1, a["clusters"], a["pages"])
-        if not local:
-            return None
-        parts, cost, lengths = local
-        check(cost <= 128*128*12, "overflowing kit pinned range")
+        bank, obj = a["bank"], a["object"]
+        if recorded is not None:
+            _, parts, lengths = recorded[bank]
+        else:
+            base = folder.parent if folder.is_file() else folder
+            local = read(base / "kit", a["cache"], 1, a["clusters"], a["pages"])
+            if not local:
+                return None
+            parts, cost, lengths = local
+            check(cost <= 128*128*12, "overflowing kit pinned range")
         start = stat + nodes*bank
         page_base = pages + slots*bank
         sizes[page_base:page_base+len(lengths)] = lengths
@@ -372,6 +430,8 @@ def load_roster(folder, c):
                 check(i + 1 < row[13] <= len(parts), "bad parent id in bank")
                 row[13] += start
             rows[start+i] = row
+    if stream:
+        return Physical(rows, pinned + banks*128*128*12, sizes, True)
     return rows, pinned + banks*128*128*12, sizes
 
 
@@ -531,6 +591,45 @@ def reported_peak(error):
     return min(math.floor(scaled + 0.5), 0xffffffff) * 0.001
 
 
+def camera_partition(c, mesh, unsupported):
+    """Account for each sampled input before culling, including unused bank holes."""
+    if "clip_planes" not in c or not mesh:
+        return None
+    planes = c["clip_planes"]
+    check(len(planes) == 6 and all(len(p) == 4 and all(map(math.isfinite, p)) for p in planes),
+          "invalid clip planes")
+    stride = c["roster"]["sample_stride"]
+    rows = mesh[0]
+    candidates = {i for i in range(0, len(rows), stride) if rows[i] is not None}
+    if stride != 1:
+        unsupported.add("complete partition (sampled)")
+    visible = c.get("visible_samples", [])
+    rejected = c.get("rejected_samples", [])
+    reasons = Counter()
+    for sample, reason in ([(s, None) for s in visible] + [(s, s["reason"]) for s in rejected]):
+        i = sample["id"]
+        check(type(i) is int and i in candidates, "duplicate or unknown camera candidate")
+        candidates.remove(i)
+        row = rows[i]
+        check(sample["object"] == row[3], "wrong candidate owner")
+        if reason is not None:
+            check(reason in ("inactive object", "outside frustum", "backface cone", "below pixel threshold",
+                             "missing ancestor page", "ancestor level selected"), "unknown rejection")
+            reasons[reason] += 1
+        if reason == "inactive object":
+            continue
+        if reason in ("missing ancestor page", "ancestor level selected"):
+            check(row[13], "root rejected by ancestor")
+        # The CPU works from the complete source bounds, independently of
+        # the traversal. Allow for f32 dot products near a plane boundary.
+        distance = min(p[3] + sum(max(p[k]*row[k], p[k]*row[k+4]) for k in range(3)) for p in planes)
+        epsilon = max(1., *(abs(x) for x in (*row[:3], *row[4:7]))) * 1.e-6
+        check(distance <= epsilon if reason == "outside frustum" else distance >= -epsilon,
+              f"frustum disagrees at cluster {i}")
+    check(not candidates, f"unaccounted camera candidates: {len(candidates)}")
+    return reasons
+
+
 def selections(c, mesh, scale, unsupported):
     samples = c.get("visible_samples", c.get("samples", []))
     if not samples:
@@ -603,7 +702,7 @@ def selections(c, mesh, scale, unsupported):
             check(obj not in owners, f"bank object in static cluster {i}")
         if not mesh:
             continue
-        if physical and i >= bank_start:
+        if physical and not mesh.bank_replay and i >= bank_start:
             check(owner["pages"] or level == "pinned", "detail in source-only bank")
             continue
         check(i < len(mesh[0]) and mesh[0][i] is not None, "sample for unassigned bank")
@@ -632,7 +731,7 @@ def selections(c, mesh, scale, unsupported):
         if kit and level != "split":
             kit_count["kit_triangles"] += drawn
             kit_count["kit_source_triangles"] += covered
-        if physical:
+        if physical and i < bank_start:
             if level == "fine":
                 part = "resident_leaf_detail_triangles"
             elif parent:
@@ -709,7 +808,7 @@ def selections(c, mesh, scale, unsupported):
             check(groups <= c.get("groups_drawn", 0) and source <= c["source_triangles"]
                   and triangles <= c["triangles"] and len(requests) <= c["requested_pages"],
                   "static replay exceeds totals")
-        if mesh and not (physical and banks):
+        if mesh and not (physical and banks and not mesh.bank_replay):
             check(parents <= splits, "child without refined parent")
             check(groups == c.get("groups_drawn", 0), "group draw count mismatch")
             check(source == c.get("source_triangles", source), "source triangle count mismatch")
@@ -750,6 +849,9 @@ def validate(path, args):
         unsupported.add("empty capture")
     checked = projected = 0
     physical_keys = set()
+    bank_history = {}
+    partitions = 0
+    reasons = Counter()
     static_checked = 0
     last_serial = last_missed = 0
     env = doc.get("switches", {}).get("environment", {})
@@ -763,11 +865,11 @@ def validate(path, args):
             continue
         mesh = None
         if all(k in c for k in ("objects", "clusters", "pages")):
-            mesh = load_roster(folder, c) if "roster" in c else cook(folder, c["objects"], c["clusters"], c["pages"])
+            mesh = load_roster(folder, c, bank_history) if "roster" in c else cook(folder, c["objects"], c["clusters"], c["pages"])
         if not mesh:
             unsupported.add("matching cook")
         try:
-            if isinstance(mesh, Physical) and c["roster"]["active"]:
+            if isinstance(mesh, Physical) and not mesh.bank_replay and c["roster"]["active"]:
                 unsupported.add("dynamic bank draw replay")
                 check(c["pinned_index_bytes"] == mesh.pinned, "wrong pinned index bytes")
                 stats = counters(c, None, stats, unsupported)
@@ -786,6 +888,10 @@ def validate(path, args):
             else:
                 unsupported.add("frame serial")
             scale = camera(doc, frame, args.render_height or doc["height"])
+            partition = camera_partition(c, mesh, unsupported)
+            if partition is not None:
+                partitions += 1
+                reasons.update(partition)
             selected = selections(c, mesh, scale, unsupported)
         except ValueError as e:
             raise ValueError(f"frame {index}, {e}") from e
@@ -797,7 +903,7 @@ def validate(path, args):
             projected += n
             checked += int(n > 0)
             if isinstance(mesh, Physical):
-                physical_keys.add((c["roster"]["static_cache"], len(mesh.sizes)))
+                physical_keys.add((c["roster"]["static_cache"], c["roster"]["static_pages"]))
                 if c["roster"]["sample_stride"] == 1 and c["nanite_pages"]["runtime"].get("static_assembly"):
                     static_checked += 1
         for key in ("kit_objects", "kit_tiles", "kit_switches", "kit_visible", "kit_fine",
@@ -817,6 +923,8 @@ def validate(path, args):
     print(f"{'PASS' if complete else 'PARTIAL'} {path.name} reprojected={projected}"
           f" frames_checked={checked}/{len(frames)} mixed_frames={len(mixed)}"
           f" first_mixed={mixed[0] if mixed else '-'} samples={dict(counts)}")
+    if partitions:
+        print(f"  camera_partition={partitions}/{len(frames)} rejections={dict(reasons)}")
     if physical_keys:
         print(f"  physical streams={len(physical_keys)} verified_pages={sum(n for _,n in physical_keys)}"
               f" static_assembly_checked={static_checked}/{len(frames)}")

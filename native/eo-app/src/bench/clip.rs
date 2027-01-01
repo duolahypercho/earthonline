@@ -886,6 +886,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     let t0 = Instant::now();
     let mut subs: Vec<eo_render::wgpu::SubmissionIndex> = Vec::with_capacity(frames + 1);
     let (mut records, mut late_max) = (vec![], 0f64);
+    let mut bank_sources = std::collections::BTreeMap::new();
     let mut liquid_imps = Vec::with_capacity(eo_render::liquid::MAX_IMPULSES);
     let drs_on = io.renderer.look.drs_active();
     let mut drs_perf = (drs_on || eo_render::perf_log::enabled()).then(|| {
@@ -1312,7 +1313,14 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             if let Some(c) = &io.renderer.cluster_draw {
                 c.capture_feedback(io.ctx);
             }
-            if let Some(c) = crate::cluster_scene::stats(io.renderer) {
+            if let Some(mut c) = crate::cluster_scene::stats(io.renderer) {
+                if let Some(draw) = &io.renderer.cluster_draw
+                    && let Some(sources) = draw.clip_bank_sources(&mut bank_sources)
+                {
+                    c["bank_sources"] = sources;
+                    c["clip_planes"] = json!(eo_render::camera::frustum_planes(cam.view_proj()).map(|p| p.to_array()));
+                    record["near"] = json!(cam.near);
+                }
                 record["cluster_geometry"] = c;
             }
             if let Some(c) = io.renderer.city_clusters_status() {

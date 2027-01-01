@@ -724,6 +724,55 @@ impl ClusterDraw {
         self.describe_roster(&self.stream.lock().unwrap())
     }
 
+    /// Clips can replay banks which have no complete file on disk. Record
+    /// metadata once per assignment, never the vertex or index payloads.
+    pub fn clip_bank_sources(
+        &self,
+        seen: &mut std::collections::BTreeMap<usize, (u64, u32)>,
+    ) -> Option<serde_json::Value> {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+        if !self.diagnostics.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let stream = self.stream.lock().unwrap();
+        if !stream.stats.shared_geometry {
+            return None;
+        }
+        let r = &stream.kit;
+        seen.retain(|&bank, _| r.active.get(bank).is_some_and(Option::is_some));
+        let mut sources = Vec::new();
+        for (bank, &id) in r.active.iter().enumerate() {
+            let Some(id) = id else { continue };
+            let key = (r.born[bank], id);
+            if seen.insert(bank, key) == Some(key) {
+                continue;
+            }
+            let (tile, parent) = &r.candidates[&id];
+            let mesh = &parent.mesh;
+            let raw: &[u8] = bytemuck::cast_slice(&mesh.clusters);
+            let mut table = String::with_capacity(raw.len() * 2);
+            for byte in raw {
+                write!(&mut table, "{byte:02x}").unwrap();
+            }
+            let pinned = (mesh.coarse_indices.len() * 4) as u32;
+            let lengths: Vec<_> = mesh.pages.iter().map(|p| (p.len() * 4) as u32).collect();
+            let mut digest = Sha256::new();
+            digest.update(raw);
+            digest.update(pinned.to_le_bytes());
+            for bytes in &lengths {
+                digest.update(bytes.to_le_bytes());
+            }
+            sources.push(serde_json::json!({
+                "bank":bank, "first_serial":key.0, "object":id, "tile":tile,
+                "source":format!("{:?}", parent.kind), "clusters_le":table,
+                "pinned_bytes":pinned, "page_bytes":lengths,
+                "sha256":digest.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            }));
+        }
+        Some(serde_json::Value::Array(sources))
+    }
+
     pub(crate) fn coverage_roster(&self) -> (serde_json::Value, Vec<CapturedBank>) {
         let stream = self.stream.lock().unwrap();
         let r = &stream.kit;

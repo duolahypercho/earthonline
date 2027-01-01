@@ -255,6 +255,87 @@ class PhysicalStream(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "wrong static assembly"):
                 replay.selections(self.c, mesh, lambda lo, hi, sphere: 1., set())
 
+    def bank(self, serial=2, exact=True):
+        ident = dict(bank=3, tile=11, object=52, first_serial=serial, source="Model")
+        lengths = [] if exact else [8]
+        row = replay.CLUSTER.pack(*self.lo, 0, *self.hi, 0. if exact else 2.,
+                                  0, 3, 0, 0 if exact else 6, replay.PINNED if exact else 0, 0, 0, 0)
+        pinned = 4 if exact else 12
+        digest = hashlib.sha256(row + struct.pack(f"<{len(lengths)+1}I", pinned, *lengths))
+        self.c["roster"].update(banks=16, active=[dict(ident, clusters=1, pages=len(lengths))],
+                                cluster_capacity=2049, page_capacity=209)
+        sample = dict(id=385, object=52, level="pinned" if exact else "fine",
+                      min=list(self.lo), max=list(self.hi), error_px=0. if exact else 2.)
+        self.c["visible_samples"][1:] = [sample]
+        self.c.update(objects=2, clusters=2, pages=1+len(lengths), visible=2, fine=1+len(lengths),
+                      triangles=3+len(lengths), source_triangles=3+len(lengths), requested_pages=1+len(lengths),
+                      bank_sources=[dict(ident, clusters_le=row.hex(), page_bytes=lengths,
+                                         pinned_bytes=pinned, sha256=digest.hexdigest())])
+
+    def test_mixed_bank_replay_includes_exact_and_paged_sources(self):
+        history = {}
+        for serial, exact in ((2, True), (3, False)):
+            self.bank(serial, exact)
+            mesh = replay.load_roster(self.folder, self.c, history)
+            self.assertTrue(mesh.bank_replay)
+            self.assertEqual(mesh.rows[385][12], replay.PINNED if exact else 40)
+            self.c["bank_sources"] = []
+            self.assertEqual(mesh, replay.load_roster(self.folder, self.c, history))
+            _, _, n = replay.selections(self.c, mesh, lambda *args: 1., set())
+            self.assertEqual(n, 1 if exact else 2)
+            self.c["visible_samples"][1]["min"][0] -= 0.1
+            with self.assertRaisesRegex(ValueError, "mismatched bounds"):
+                replay.selections(self.c, mesh, lambda *args: 1., set())
+
+    def test_reused_address_cannot_keep_an_old_source(self):
+        self.bank()
+        history = {}
+        replay.load_roster(self.folder, self.c, history)
+        with self.assertRaisesRegex(ValueError, "repeated bank"):
+            replay.load_roster(self.folder, self.c, history)
+        self.c["roster"]["active"][0]["first_serial"] = 3
+        with self.assertRaisesRegex(ValueError, "stale or missing"):
+            replay.load_roster(self.folder, self.c, history)
+        self.c["bank_sources"] = []
+        with self.assertRaisesRegex(ValueError, "stale or missing"):
+            replay.load_roster(self.folder, self.c, history)
+        del self.c["bank_sources"]
+        self.assertFalse(replay.load_roster(self.folder, self.c, history).bank_replay)
+        self.assertFalse(history)
+
+    def test_complete_pre_cull_set_survives_camera_turn(self):
+        self.bank()
+        mesh = replay.load_roster(self.folder, self.c)
+        self.c["clip_planes"] = [[1., 0., 0., 2.]] * 6
+        self.assertFalse(replay.camera_partition(self.c, mesh, set()))
+        self.c["clip_planes"][0] = [-1., 0., 0., -2.]
+        with self.assertRaisesRegex(ValueError, "frustum disagrees"):
+            replay.camera_partition(self.c, mesh, set())
+        visible = self.c.pop("visible_samples")
+        self.c["rejected_samples"] = [dict(s, reason="outside frustum") for s in visible]
+        self.assertEqual(replay.camera_partition(self.c, mesh, set()), {"outside frustum": 2})
+        self.c["rejected_samples"].pop()
+        with self.assertRaisesRegex(ValueError, "unaccounted camera"):
+            replay.camera_partition(self.c, mesh, set())
+        self.c["rejected_samples"] *= 2
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            replay.camera_partition(self.c, mesh, set())
+
+    def test_bad_bank_extent_hash_and_draw_count(self):
+        self.bank(exact=False)
+        update = self.c["bank_sources"][0]
+        update["page_bytes"] = [0]
+        with self.assertRaisesRegex(ValueError, "bad bank source extent"):
+            replay.load_roster(self.folder, self.c)
+        update["page_bytes"] = [4]
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            replay.load_roster(self.folder, self.c)
+        update["page_bytes"] = [8]
+        mesh = replay.load_roster(self.folder, self.c)
+        self.c["triangles"] += 1
+        with self.assertRaisesRegex(ValueError, "triangle count mismatch"):
+            replay.selections(self.c, mesh, lambda *args: 1., set())
+
     def test_old_camera_copy_cannot_prove_current_assembly(self):
         mesh = replay.load_roster(self.folder, self.c)
         self.c["nanite_pages"]["runtime"]["feedback"]["source_serial"] -= 1
