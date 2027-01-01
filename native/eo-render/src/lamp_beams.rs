@@ -227,8 +227,14 @@ mod tests {
         let common = crate::wgsl!("agents_common.wgsl");
         let fade = &common[common.find("fn ag_fade_byte(").unwrap()..];
         let fade = &fade[..fade.find("\n}").unwrap() + 2];
+        let sky = crate::wgsl!("sky_lights.wgsl");
+        let rear = &sky[sky.find("fn lt_working_rear(").unwrap()..];
+        let rear = &rear[..rear.find("\n}").unwrap() + 2];
+        let constants = &sky[sky.find("const LT_CAR_DRIVEN:").unwrap()..sky.find("// car-lamp-flags").unwrap()];
         let probe = format!(r#"
 {}
+{constants}
+{rear}
 const AG_VEHICLE = 0u;
 struct AgAgent {{ model: u32, flags: u32, color: u32 }}
 struct Model {{ model_class: u32 }}
@@ -244,7 +250,7 @@ fn furnace(@builtin(global_invocation_id) gid: vec3u) {{
     let vehicle = ag_fade_byte(AgAgent(0u, v.x, v.y));
     let person = ag_fade_byte(AgAgent(1u, v.x, v.y));
     results[2u*i] = vec4f(f32(f & 65535u), f32(f >> 16u), f32(vehicle), f32(person));
-    results[2u*i+1u] = vec4f(0.);
+    results[2u*i+1u] = vec4f(f32(lt_working_rear(f)), f32(lt_working_rear(f & ~1u)), 0., 0.);
 }}
 "#, crate::wgsl!("lamp_flags.wgsl"));
         let Some(rows) = crate::metal_energy_tests::read_grid_with_input(
@@ -254,6 +260,10 @@ fn furnace(@builtin(global_invocation_id) gid: vec3u) {{
             assert_eq!(row[0] as u32 | ((row[1] as u32) << 16), expected, "{word:#x} / {color:#x}");
             assert_eq!(row[2] as u32, fade);
             assert_eq!(row[3] as u32, color >> 24);
+            let rear = (!(expected >> 26)) & 3;
+            let side = expected & DRIVEN == 0 || expected & (AUTO | SIDE) != 0;
+            assert_eq!(row[4] as u32, if side || expected & 1 != 0 { rear } else { 0 });
+            assert_eq!(row[5] as u32, if side { rear } else { 0 });
         }
         eprintln!("{} checked bore lamp payloads and opaque / fading draws", rows.len());
     }

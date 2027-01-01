@@ -912,11 +912,17 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     if (parked) {
-        lt_signal_lights(a, m, true);
+        lt_signal_lights(a, m, true, false);
         return;
     }
+    var driver_spill = false;
+    var rear_mask = 3u;
+// sf:CAR_BEAMS+
+    driver_spill = (a.flags & LT_CAR_DRIVEN) != 0u;
+    rear_mask = lt_working_rear(a.flags);
+// sf:end
     if (lt.scale.y > 0.0) {
-        lt_signal_lights(a, m, false);
+        lt_signal_lights(a, m, false, driver_spill);
     }
     // The headlamps: at the body's own lenses (agents_lamps.wgsl `lt_head_lamp_at`);
     // aimed 14 m ahead and 1.15 m down (vehicle-presentation.js VEHICLE_LIGHTS),
@@ -973,7 +979,7 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (lt.scale.y <= 0.0) {
         return;
     }
-    lt_rear_lamps(a, m); // (`--car-lamps`, agents_lamps.wgsl; nothing without it)
+    lt_rear_lamps(a, m, rear_mask); // (`--car-lamps`, agents_lamps.wgsl; nothing without it)
     // (round 2 integration) a car's rear lamps are lit once: by `--car-lamps` (each body's own
     // lamps, agents_lamps.wgsl) where it is compiled in, else by `--rear-lamps` (decoupled from
     // `agents_draw.wgsl` fragment shaders so it runs safely with `--tunnels` on Metal).
@@ -986,8 +992,7 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var s = 0; s < 2; s = s + 1) {
             let side = select(-1.0, 1.0, s == 0);
 // sf:CAR_BEAMS+
-            let dark = (a.flags & (LT_CAR_DRIVEN | LT_CAR_SIDE | LT_CAR_AUTO)) == LT_CAR_DRIVEN && (a.flags & 1u) == 0u;
-            if (dark || (a.flags & (1u << (LT_CAR_BROKEN_SHIFT + 2u + u32(s)))) != 0u) {
+            if ((rear_mask & (1u << u32(s))) == 0u) {
                 continue;
             }
 // sf:end
@@ -1009,13 +1014,20 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 // sf:CAR_BEAMS+
     // (`--car-lights`) a driver's reversing and indicator lamps on the road and the car behind
-    if ((a.flags & LT_CAR_DRIVEN) != 0u) {
+    if (driver_spill) {
         lt_car_signal_spill(a, m, head);
     }
 // sf:end
 }
 
 // sf:CAR_BEAMS+
+// The recorded rear lamps and the stand-in rear pair share the switch,
+// stop-lamp override and damage bits. A left lens is body +X.
+fn lt_working_rear(flags: u32) -> u32 {
+    if ((flags & (LT_CAR_DRIVEN | LT_CAR_SIDE | LT_CAR_AUTO | 1u)) == LT_CAR_DRIVEN) { return 0u; }
+    return (~(flags >> (LT_CAR_BROKEN_SHIFT + 2u))) & 3u;
+}
+
 // (`--car-lights`) White pools behind a reversing car and amber ones beside a blinking
 // indicator, at the lamp records' design candela spread as a point's.
 fn lt_car_signal_spill(a: LtAgent, m: LtModel, head: vec3<f32>) {

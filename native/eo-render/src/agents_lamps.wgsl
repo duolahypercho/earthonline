@@ -68,7 +68,7 @@ fn lt_rear_lamp_at(m: LtModel) -> vec3<f32> {
 }
 
 /// `lights_agents`' rear lamps for agent `a` of model `m` (lamps on, not parked).
-fn lt_rear_lamps(a: LtAgent, m: LtModel) {
+fn lt_rear_lamps(a: LtAgent, m: LtModel, working: u32) {
     if (!LT_CAR_LAMPS) {
         return;
     }
@@ -77,6 +77,7 @@ fn lt_rear_lamps(a: LtAgent, m: LtModel) {
     let cd = select(LT_TAIL_LAMP_CD, LT_STOP_LAMP_CD, braking);
     let axis = normalize(lt_rotate(a.rot, vec3<f32>(0.0, 0.0, -1.0)));
     for (var s = 0; s < 2; s = s + 1) {
+        if ((working & (1u << u32(s))) == 0u) { continue; }
         let side = select(-1.0, 1.0, s == 0);
         var l: SkyLight;
         l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(side * p.x, p.y, p.z) * a.scale);
@@ -121,7 +122,7 @@ fn lt_car_toward_eye(l: SkyLight, to_eye: vec3<f32>) -> f32 {
 /// (`--car-signals`, or decoupled compute `SkyOptions::vehicle_signal_lights`) Dynamic ground-spill
 /// lights for emergency roof lightbars (police red/blue, ambulance red/white, tow amber,
 /// fire red/amber), flashing turn/hazard indicators, and reverse backup lamps.
-fn lt_signal_lights(a: LtAgent, m: LtModel, parked: bool) {
+fn lt_signal_lights(a: LtAgent, m: LtModel, parked: bool, driver_spill: bool) {
     if (!LT_CAR_SIGNALS && !lt_signal_lights_on()) {
         return;
     }
@@ -180,6 +181,8 @@ fn lt_signal_lights(a: LtAgent, m: LtModel, parked: bool) {
     }
 
     // 2. Flashing amber turn-signal / dual-hazard ground spill.
+    // The player's per-lens records already own these and reverse. Keep the roof strobe above.
+    if (driver_spill) { return; }
     let turn_l = (a.flags & LT_FLAG_TURN_LEFT) != 0u;
     let turn_r = (a.flags & LT_FLAG_TURN_RIGHT) != 0u;
     let hazards = turn_l && turn_r;

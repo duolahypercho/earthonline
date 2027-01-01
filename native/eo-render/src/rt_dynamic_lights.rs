@@ -260,9 +260,38 @@ fn safe_quat(q: [f32; 4]) -> Quat {
     }
 }
 
+// Bit 0 is left (+X on the body), bit 1 right. A surviving single
+// lens must not become a pair again when rm_lamps reads its separation.
+#[derive(Clone, Copy, Default)]
+struct ActiveLenses {
+    head: u32,
+    tail: u32,
+    high: bool,
+}
+
+impl ActiveLenses {
+    fn of(v: &RtAgentInstance, controls: bool) -> Self {
+        use crate::lamp_beams::{AUTO, BROKEN_SHIFT, DRIVEN, HIGH, LOW, SIDE};
+        if !controls { return Self { head: 3, tail: 3, high: false }; }
+        let flags = eo_agents::feed::vehicle_lamp_flags(v.flags, v.color);
+        let working = !(flags >> BROKEN_SHIFT);
+        let dark_front = flags & (DRIVEN | LOW | HIGH | AUTO) == DRIVEN;
+        let dark_tail = flags & (DRIVEN | SIDE | AUTO | FLAG_BRAKING) == DRIVEN;
+        Self {
+            head: if dark_front { 0 } else { working & 3 },
+            tail: if dark_tail { 0 } else { (working >> 2) & 3 },
+            high: flags & HIGH != 0,
+        }
+    }
+
+    fn offset(mask: u32, half: f32) -> f32 {
+        match mask { 1 => half, 2 => -half, _ => 0. }
+    }
+}
+
 /// Pre-allocated, zero-heap-allocation per-frame extractor for moving vehicle emitters.
 pub struct RtDynamicLightsExtractor {
-    ranked: [(f32, RtAgentInstance); MAX_RT_DYNAMIC_VEHICLES],
+    ranked: [(f32, RtAgentInstance, ActiveLenses); MAX_RT_DYNAMIC_VEHICLES],
     ranked_len: usize,
     emitters: [RtDynamicLight; MAX_RT_DYNAMIC_LIGHTS],
     emitter_len: usize,
@@ -285,7 +314,7 @@ impl RtDynamicLightsExtractor {
             flags: 0,
         };
         Self {
-            ranked: [(f32::INFINITY, zero_agent); MAX_RT_DYNAMIC_VEHICLES],
+            ranked: [(f32::INFINITY, zero_agent, ActiveLenses::default()); MAX_RT_DYNAMIC_VEHICLES],
             ranked_len: 0,
             emitters: [RtDynamicLight::default(); MAX_RT_DYNAMIC_LIGHTS],
             emitter_len: 0,
@@ -295,6 +324,10 @@ impl RtDynamicLightsExtractor {
     /// Extract up to [`MAX_RT_DYNAMIC_LIGHTS`] nearest active moving vehicle headlights and
     /// taillights within [`RT_DYNAMIC_LIGHT_RADIUS_M`] of `eye`. Performs **zero heap allocations**.
     pub fn extract(&mut self, eye: Vec3, vehicles: &[RtAgentInstance], ctx: DynamicLightContext) -> &[RtDynamicLight] {
+        self.extract_for(eye, vehicles, ctx, crate::lamp_beams::on())
+    }
+
+    fn extract_for(&mut self, eye: Vec3, vehicles: &[RtAgentInstance], ctx: DynamicLightContext, controls: bool) -> &[RtDynamicLight] {
         self.ranked_len = 0;
         self.emitter_len = 0;
         if !ctx.lights_on || vehicles.is_empty() {
@@ -316,9 +349,13 @@ impl RtDynamicLightsExtractor {
             if !d2.is_finite() || d2 > r2_max {
                 continue;
             }
+            let lenses = ActiveLenses::of(&v, controls);
+            if lenses.head | lenses.tail == 0 {
+                continue;
+            }
             // In-place bounded top-K insertion (zero allocation).
             if self.ranked_len < MAX_RT_DYNAMIC_VEHICLES {
-                self.ranked[self.ranked_len] = (d2, v);
+                self.ranked[self.ranked_len] = (d2, v, lenses);
                 self.ranked_len += 1;
             } else {
                 // Find the farthest currently kept vehicle and replace it if this one is closer.
@@ -331,7 +368,7 @@ impl RtDynamicLightsExtractor {
                     }
                 }
                 if d2 < worst_d2 {
-                    self.ranked[worst_idx] = (d2, v);
+                    self.ranked[worst_idx] = (d2, v, lenses);
                 }
             }
         }
@@ -359,7 +396,7 @@ impl RtDynamicLightsExtractor {
         let low_beam_cd = crate::natural_sky::low_beam_cd(eo_sky::photometry::LOW_BEAM_PEAK_CD) as f32;
 
         for idx in 0..self.ranked_len {
-            let v = self.ranked[idx].1;
+            let (_, v, lenses) = self.ranked[idx];
             let in_bore = (v.flags & eo_agents::AGENT_IN_BORE) != 0;
             let braking = (v.flags & FLAG_BRAKING) != 0;
             let weight = if in_bore || (v.flags & FLAG_HEADLAMPS) != 0 {
@@ -381,10 +418,12 @@ impl RtDynamicLightsExtractor {
             let sc = v.scale.clamp(0.5, 2.5);
 
             // 1. Combined forward low-beam headlight emitter at vehicle nose.
-            if self.emitter_len < MAX_RT_DYNAMIC_LIGHTS {
-                let nose_pos = pos + q * (Vec3::new(0.0, 0.72, 2.05) * sc);
+            if lenses.head != 0 && self.emitter_len < MAX_RT_DYNAMIC_LIGHTS {
+                let offset = ActiveLenses::offset(lenses.head, HEAD_HALF_APART_M);
+                let nose_pos = pos + q * (Vec3::new(offset, 0.72, 2.05) * sc);
                 let head_dir = (q * Vec3::new(0.0, -0.0819, 1.0)).normalize_or_zero();
-                let head_intensity = units_per_cd * low_beam_cd * HEADLIGHT_PAIR_SCALE * weight;
+                let scale = if lenses.head == 3 { HEADLIGHT_PAIR_SCALE } else { 1. };
+                let head_intensity = units_per_cd * low_beam_cd * scale * weight;
                 if head_dir.length_squared() > 0.5 && head_intensity > 0.0 {
                     self.emitters[self.emitter_len] = RtDynamicLight {
                         pos: nose_pos.to_array(),
@@ -395,22 +434,20 @@ impl RtDynamicLightsExtractor {
                         cos_outer: head_cos_outer,
                         cos_inner: head_cos_inner,
                         kind: RT_HEADLIGHT_KIND,
-                        size: 0.0,
-                        pad: HEAD_HALF_APART_M * sc,
+                        size: if lenses.high { 1. } else { 0. },
+                        pad: if lenses.head == 3 { HEAD_HALF_APART_M * sc } else { 0. },
                     };
                     self.emitter_len += 1;
                 }
             }
 
             // 2. Combined rear taillight / brake-light emitter behind rear bumper.
-            if self.emitter_len < MAX_RT_DYNAMIC_LIGHTS {
-                let rear_pos = pos + q * (Vec3::new(0.0, 0.82, -2.10) * sc);
+            if lenses.tail != 0 && self.emitter_len < MAX_RT_DYNAMIC_LIGHTS {
+                let offset = ActiveLenses::offset(lenses.tail, TAIL_HALF_APART_M);
+                let rear_pos = pos + q * (Vec3::new(offset, 0.82, -2.10) * sc);
                 let rear_dir = (q * Vec3::new(0.0, -0.05, -1.0)).normalize_or_zero();
-                let tail_cd = if braking {
-                    (rear.stop_cd * 2.0) as f32
-                } else {
-                    (rear.tail_cd * 2.0) as f32
-                };
+                let cd = if braking { rear.stop_cd } else { rear.tail_cd };
+                let tail_cd = (cd * f64::from(lenses.tail.count_ones())) as f32;
                 let tail_intensity = units_per_cd * tail_cd * weight;
                 let tail_range = (eo_sky::lights::rear_lamp_reach_m(tail_cd as f64) as f32).clamp(10.0, 28.0);
                 if rear_dir.length_squared() > 0.5 && tail_intensity > 0.0 {
@@ -424,7 +461,7 @@ impl RtDynamicLightsExtractor {
                         cos_inner: tail_cos_inner,
                         kind: RT_TAILLIGHT_KIND,
                         size: tail_lens,
-                        pad: TAIL_HALF_APART_M * sc,
+                        pad: if lenses.tail == 3 { TAIL_HALF_APART_M * sc } else { 0. },
                     };
                     self.emitter_len += 1;
                 }
@@ -873,6 +910,60 @@ mod tests {
         let mut off_ctx = night_ctx();
         off_ctx.lights_on = false;
         assert!(ext.extract(eye, &tunnel_car, off_ctx).is_empty());
+    }
+
+    #[test]
+    fn moving_emitters_match_the_driver_switch_each_lens_and_bore() {
+        use crate::lamp_beams::{AUTO, BROKEN_SHIFT, DRIVEN, HIGH, LOW, SIDE};
+        let mut ext = RtDynamicLightsExtractor::new();
+        let eye = Vec3::ZERO;
+        for mode in [0, SIDE, SIDE | LOW, SIDE | HIGH, AUTO] {
+            for damage in 0..16u32 {
+                for braking in [false, true] {
+                    let flags = eo_agents::AGENT_PLAYER | DRIVEN | mode | (damage << BROKEN_SHIFT)
+                        | if braking { FLAG_BRAKING } else { 0 };
+                    for (depth, ctx) in [(None, night_ctx()), (Some(12.0), day_ctx()), (Some(f64::INFINITY), night_ctx())] {
+                        let mut a = eo_agents::GpuAgent { flags, color: 0xff112233, ..Default::default() };
+                        eo_agents::feed::vehicle_bore(&mut a, depth);
+                        let car = vehicle(0., 8., a.flags, 2, a.color);
+                        let units = if depth.is_some() { ctx.tunnel_units_per_cd() } else { ctx.outdoor_units_per_cd() };
+                        let out = ext.extract_for(eye, &[car], ctx, true);
+                        let front_on = mode != 0 && mode != SIDE;
+                        let rear_on = mode != 0 || braking;
+                        let mut i = 0;
+                        for (on, shift, kind, half) in [
+                            (front_on, 0, RT_HEADLIGHT_KIND, HEAD_HALF_APART_M),
+                            (rear_on, 2, RT_TAILLIGHT_KIND, TAIL_HALF_APART_M),
+                        ] {
+                            let left = on && damage & (1 << shift) == 0;
+                            let right = on && damage & (2 << shift) == 0;
+                            if !(left || right) { continue; }
+                            let l = &out[i];
+                            i += 1;
+                            assert_eq!(l.kind, kind);
+                            assert_eq!(l.pos[0], if left && right { 0. } else if left { half } else { -half });
+                            assert_eq!(l.pad, if left && right { half } else { 0. });
+                            assert!(l.intensity > 0.);
+                            if kind == RT_HEADLIGHT_KIND {
+                                let cd = crate::natural_sky::low_beam_cd(eo_sky::photometry::LOW_BEAM_PEAK_CD) as f32;
+                                let factor = if left && right { HEADLIGHT_PAIR_SCALE } else { 1. };
+                                assert_eq!(l.intensity, units * cd * factor);
+                                assert_eq!(l.size, f32::from(u8::from(mode & HIGH != 0)));
+                            }
+                        }
+                        assert_eq!(out.len(), i);
+                        assert_eq!(ext.extract_for(eye, &[car], ctx, false).len(), 2);
+                    }
+                }
+            }
+        }
+        // Fully dark cars must not spend the nearest-vehicle budget.
+        let mut fleet = [vehicle(0., 1., DRIVEN, 2, 0xffffffff); MAX_RT_DYNAMIC_VEHICLES + 1];
+        fleet[MAX_RT_DYNAMIC_VEHICLES] = vehicle(0., 8., eo_agents::bore_flags(f64::INFINITY), 2, 0xffffffff);
+        let light = ext.extract_for(eye, &fleet, night_ctx(), true);
+        assert_eq!(light.len(), 2);
+        assert_eq!(light[0].pad, HEAD_HALF_APART_M);
+        assert_eq!(light[1].pad, TAIL_HALF_APART_M);
     }
 
     #[test]

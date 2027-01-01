@@ -725,6 +725,13 @@ fn ag_lamp_input(a: AgAgent) -> u32 {
     return flags;
 }
 
+// Active player controls supersede scripted traffic's automatic lamps.
+fn ag_driven_lamps(a: AgAgent) -> bool {
+    var driven = false;
+    // car-beam-site: driven = (ag_lamp_input(a) & 0x100000u) != 0u;
+    return driven;
+}
+
 fn ag_lamp(flags: u32, lamps: u32, local_x: f32) -> f32 {
     // (with nobody in it the hazards alone)
     let mflags = select(lamps, lamps & AG_M_INDICATOR, ag_car_empty(flags));
@@ -1569,7 +1576,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     if (AG_FAM_LAMP && lamp != 0u) {
         var em = m.emissive.rgb * ag_lamp(a.flags, m.flags, in.local.x);
 // sf:CAR_SIGNALS+
-        if (SF_CAR_SIGNALS && ag_car_signals_on() && ag_pipe_cars()) {
+        if (SF_CAR_SIGNALS && ag_car_signals_on() && ag_pipe_cars() && !ag_driven_lamps(a)) {
             em = ag_sig_lamp_eval(in.agent, m.flags, in.local.x, m.emissive.rgb);
         }
 // sf:CAR_LAMP_MASTER+
@@ -1578,7 +1585,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         if (lm_on) {
             var st = ag_lm_state(a, in.local.x);
 // sf:CAR_SIGNALS&CAR_LAMP_MASTER+
-            if (SF_CAR_SIGNALS && ag_car_signals_on() && ag_pipe_cars()) {
+            if (SF_CAR_SIGNALS && ag_car_signals_on() && ag_pipe_cars() && !ag_driven_lamps(a)) {
                 st = ag_lm_state_signals(in.agent, in.local.x);
             }
 // sf:CAR_LAMP_MASTER+
@@ -5582,7 +5589,7 @@ fn ag_car_lens_flat(tinted: bool, red: bool, local: vec3<f32>, md: AgModel, a: A
         return vec3<f32>(0.0);
     }
 // sf:CAR_SIGNALS+
-    if (SF_CAR_SIGNALS && ag_car_signals_on()) {
+    if (SF_CAR_SIGNALS && ag_car_signals_on() && !ag_driven_lamps(a)) {
         return ag_sig_lens(tinted, red, local, md.center, agent_idx);
     }
 // sf:end
