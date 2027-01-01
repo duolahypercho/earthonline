@@ -4094,13 +4094,19 @@ impl PropsGpu {
         if let Some(grove) = &self.grove {
             grove.retire(enc);
         }
-        if self.active.load(Ordering::Relaxed) && let Some(f) = &self.foliage {
-            f.feedback(enc, &self.counts);
+        if let Some(f) = &self.foliage {
+            f.feedback(
+                enc,
+                &self.counts,
+                self.brick_raster.as_ref().map(|r| (r, &self.stats, &self.cmds)),
+            );
         }
     }
 
     pub(crate) fn park_grove_trace(&self) {
         if let Some(g) = &self.grove { g.park(); }
+        if let Some(f) = &self.foliage { f.park(); }
+        if let Some(raster) = &self.brick_raster { raster.invalidate(); }
     }
 
     pub(crate) fn retire_grove_prepare(&self, enc: &mut wgpu::CommandEncoder) {
@@ -4602,6 +4608,7 @@ impl PropsGpu {
         let started = self.brick_raster.as_ref()
             .is_some_and(|raster| raster.encode(enc, &self.cmds, ts.as_ref()));
         let mask = if shadow_ok { look.encoded_shadow_mask() } else { 0 };
+        if let Some(f) = &self.foliage { f.culled(cam_ok, mask); }
         let list: Vec<usize> = (0..3).filter(|c| mask & (1 << c) != 0).collect();
         let cam_late = self.camera_late.load(Ordering::Relaxed);
         let tw = ts.as_ref().map(|(q, b)| wgpu::ComputePassTimestampWrites {
