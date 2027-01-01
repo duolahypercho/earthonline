@@ -40,6 +40,7 @@ use crate::camera::Camera;
 
 #[path = "ambient_vehicles.rs"]
 mod vehicles;
+mod terrain;
 use crate::lighting::{self, Ts};
 use crate::look::{LX_AMBIENT, LX_FLAGS, LookGpu};
 use crate::upload::{Data, Job, Target, UploadQueue, Write};
@@ -459,6 +460,7 @@ pub struct AmbientStats {
 }
 
 struct State {
+    terrain: terrain::Terrain,
     uploads: UploadQueue,
     rx: Receiver<Done>,
     frozen: bool,
@@ -689,6 +691,7 @@ impl AmbientGpu {
         let setup_ms: Arc<Mutex<Option<f64>>> = Arc::new(Mutex::new(None));
         let survey: Arc<OnceLock<Arc<GroundRef>>> = Arc::new(OnceLock::new());
         let workers = inputs.threads.max(1);
+        let terrain = terrain::Terrain::inputs(&inputs);
         // the setup thread: occluders, the plane's ground, the keys; then the workers start.
         {
             let (shared, levels, initial, setup_ms, survey) = (shared.clone(), levels.clone(), initial.clone(), setup_ms.clone(), survey.clone());
@@ -797,6 +800,7 @@ impl AmbientGpu {
         }
         let nl = levels.len();
         let state = State {
+            terrain,
             drawn: HashMap::new(),
             drawn_waiting: Vec::new(),
             drawn_as: true,
@@ -857,6 +861,7 @@ impl AmbientGpu {
                 rect_row(resident_rect(st, r.levels[l], l, eye))
             };
             let (far, near) = (rect(0), rect(1));
+            st.terrain.visible = [far, near].map(|pair| pair != [0., 0.]);
             // Zero while the plane is loading. An active software pass encodes its window above the ordinary cell value.
             let vehicle = self.vehicles.get().filter(|_| st.plane_ready)
                 .and_then(|v| v.prepare(renderer, queue, r, cam.eye));
