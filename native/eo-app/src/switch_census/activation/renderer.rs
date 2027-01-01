@@ -83,6 +83,7 @@ const PAIRS: &[[&str; 2]] = &[
     eo_render::rt_gi::FALLBACK_LIST_SWITCHES,
     eo_render::rt_gi::ISOLATED_SWITCHES,
     eo_render::rt_gi::LUMEN_LITE_SWITCHES,
+    eo_render::rt_gi::LUMEN_RESTIR_GATHER_SWITCHES,
     eo_render::rt_gi::LIST_ONCE_SWITCHES,
     eo_render::rt_gi::MOTION_GUARD_SWITCHES,
     eo_render::rt_gi::PROBE_CULL_SWITCHES,
