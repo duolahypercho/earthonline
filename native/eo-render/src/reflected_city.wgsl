@@ -204,11 +204,8 @@ fn fc_sun(p: vec3f, n: vec3f) -> f32 {
     let l = look.key_dir.xyz;
     if (dot(n, l) <= 0.0 || look.sun.y < -0.04) { return 0.0; }
     if (look.key_dir.w <= 0.0) { return 1.0; }
-    let mask = RT_MASK_SCENE | RT_MASK_FAR_CITY;
-    var rq: ray_query;
-    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, mask, 0.5, FC_SHADE_M, p + n * 0.3, l));
-    while (rayQueryProceed(&rq)) {}
-    return select(rt_solar_transmission(), 0.0, rayQueryGetCommittedIntersection(&rq).kind == RAY_QUERY_INTERSECTION_TRIANGLE);
+    let blocker = fc_hit(p + n * 0.3, l, 0.5, FC_SHADE_M, true);
+    return select(rt_solar_transmission(), 0.0, blocker.kind == RAY_QUERY_INTERSECTION_TRIANGLE);
 }
 
 // What a far pane mirrors: the sky, or the buildings across its street (the height field, two looks).

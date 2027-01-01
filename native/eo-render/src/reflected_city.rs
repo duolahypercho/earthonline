@@ -24,6 +24,14 @@ pub const FAR_M: f32 = 1500.0;
 const OVERLAP_M: f32 = 16.0;
 /// The far city's own bit of the instance mask (rt_scene.rs `RT_MASK_SCENE` without it).
 pub(crate) const MASK: u8 = 0x20;
+// Both far visibility and sunlight must have a static bit when the
+// moving-geometry guard is enabled. Keep this invariant at the producer.
+const _: () = {
+    assert!(MASK.is_power_of_two());
+    assert!(MASK & crate::rt_gi::lumen::motion_guard::MOVING == 0);
+    assert!(MASK & crate::rt_scene::RT_MASK_SCENE as u8 == MASK);
+    assert!(MASK & crate::rt_scene::RT_MASK_LEAF_CARDS as u8 == 0);
+};
 
 /// Whether `args` turn it on (neither switch: off; the last of the two wins).
 fn on_in(args: &[String]) -> bool {

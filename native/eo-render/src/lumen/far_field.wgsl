@@ -1,3 +1,15 @@
+// Reflected walls and probe rays need the nearest far hit. Shadow rays
+// can stop on the first blocker in either layer. Both always include the
+// isolated far-city bit, even when motion-only guards split the near set.
+fn fc_hit(o: vec3f, d: vec3f, first: f32, last: f32, shadow: bool) -> RayIntersection {
+    let mask = RT_MASK_FAR_CITY | select(0u, RT_MASK_SCENE, shadow);
+    let flags = RAY_FLAG_FORCE_OPAQUE | select(0u, RAY_FLAG_TERMINATE_ON_FIRST_HIT, shadow);
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(flags, mask, first, last, o, d));
+    while (rayQueryProceed(&rq)) {}
+    return rayQueryGetCommittedIntersection(&rq);
+}
+
 // A single distant layer in the existing TLAS, disjoint from detail.
 // Both consumers call this only after their detailed traversal misses.
 fn fc_far_query(o: vec3f, d: vec3f, eye: vec3f, bounds: vec2f, ceiling: vec2f) -> RayIntersection {
@@ -10,10 +22,7 @@ fn fc_far_query(o: vec3f, d: vec3f, eye: vec3f, bounds: vec2f, ceiling: vec2f) -
     let last = bounds.y + offset;
     if (!(last > first)) { return miss; }
     if (ceiling.x > 0. && d.y >= 0. && o.y + d.y * first > ceiling.y + 2.) { return miss; }
-    var rq: ray_query;
-    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_OPAQUE, RT_MASK_FAR_CITY, first, last, o, d));
-    while (rayQueryProceed(&rq)) {}
-    return rayQueryGetCommittedIntersection(&rq);
+    return fc_hit(o, d, first, last, false);
 }
 
 // fc:probe
