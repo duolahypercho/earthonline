@@ -317,7 +317,17 @@ def pane_observation(v):
     check(all(map(count, dims)) and math.prod(dims) > 0
           and sum(counts(v, "no_writer single more_than_two invalid_pair ordered")) == math.prod(dims)
           and selected <= pairs and changed <= shifted <= pairs, "Invalid glass coverage")
-    for key, total in (("ordered_sample", pairs), ("changed_sample", changed)):
+    examples = [("ordered_sample", pairs), ("changed_sample", changed)]
+    # Prior devices reported depth pairs only. Require a complete set of
+    # new observations before treating any pair as two distinct slabs.
+    fields = "closed_slabs double_shift double_changed"
+    if set(v).intersection(fields.split() + ["double_changed_sample"]):
+        check(set(fields.split() + ["double_changed_sample"]) <= v.keys(), "Incomplete closed slab evidence")
+        closed, both, double = counts(v, fields)
+        check(double <= both <= closed <= pairs and both <= shifted and double <= changed
+              and both - double <= shifted - changed, "Invalid closed slab counts")
+        examples.append(("double_changed_sample", double))
+    for key, total in examples:
         s = v[key]
         check((s is not None) == (total > 0), "Missing or stale glass pair")
         if s is None:
@@ -338,9 +348,18 @@ def pane_observation(v):
               and number(t) and 0 <= t <= 1 and abs(t - math.prod(through)) <= 1e-6
               and all(math.isclose(x * t, y, rel_tol=1e-6, abs_tol=1e-8) for x, y in zip(backing, straight)),
               "Invalid transmitted backing")
-        moved = any(vector(s, "front_shift_px", 2) + vector(s, "rear_shift_px", 2))
+        entry_shift = vector(s, "front_shift_px", 2)
+        rear_shift = vector(s, "rear_shift_px", 2)
+        moved = any(entry_shift + rear_shift)
         check((not moved or shifted) and (moved or shifted < pairs) and (straight == resolved or changed)
-              and (key != "changed_sample" or (moved and straight != resolved)), "Invalid refraction witness")
+              and (key == "ordered_sample" or (moved and straight != resolved)), "Invalid refraction witness")
+        if key == "double_changed_sample":
+            a, b = vector(s, "exit_depth_m", 2)
+            faces = vector(s, "face_through", 4)
+            check(front < a < rear < b < s["opaque_depth_m"] and any(entry_shift) and any(rear_shift)
+                  and 0 < min(faces) and max(faces) <= 1
+                  and all(abs(math.prod(faces[i:i + 2]) - value) <= 1e-6
+                          for i, value in zip((0, 2), through)), "Invalid closed slab transmission or depth")
     return evidence(pairs, "Ordered interfaces at a pixel. A slab can supply both. Mirror history is separate.", v)
 
 

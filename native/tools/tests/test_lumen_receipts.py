@@ -159,6 +159,18 @@ class LumenReceipts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 light(data)
         v["changed_sample"] = sample
+        double = dict(sample, exit_depth_m=[.6, .9], face_through=[1, .5, .5, .5], rear_shift_px=[1, 0])
+        v.update(closed_slabs=1, double_shift=1, double_changed=1, double_changed_sample=double)
+        self.assertEqual(light(data)["tasks"]["P-L18"]["state"], "measured")
+        for bad in (dict(double_changed=0), dict(closed_slabs=0), dict(double_shift=0),
+                    dict(double_changed_sample=None), dict(changed_backing=0, changed_sample=None)):
+            with self.assertRaises(ValueError):
+                verify.pane_observation(dict(v, **bad))
+        for bad in (dict(exit_depth_m=[.8, .9]), dict(exit_depth_m=[.7, 1]),
+                    dict(face_through=[.5, .5, 1, .5]), dict(face_through=[1, .5, 1.25, .2]),
+                    dict(rear_shift_px=[0, 0]), dict(resolved_term_rgb=sample["straight_term_rgb"])):
+            with self.assertRaises(ValueError):
+                verify.pane_observation(dict(v, double_changed_sample=dict(double, **bad)))
         v["ordered"] = 2
         with self.assertRaises(ValueError):
             light(data)
