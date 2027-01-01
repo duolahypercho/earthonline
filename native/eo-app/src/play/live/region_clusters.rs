@@ -90,6 +90,7 @@ pub(in crate::play) struct Readback {
     copied: bool,
     leaves: Option<usize>,
     cluster_bytes: u64,
+    secondary: Option<TerrainCopy>,
     blade: Option<BladeCopy>,
 }
 
@@ -190,6 +191,42 @@ fn decode_submission(bytes: &[u8], copied: bool, leaves: usize) -> Result<Value>
     Ok(report)
 }
 
+#[derive(Clone, Copy)]
+struct TerrainCopy {
+    leaves: usize,
+    size: u64,
+    copied: bool,
+}
+
+// Preserve v2's original owner and byte counts. The optional second
+// selection follows it in the same mapping, before any blade command.
+fn paired_submission(
+    bytes: &[u8], leaves: usize, copied: bool, primary_terrain: bool,
+    secondary: Option<TerrainCopy>, paths: impl FnOnce(&[u8]) -> Result<Value>,
+) -> Result<Value> {
+    let end = submission_bytes(leaves).context("regional leaf count")? as usize;
+    let (first, next) = bytes.split_at_checked(end).context("short regional command pair")?;
+    let mut report = decode_submission(first, copied, leaves)?;
+    let terrain = if let Some(t) = secondary {
+        ensure!(!primary_terrain && t.leaves > 0 && next.len() as u64 == t.size,
+            "duplicate or missing terrain submission");
+        let mut extra = decode_submission(next, t.copied, t.leaves)?;
+        extra["command_slots"] = json!(t.leaves);
+        extra["buffer_bytes"] = json!(t.size);
+        extra["copied"] = json!(t.copied);
+        report["terrain_submission"] = extra;
+        t.copied.then_some((next,t.leaves))
+    } else {
+        ensure!(next.is_empty(), "unclaimed regional bytes");
+        (primary_terrain && copied).then_some((first,leaves))
+    };
+    if let Some((data,n)) = terrain {
+        let last = bytes_for(n).context("terrain leaf count")? as usize;
+        report["terrain_paths"] = paths(&data[HEADER_BYTES as usize..last])?;
+    }
+    Ok(report)
+}
+
 fn command_hex(bytes: &[u8]) -> String {
     let digits = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -266,6 +303,22 @@ impl Readback {
         } else {
             (None, 0)
         };
+        let mut secondary = None;
+        if requests.clusters {
+            let second = renderer.planet_secondary_terrain_bytes();
+            ensure!(second.is_some() == status.as_ref().is_some_and(|s|
+                s["kit"]["attached"] == true && s["terrain"]["attached"] == true),
+                "terrain attachment differs from receipt owner");
+            if let Some(size) = second {
+                let s = status.as_ref().context("missing regional status")?;
+                let n = s["terrain"]["leaves"].as_u64().context("missing terrain leaf count")?;
+                let count = usize::try_from(n).context("terrain leaf count overflow")?;
+                ensure!(s["evidence_owner"] == "kit" && s["terrain"]["attached"] == true
+                    && count > 0 && submission_bytes(count) == Some(size),
+                    "regional terrain evidence allocation mismatch");
+                secondary = Some(TerrainCopy { leaves:count, size, copied:false });
+            }
+        }
         let stamp = requests.blades.then(|| BladeStamp::read(renderer));
         if let Some(stamp) = &stamp {
             ensure!(stamp.turf["blades"] == json!(stamp.status), "regional blade status disagrees with surface");
@@ -278,7 +331,9 @@ impl Readback {
             }
         }
         let blade_bytes = if stamp.is_some() { BLADE_BYTES } else { 0 };
-        let size = cluster_bytes.checked_add(blade_bytes).context("regional evidence size overflow")?;
+        let cluster_end = cluster_bytes.checked_add(secondary.map_or(0, |t| t.size))
+            .context("regional terrain size overflow")?;
+        let size = cluster_end.checked_add(blade_bytes).context("regional evidence size overflow")?;
         ensure!(size != 0 && size <= device.limits().max_buffer_size, "regional evidence allocation mismatch");
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("offscreen regional evidence receipt"), size,
@@ -287,10 +342,17 @@ impl Readback {
         });
         enc.clear_buffer(&buffer, 0, None);
         let copied = requests.clusters && renderer.copy_planet_cluster_evidence(enc, &buffer, 0, true);
-        ensure!(!requests.clusters || copied == status.as_ref().is_some_and(|s| s["active"] == true),
-            "regional copy disagrees with encoded selection");
+        ensure!(!requests.clusters || copied == status.as_ref().is_some_and(|s| {
+            if s["evidence_owner"] == "terrain" { s["terrain"]["active"] == true }
+            else { s["kit"]["active"] == true }
+        }), "regional copy disagrees with encoded selection");
+        if let Some(t) = &mut secondary {
+            t.copied = renderer.copy_planet_secondary_terrain(enc, &buffer, cluster_bytes);
+            ensure!(t.copied == status.as_ref().is_some_and(|s| s["terrain"]["active"] == true),
+                "regional terrain copy disagrees with encoded selection");
+        }
         let blade = if let Some(stamp) = stamp {
-            let copied = renderer.copy_planet_blade_evidence(enc,&buffer,cluster_bytes);
+            let copied = renderer.copy_planet_blade_evidence(enc,&buffer,cluster_end);
             ensure!(copied == stamp.encoded(), "regional blade copy disagrees with draw");
             Some(BladeCopy { stamp,copied })
         } else { None };
@@ -300,7 +362,7 @@ impl Readback {
         });
         Ok(Self { buffer, ready, frame, revision, camera:camera_json(cam),
             sampled:json!({"jitter":sampled.jitter,"view_proj":sampled_matrix.to_cols_array()}),
-            sampled_matrix, viewport, planet, scene, status, copied, leaves, cluster_bytes, blade })
+            sampled_matrix, viewport, planet, scene, status, copied, leaves, cluster_bytes, secondary, blade })
     }
 
     // Called only after the existing offscreen submission-specific GPU wait.
@@ -321,9 +383,14 @@ impl Readback {
         }
         self.ready.try_recv().context("regional map callback not completed by submission wait")??;
         let mapped = self.buffer.slice(..).get_mapped_range()?;
-        let end = self.cluster_bytes as usize;
-        let (cluster_words, blade_words) = mapped.split_at(end);
-        let cluster = self.leaves.map(|leaves| decode_submission(cluster_words,self.copied,leaves));
+        let end = self.cluster_bytes + self.secondary.map_or(0, |t| t.size);
+        let (cluster_words, blade_words) = mapped.split_at(end as usize);
+        let cluster = self.leaves.map(|leaves| paired_submission(
+            cluster_words, leaves, self.copied,
+            self.status.as_ref().is_some_and(|s| s["evidence_owner"] == "terrain"),
+            self.secondary, |selected| renderer.planet_scene().context("regional terrain detached")?
+                .terrain_path_receipt(selected),
+        ));
         let blade = self.blade.as_ref().map(|b| decode_blades(blade_words,b.copied,&b.stamp));
         drop(mapped);
         self.buffer.unmap();
@@ -519,6 +586,41 @@ mod tests {
         assert_eq!(decode_submission(&untouched, false, 2).unwrap()["submitted_draws"], 0);
         *untouched.last_mut().unwrap() = 1;
         assert!(decode_submission(&untouched, false, 2).is_err());
+    }
+
+    #[test]
+    fn regional_live_readback_keeps_kit_and_terrain_separate() {
+        let packet = |cmd: [u32;5]| {
+            let mut words = vec![0;HEADER_WORDS];
+            words[15] = 1;
+            words[18] = cmd[0]/3;
+            words[27] = words[18];
+            words.extend(cmd);
+            words.extend(cmd);
+            bytes(&words)
+        };
+        let kit = packet([12,1,24,7,3]);
+        let terrain = packet([9,1,48,0,0]);
+        let pair = [kit.as_slice(),terrain.as_slice()].concat();
+        let second = Some(TerrainCopy { leaves:1, size:terrain.len() as u64, copied:true });
+        let expect_terrain = |data:&[u8]| -> Result<Value> {
+            ensure!(data==bytes(&[9,1,48,0,0]),"selected terrain changed");
+            Ok(json!({"selected_bend_leaves":1}))
+        };
+        let both = paired_submission(&pair,1,true,false,second,expect_terrain).unwrap();
+        assert_eq!(both["selected_triangles"],4);
+        assert_eq!(both["terrain_submission"]["selected_triangles"],3);
+        assert_eq!(both["terrain_paths"]["selected_bend_leaves"],1);
+        let single = paired_submission(&terrain,1,true,true,None,expect_terrain).unwrap();
+        assert_eq!(single["terrain_paths"],both["terrain_paths"]);
+        assert!(single["terrain_submission"].is_null());
+        assert!(paired_submission(&pair,1,true,true,second,expect_terrain).is_err());
+        assert!(paired_submission(&pair,1,true,false,None,expect_terrain).is_err());
+        assert!(paired_submission(&kit,1,true,false,second,expect_terrain).is_err());
+        let mut stale = pair;
+        let last = stale.len() - 1;
+        stale[last] = 1;
+        assert!(paired_submission(&stale,1,true,false,second,expect_terrain).is_err());
     }
 
     #[test]
