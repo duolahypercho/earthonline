@@ -264,7 +264,7 @@ impl Samples {
         );
         let moving_gold_taps = moving_gold_requested();
         let base = sample_bytes(uv.len(), moving_gold_taps);
-        let clip_base = motion::enabled().then_some(base.next_multiple_of(16));
+        let clip_base = motion::enabled().then_some(base.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64));
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("linear lighting samples"),
             size: clip_base.map_or(base, |offset| offset + motion::bytes(uv.len())),

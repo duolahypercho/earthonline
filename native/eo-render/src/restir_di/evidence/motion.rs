@@ -6,8 +6,17 @@ use crate::restir_di::{INVALID_LIGHT, ORDER_BUFFER_BYTES, ORDER_RANK_RECORD_BYTE
 
 // Reuse the fixed shot prefix and include the GPU's rank validity records.
 // One cell holds a fresh pick, geometry, raw, resolved, carried and kept.
-const CELLS: usize = (STRIDE + ORDER_BUFFER_BYTES as usize).next_multiple_of(16);
-const CELL: usize = PICK + 16 + 4 * 8;
+// Give each texture copy its own aligned row, as in the parent sample map.
+// Packed, zero-pitch blits on Metal let a half-float tap overwrite the
+// first two channels of the preceding full-float surface.
+const PITCH: usize = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+const CELLS: usize = (STRIDE + ORDER_BUFFER_BYTES as usize).next_multiple_of(PITCH);
+const SURFACE: usize = PICK.next_multiple_of(PITCH);
+const RAW: usize = SURFACE + PITCH;
+const RESOLVED: usize = RAW + PITCH;
+const CARRIED: usize = RESOLVED + PITCH;
+const KEPT: usize = CARRIED + PITCH;
+const CELL: usize = KEPT + PITCH;
 
 pub(crate) fn bytes(points: usize) -> u64 {
     (CELLS + points * CELL) as u64
@@ -51,7 +60,7 @@ fn copy_texel(enc: &mut wgpu::CommandEncoder, dst: &Buffer, offset: u64, [x, y]:
         },
         wgpu::TexelCopyBufferInfo {
             buffer: dst,
-            layout: wgpu::TexelCopyBufferLayout { offset, bytes_per_row: None, rows_per_image: None },
+            layout: wgpu::TexelCopyBufferLayout { offset, bytes_per_row: Some(PITCH as u32), rows_per_image: None },
         },
         wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
     );
@@ -121,12 +130,12 @@ pub(crate) fn capture(
         let xy = half_pixel(point, size);
         let src = u64::from(xy[1] * size[0] + xy[0]) * PICK as u64;
         enc.copy_buffer_to_buffer(&t._res_init, src, dst, at, PICK as u64);
-        copy_texel(enc, dst, at + 32, xy, &t._surf[parity]);
-        copy_texel(enc, dst, at + 48, xy, &t._rad_raw);
-        copy_texel(enc, dst, at + 56, xy, &t.rad_out);
+        copy_texel(enc, dst, at + SURFACE as u64, xy, &t._surf[parity]);
+        copy_texel(enc, dst, at + RAW as u64, xy, &t._rad_raw);
+        copy_texel(enc, dst, at + RESOLVED as u64, xy, &t.rad_out);
         if let Some((carried, kept)) = history {
-            copy_texel(enc, dst, at + 64, xy, carried);
-            copy_texel(enc, dst, at + 72, xy, kept);
+            copy_texel(enc, dst, at + CARRIED as u64, xy, carried);
+            copy_texel(enc, dst, at + KEPT as u64, xy, kept);
         }
     }
     Capture::Recorded {
@@ -191,7 +200,7 @@ impl Capture {
                     sources.insert(rank, source(data, rank)?);
                 }
             }
-            let surface = bytemuck::pod_read_unaligned::<[f32; 4]>(&bytes[32..48]);
+            let surface = bytemuck::pod_read_unaligned::<[f32; 4]>(&bytes[SURFACE..SURFACE + 16]);
             ensure!(surface.iter().all(|v| v.is_finite()), "DI clip surface");
             let texel = |offset: usize| -> Result<[f32; 4]> {
                 let values = bytemuck::pod_read_unaligned::<[u16; 4]>(&bytes[offset..offset + 8])
@@ -202,11 +211,11 @@ impl Capture {
             let mut tap = json!({
                 "cell": half_pixel(point, size), "surface":surface, "ranks":ranks,
                 "free":[pick.light_pos_x,pick.light_pos_y,pick.light_pos_z],
-                "raw":texel(48)?, "resolved":texel(56)?,
+                "raw":texel(RAW)?, "resolved":texel(RESOLVED)?,
             });
             if history {
-                tap["carried"] = json!(texel(64)?);
-                tap["kept"] = json!(texel(72)?);
+                tap["carried"] = json!(texel(CARRIED)?);
+                tap["kept"] = json!(texel(KEPT)?);
             }
             taps.push(tap);
         }
@@ -307,7 +316,7 @@ mod tests {
         let ctx = GpuContext::new(GpuContext::create_instance(&options), None, options).unwrap();
         let d = &ctx.device;
         let (tap, data) = payload();
-        let offset = 256usize;
+        let offset = PITCH;
         let dst = d.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (offset + data.len()) as u64,
@@ -318,11 +327,11 @@ mod tests {
         let mut enc = d.create_command_encoder(&Default::default());
         let size = wgpu::Extent3d { width: 3, height: 2, depth_or_array_layers: 1 };
         for (loc, format) in [
-            (32, wgpu::TextureFormat::Rgba32Float),
-            (48, wgpu::TextureFormat::Rgba16Float),
-            (56, wgpu::TextureFormat::Rgba16Float),
-            (64, wgpu::TextureFormat::Rgba16Float),
-            (72, wgpu::TextureFormat::Rgba16Float),
+            (SURFACE, wgpu::TextureFormat::Rgba32Float),
+            (RAW, wgpu::TextureFormat::Rgba16Float),
+            (RESOLVED, wgpu::TextureFormat::Rgba16Float),
+            (CARRIED, wgpu::TextureFormat::Rgba16Float),
+            (KEPT, wgpu::TextureFormat::Rgba16Float),
         ] {
             let tex = d.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -338,7 +347,7 @@ mod tests {
             dst_texel.origin.x = 1;
             let color = [0., 1., 0., 4f32];
             let half = [0x3c00u16, 0, 0, 0x3c00];
-            let contents: &[u8] = if loc == 32 { bytemuck::cast_slice(&color) } else { bytemuck::cast_slice(&half) };
+            let contents: &[u8] = if loc == SURFACE { bytemuck::cast_slice(&color) } else { bytemuck::cast_slice(&half) };
             ctx.queue.write_texture(
                 dst_texel,
                 contents,
