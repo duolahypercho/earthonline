@@ -1087,6 +1087,13 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
+    // Spatial has already emitted black with the correct coverage.
+    // No listed emitter can contribute to the 3x3 or 5x5 neighborhood.
+    if (rdi_light_count() == 0u) {
+        textureStore(rdi_rad_out, hp, c0);
+        return;
+    }
+
     let half_dims = vec2<i32>(rdi.size.xy);
     let kern5 = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
 

@@ -17,7 +17,9 @@ fn source() -> String {
     let features = ShaderFeatures { restir_di: true, ..ShaderFeatures::NONE };
     let mut src = with_shader_features(features, || specialized_source(true, true, true));
     for (name, body) in [
-        ("rdi_light_count", "return arrayLength(&rt_local_lights);"),
+        // wgpu requires a nonempty binding. One unreachable record stands
+        // for the removed roster. All nonempty cases include padding.
+        ("rdi_light_count", "let n = arrayLength(&rt_local_lights); return select(n, 0u, n == 1u);"),
         ("rdi_load_surface", r#"
             let eye = rdi.cam_pos_valid.xyz;
             let near_lamp = eye.z >= 1. || (eye.z > 0. && (hp.x & 1) == 1);
@@ -193,7 +195,11 @@ fn frames() -> Vec<Frame> {
         vec![restored], vec![GpuLight { intensity: 0., ..restored }],
         vec![], vec![restored], vec![restored],
     ] {
+        let removed = lights.is_empty();
         frames.push(Frame { case: Case::Doorway, ..cut("moving past occluder", lights, 0., true) });
+        if removed {
+            frames.push(Frame { case: Case::Doorway, lamps: vec![short], ..cut("empty roster", vec![], 0., true) });
+        }
     }
     frames
 }
@@ -540,11 +546,13 @@ fn split_direct_spatial_rgb_and_current_support_gpu() {
             let group = |index, entries: &[wgpu::BindGroupEntry<'_>]| d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None, layout: &filter.get_bind_group_layout(index), entries,
             });
+            let roster = group(0, &[be(16, lights.as_entire_binding())]);
             let params = group(1, &[be(0, u.as_entire_binding())]);
             let images = group(2, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(7, T(&filtered))]);
             {
                 let mut pass = enc.begin_compute_pass(&Default::default());
                 pass.set_pipeline(&filter);
+                pass.set_bind_group(0, &roster, &[]);
                 pass.set_bind_group(1, &params, &[]);
                 pass.set_bind_group(2, &images, &[]);
                 pass.dispatch_workgroups(WH.0.div_ceil(8), WH.1.div_ceil(8), 1);
@@ -569,13 +577,16 @@ fn split_direct_spatial_rgb_and_current_support_gpu() {
     verify(&cuts, &crate::read_mapped(&ctx, &dst).unwrap());
     let data = crate::read_mapped(&ctx, &filtered_read).unwrap();
     let images: Vec<_> = data.chunks_exact(RGB as usize).collect();
-    assert_eq!(images.len(), 11);
+    assert_eq!(images.len(), 12);
     let mut peak_error = 0f64;
     for (i, (image, frame)) in images.iter().zip(cuts.iter().filter(|f| f.case == Case::Doorway)).enumerate() {
         let (_, rgb) = expected(frame, 0);
         for (p, pixel) in image.chunks_exact(8).enumerate() {
             let actual = bytemuck::pod_read_unaligned::<[u16; 4]>(pixel)
                 .map(crate::scene_light::f16_to_f32).map(f64::from);
+            if frame.name == "empty roster" {
+                assert_eq!(actual, [0., 0., 0., 1.], "empty roster pixel {p}");
+            }
             for (got, target) in actual.into_iter().zip(rgb) {
                 if target == 0. {
                     assert_eq!(got, 0., "history leak frame {i} pixel {p}");
@@ -587,8 +598,8 @@ fn split_direct_spatial_rgb_and_current_support_gpu() {
             }
         }
     }
-    for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 9), (9, 10)] {
+    for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 10), (10, 11)] {
         assert_eq!(images[a], images[b], "filtered replay drifted between {a} and {b}");
     }
-    eprintln!("11 filtered lamp frames, peak relative error {peak_error:.6}, zero stale RGB in dark channels");
+    eprintln!("12 filtered lamp frames, peak relative error {peak_error:.6}, zero stale RGB in dark channels");
 }
