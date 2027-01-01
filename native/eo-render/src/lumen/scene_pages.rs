@@ -248,3 +248,187 @@ mod tests {
         assert_eq!(capture(&mut s, &objects), (0, all));
     }
 }
+
+#[cfg(test)]
+#[test]
+fn lumen_surface_cache_gpu_relights_reused_texels_and_retraces_edits() {
+    use crate::look::{self, ShaderFeatures};
+    use crate::rt_gi::lumen::speed::gpu::waves::read_buffer;
+    use crate::rt_scene::{RtGeom, RtKey, RtScene, RtSceneInit};
+    use crate::scene::{ObjectKind, Vertex};
+    use glam::Vec3;
+    use wgpu::BufferUsages as B;
+    use wgpu::util::DeviceExt;
+    let Some(ctx) = crate::rt_scene::test_context() else {
+        return;
+    };
+    let features = ShaderFeatures {
+        rt_gi: true,
+        surface_lighting: true,
+        ..ShaderFeatures::NONE
+    };
+    look::with_shader_features(features, || {
+        super::with_lumen_surface_cache(true, || {
+            super::radiosity::with_lumen_radiosity(false, || {
+                assert!(supported());
+                let (d, q) = (&ctx.device, &ctx.queue);
+                let upload = |contents: &[u8], usage| {
+                    d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: None,
+                        contents,
+                        usage,
+                    })
+                };
+                let mut uniform = vec![0f32; look::LOOK_UNIFORM_BYTES / 4];
+                uniform[2] = 1.;
+                uniform[4..8].copy_from_slice(&[1., 1.5, 2., 1.]);
+                let lighting = upload(bytemuck::cast_slice(&uniform), B::UNIFORM | B::COPY_DST);
+                let vertices = [
+                    [-2., -2., -2.],
+                    [2., -2., -2.],
+                    [0., 2., -2.],
+                    [-2., -2., -3.],
+                    [2., -2., -3.],
+                    [0., 2., -3.],
+                ]
+                .map(|pos| Vertex {
+                    pos,
+                    normal: 0x7f0000,
+                    color: 0xffffff,
+                });
+                let vb = upload(bytemuck::cast_slice(&vertices), B::STORAGE | B::BLAS_INPUT);
+                let ib = upload(
+                    bytemuck::cast_slice(&[0u32, 1, 2]),
+                    B::STORAGE | B::BLAS_INPUT,
+                );
+                let mut material = [0f32; 64];
+                material[..4].fill(0.8);
+                let mat = upload(bytemuck::cast_slice(&material), B::STORAGE);
+                let scene = RtScene::new(
+                    d,
+                    q,
+                    RtSceneInit {
+                        vertex_buf: &vb,
+                        index_buf: &ib,
+                        material_buf: &mat,
+                        look_buf: &lighting,
+                        kit_albedo_view: None,
+                        kit_orm_view: None,
+                        kit_normal_view: None,
+                        kit_layers: 1,
+                    },
+                );
+                let register = |base_vertex| {
+                    scene.add(
+                        RtKey::Cell(0, 0),
+                        vec![RtGeom {
+                            base_vertex,
+                            first_index: 0,
+                            vertex_count: 3,
+                            index_count: 3,
+                            material: 0,
+                            kind: ObjectKind::Terrain as u32,
+                        }],
+                        Vec3::new(-2., -2., -3.),
+                        Vec3::new(2., 2., -2.),
+                    );
+                };
+
+                // Read through the actual scene binding so the same test covers
+                // the production buffer layout and the visibility reset on edits.
+                let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("card readback"),
+                    source: wgpu::ShaderSource::Wgsl(
+                        (super::capture_source()
+                            + r#"
+@group(1) @binding(0) var<storage,read_write> saved: array<LcTexel>;
+@compute @workgroup_size(64)
+fn read_cards(@builtin(global_invocation_id) id: vec3u) {
+    saved[id.x] = lc.texels[id.x];
+}
+"#)
+                        .into(),
+                    ),
+                });
+                let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: None,
+                    entries: &[wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        ..super::SurfaceCache::layout_entry()
+                    }],
+                });
+                let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: None,
+                    bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&layout)],
+                    immediate_size: 0,
+                });
+                let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: None,
+                    layout: Some(&pl),
+                    module: &module,
+                    entry_point: Some("read_cards"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+                let texels = super::SIDES * RES * RES;
+                let buffer = d.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: u64::from(texels) * super::TEXEL_BYTES,
+                    usage: B::COPY_SRC | B::STORAGE,
+                    mapped_at_creation: false,
+                });
+                let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                });
+                let capture = |eye, reused| {
+                    let mut enc = d.create_command_encoder(&Default::default());
+                    scene.update(&mut enc, eye);
+                    scene.refresh_lumen_surface_cache(&mut enc, None);
+                    {
+                        let mut pass = enc.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(&pipe);
+                        pass.set_bind_group(0, scene.bind_group(), &[]);
+                        pass.set_bind_group(1, &bg, &[]);
+                        pass.dispatch_workgroups(texels / 64, 1, 1);
+                    }
+                    q.submit([enc.finish()]);
+                    let stats = scene.lumen_surface_cache_stats();
+                    let counters = &stats["lifecycle"]["visibility"];
+                    assert_eq!(counters["reused_pages"], reused);
+                    assert_eq!(counters["recaptured_pages"], super::SIDES - reused);
+                    bytemuck::pod_collect_to_vec::<u8, [u32; 16]>(&read_buffer(&ctx, &buffer))
+                };
+                register(0);
+                let cold = capture(Vec3::ZERO, 0);
+                let moved = Vec3::X * 0.2;
+                assert_eq!(cold, capture(moved, super::SIDES));
+                q.write_buffer(&lighting, 16, bytemuck::bytes_of(&4f32));
+                let relit = capture(moved, super::SIDES);
+                assert!(
+                    cold.iter()
+                        .zip(&relit)
+                        .any(|(a, b)| f32::from_bits(a[0]) < f32::from_bits(b[0]))
+                );
+                scene.invalidate_lumen_surface_cache();
+                assert_eq!(
+                    relit,
+                    capture(moved, 0),
+                    "new lighting must match a fresh capture"
+                );
+                register(3);
+                assert_eq!(scene.lumen_surface_cache_stats()["ready"], false);
+                let changed = capture(moved, 0);
+                assert!(
+                    changed.iter().zip(&relit).any(|(a, b)| a[3] != b[3]),
+                    "edit must change captured depth"
+                );
+                assert_eq!(changed, capture(moved, super::SIDES));
+            })
+        })
+    });
+}
