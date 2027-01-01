@@ -721,7 +721,28 @@ def temporal_comparison(series, reference):
                 reflection={k: describe(v) for k, v in reflected.items()}, transitions=transitions)
 
 
-def clip_series(folder, spec, commit, vsm, flags):
+def clip_grid(folder, meta):
+    if "clip_light_grid" not in meta:
+        return None
+    from .proof import CLIP_LIGHT_GRID
+    from .light_receipts import digest
+    record = meta["clip_light_grid"]
+    check(record["path"] == "capture/light-grid.json", "Unexpected clip light grid")
+    path = folder / record["path"]
+    data = path.read_bytes()
+    check(digest(data) == record["sha256"] and json.loads(data) == CLIP_LIGHT_GRID,
+          "Changed clip light grid")
+    return CLIP_LIGHT_GRID
+
+
+def check_grid(uv, grid):
+    if grid is not None:
+        check(len(uv) == len(grid) and all(
+            len(pair) == 2 and all(number(v) and abs(v - x) <= 1e-7 for v, x in zip(pair, expected))
+            for pair, expected in zip(uv, grid)), "Incorrect clip lighting coordinates")
+
+
+def clip_series(folder, spec, commit, vsm, flags, grid=None):
     from .light_receipts import clip_frame, clip_sequence, flag
     from . import reflection_receipts, radiosity_receipts
     doc = read(folder / (spec["name"] + ".json"))
@@ -737,6 +758,7 @@ def clip_series(folder, spec, commit, vsm, flags):
         view.pop("sha256")
         view.update(size=[doc["width"], doc["height"]], time=doc["world_time_s"], day=doc["day_of_year"])
         sample = row["light_samples"]
+        check_grid(sample["uv"], grid)
         serial = sample["frame"]
         check(count(serial) and (previous is None or serial == previous + step), "Missing or repeated light frame")
         previous = serial
@@ -767,8 +789,9 @@ def clip_report(folder, against):
         flags = {k: flag(args, k) for k in options if flag(args, k) is not None}
         toggles = {"--" + prefix + k for k in options for prefix in ("", "no-")}
         common = [a for a in args if a not in toggles]
-        radiosity_receipts.layer(root, read(root / "inputs.json"), common, flags)
-        return specs, commit, vsm, flags, (common, settings)
+        meta = read(root / "inputs.json")
+        radiosity_receipts.layer(root, meta, common, flags)
+        return specs, commit, vsm, flags, (common, settings, clip_grid(root, meta))
 
     specs, commit, vsm, flags, common = plan(folder)
     comparisons = []
@@ -779,12 +802,13 @@ def clip_report(folder, against):
         check(set(control) == set(flags) and len(changes) == 1, "Change one explicit lighting switch")
     observations = []
     scrolling = {}
+    grid = common[2]
     for spec in specs:
-        series = clip_series(folder, spec, commit, vsm, flags)
+        series = clip_series(folder, spec, commit, vsm, flags, grid)
         observations.extend(series)
         scrolling[spec["name"]] = radiance_scroll(series)
         if against is not None:
-            reference = clip_series(against, spec, commit, vsm, control)
+            reference = clip_series(against, spec, commit, vsm, control, grid)
             result = temporal_comparison(series, reference)
             result["reference_scrolls"] = radiance_scroll(reference)
             result["reflection_filter"] = reflection_receipts.compare(series, reference, changes[0])

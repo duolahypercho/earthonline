@@ -458,6 +458,39 @@ class Release(unittest.TestCase):
             self.assertEqual(bool(inputs.get("lumen_clip_evidence")), i == 0)
             self.assertEqual(launch.call_args.kwargs["env"].get("EO_LUMEN_EVIDENCE"), "1" if i == 0 else None)
 
+    def test_clip_light_grid_is_pinned_and_exclusive_to_diagnostic_clips(self):
+        from earth_perf import lumen_receipts, light_receipts
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        route = self.root / "route.json"
+        route.write_text("[]")
+        args = ["--clip", str(route), "--play-look", "--devlogs", "--scene-light-capture", "--light-samples"]
+        folder = self.root / "grid"
+        with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                patch.object(subprocess, "call", return_value=0) as launch:
+            self.assertEqual(proof.execute(self.home, wrapper, self.repo, folder, args, clip_light_grid=True), 0)
+        path = Path(launch.call_args.kwargs["env"]["EO_LIGHT_SAMPLES"])
+        meta = json.loads((folder / "inputs.json").read_text())
+        self.assertEqual(path, (folder / meta["clip_light_grid"]["path"]).resolve())
+        points = lumen_receipts.clip_grid(folder, meta)
+        pixels = {tuple(light_receipts.address(q, (1920, 1080))) for q in points}
+        self.assertEqual(len(pixels), 32)
+        self.assertTrue(all(not (x % 2 or y % 2) for x, y in pixels))
+        self.assertEqual(points[:4], [[.5, .5], [.5, .75], [.25, .75], [.75, .75]])
+        lumen_receipts.check_grid(points, points)
+        for wrong in (points[:4], points[::-1]):
+            with self.assertRaisesRegex(ValueError, "coordinates"):
+                lumen_receipts.check_grid(wrong, points)
+        path.write_text("[]")
+        with self.assertRaisesRegex(ValueError, "Changed clip light grid"):
+            lumen_receipts.clip_grid(folder, meta)
+        for i, invalid in enumerate((args[:-1], args + ["--no-devlogs"], ["--shots", *args[1:]])):
+            with self.assertRaisesRegex(ValueError, "clip-light-grid"):
+                proof.execute(self.home, wrapper, self.repo, self.root / f"bad-grid-{i}", invalid,
+                              clip_light_grid=True)
+
     def test_private_editor_keeps_the_preflight_binary_through_relink(self):
         import contextlib
         import errno

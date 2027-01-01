@@ -505,6 +505,13 @@ def editor_launch(wrapper, binary, root, report, args):
         raise ValueError("Editor arguments did not resolve through the play parser")
 
 
+# Keep the original four directions first. At 1920 by 1080 each point
+# lands on the upper left texel of a half-rate reflection receiver.
+CLIP_LIGHT_GRID = [[.5, .5], [.5, .75], [.25, .75], [.75, .75]] + [
+    [i/8, y] for y in (.55, .65, .8, .9) for i in range(1, 8)
+]
+
+
 LIGHT_FRAMES = 72  # First complete exposure sequence in shots::converge_and_write.
 
 
@@ -586,17 +593,17 @@ def path_trace_plan(task, args, frames, fixed_lighting):
 
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False,
             editor_check=False, light_check=False, light_reference=False, pt_frames=None, atlas_check=False, region_crossing=False,
-            breakaway_check=False, lights_out=False):
+            breakaway_check=False, lights_out=False, clip_light_grid=False):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     with ExitStack() as lifetime:
         return _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
                         wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing,
-                        breakaway_check, lights_out)
+                        breakaway_check, lights_out, clip_light_grid)
 
 
 def _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
              wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing=False,
-             breakaway_check=False, lights_out=False):
+             breakaway_check=False, lights_out=False, clip_light_grid=False):
     task = mode(args)
     if lights_out and (task != "--shots" or not {"--true-sources", "--scene-light-capture"} <= set(args)
                        or {"--no-true-sources", "--no-scene-light-capture"}.intersection(args)
@@ -653,6 +660,14 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                 raise ValueError("Capture needs a single settings layer")
             args, layer, layer_hash = capture_plan("--settings-layer", args, root, report)
             inputs["layer"] = dict(path=str(layer.relative_to(report)), sha256=layer_hash)
+    if clip_light_grid:
+        if (not inputs.get("lumen_clip_evidence") or "--light-samples" not in args
+                or "--no-light-samples" in args):
+            raise ValueError("--clip-light-grid needs a diagnostic play-look clip with --light-samples")
+        points = report / "capture" / "light-grid.json"
+        release.save_json(points, CLIP_LIGHT_GRID)
+        grid_hash = hashlib.sha256(points.read_bytes()).hexdigest()
+        inputs["clip_light_grid"] = dict(path=str(points.relative_to(report)), sha256=grid_hash)
     if light_check or light_reference:
         if task != "--shots" or light_check and light_reference:
             raise ValueError("Select one fixed lighting mode with --shots")
@@ -680,6 +695,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             raise ValueError("Release inputs changed during proof")
         if "camera" in inputs and hashlib.sha256(camera.read_bytes()).hexdigest() != digest:
             raise ValueError("Recorded camera plan changed during proof")
+        if clip_light_grid and hashlib.sha256(points.read_bytes()).hexdigest() != grid_hash:
+            raise ValueError("Recorded light grid changed during proof")
         if "layer" in inputs and hashlib.sha256(layer.read_bytes()).hexdigest() != layer_hash:
             raise ValueError("Recorded settings layer changed during proof")
 
@@ -703,6 +720,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                 env["EO_LAB_LIGHTS_OUT"] = "1"
             if inputs.get("lumen_clip_evidence"):
                 env["EO_LUMEN_EVIDENCE"] = "1"
+                if clip_light_grid:
+                    env["EO_LIGHT_SAMPLES"] = str(points.resolve())
             if pt:
                 env["EO_SHOT_FRAMES"] = str(pt["requested_frames"])
             if light_check or light_reference:
@@ -797,6 +816,8 @@ def run(argv):
                           help="capture the same fixed frame count with --no-restir-di and linear scene light")
     lighting.add_argument("--light-check", action="store_true",
                         help="verify fixed play-look --shots with --restir-di --light-samples --scene-light-capture")
+    parser.add_argument("--clip-light-grid", action="store_true",
+                        help="sample 32 fixed screen positions in a diagnostic lighting clip")
     parser.add_argument("--against", help="base bench arguments, for example '--bench --no-fog'")
     parser.add_argument("--base-root", type=Path, help="optional clean worktree for the base")
     parser.add_argument("args", nargs=argparse.REMAINDER)
@@ -814,6 +835,7 @@ def run(argv):
                        wait_for_worker=opts.wait_for_worker, editor_check=opts.editor_check,
                        light_check=opts.light_check, light_reference=opts.light_reference, pt_frames=opts.pt_frames,
                        atlas_check=opts.atlas_check, region_crossing=opts.region_crossing,
-                       breakaway_check=opts.breakaway_check, lights_out=opts.lights_out)
+                       breakaway_check=opts.breakaway_check, lights_out=opts.lights_out,
+                       clip_light_grid=opts.clip_light_grid)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))
