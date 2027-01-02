@@ -977,6 +977,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!(["--lumen-radiance-cache", "--radiance-cache", "--rt-gi", "ray queries", "motion revalidation", "1024-probe budget"]);
     status["launch_switches"]["lumen-motion-refresh"]["configured"] =
         json!(renderer.radiance_cache().is_some_and(|cache| cache.lumen_motion_refresh_configured()));
+    status["launch_switches"]["grove-voxels"]["default"] = json!(false);
+    status["launch_switches"]["grove-voxels"]["restart_required"] = json!(true);
+    status["launch_switches"]["grove-voxels"]["unit"] = json!("on/off");
+    status["launch_switches"]["grove-voxels"]["range"] = json!([0, 1]);
     status["launch_switches"]["grove-voxels"]["requires"] =
         json!(["--nanite-groves", "resident wood and blade pair"]);
     status["launch_switches"]["grove-ovate"]["requires"] =
