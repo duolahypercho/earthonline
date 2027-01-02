@@ -59,6 +59,13 @@ pub(crate) fn with_static_mask<R>(mask: u8, body: impl FnOnce() -> R) -> R {
 
 /// `scene_by_sea` with walls of some metalness.
 pub(crate) fn scene_of(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f32], moved: bool, sea: bool, metal: f32) -> Scene {
+    editable_light_scene(ctx, lights, look_uniform, moved, sea, metal).0
+}
+
+/// Retain the writable source and count already bound to the traced scene.
+pub(crate) fn editable_light_scene(
+    ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f32], moved: bool, sea: bool, metal: f32,
+) -> (Scene, wgpu::Buffer, wgpu::Buffer) {
     let (d, q) = (&ctx.device, &ctx.queue);
     let init = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage });
     let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
@@ -187,7 +194,7 @@ pub(crate) fn scene_of(ctx: GpuContext, lights: &[[f32; 16]], look_uniform: &[f3
         &scene.cloud_refl_view, &dyn_buf, &shore, &scene.water_samp, &water, &lamp_buf, &count_buf,
         scene.interior_volumes_buf.as_ref(), scene.surface_cache.as_ref(),
     );
-    Scene { ctx, scene, bg }
+    (Scene { ctx, scene, bg }, lamp_buf, count_buf)
 }
 
 /// `[origin, tmin]`, `[direction, tmax]`: random rays, then rays that end or

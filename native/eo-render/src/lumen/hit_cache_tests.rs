@@ -3,7 +3,7 @@
 //! table that gives a key one place and forgets what is no longer hit.
 use super::*;
 use eo_water::field::half_to_f32;
-use crate::rt_scene::exact_tests::visibility::scene_of;
+use crate::rt_scene::exact_tests::visibility::editable_light_scene;
 use lumen::hit_cache::{Cells, TestMode, with_test_mode};
 
 const SIZE: (u32, u32) = (64, 48);
@@ -98,6 +98,10 @@ struct Play {
 }
 
 fn play(sea: bool, metal: f32, body: impl FnOnce(&Play)) {
+    play_with_light(sea, metal, |p, _, _| body(p));
+}
+
+fn play_with_light(sea: bool, metal: f32, body: impl FnOnce(&Play, &wgpu::Buffer, &wgpu::Buffer)) {
     let vp = crate::camera::Camera::new(EYE, 0., 0., 1.6).view_proj_rel();
     let Some(ctx) = crate::rt_scene::test_context() else {
         eprintln!("SKIP: no ray-query adapter");
@@ -106,9 +110,10 @@ fn play(sea: bool, metal: f32, body: impl FnOnce(&Play)) {
     look::with_shader_features(play_features(), || launch(|| {
         rt_gi::with_lumen_surface_cache(false, || rt_gi::with_lumen_radiosity(false, || {
             crate::radiance_cache::with_lumen_radiance_cache(true, || {
-                let Scene { ctx, scene, bg } = scene_of(ctx, &[[0.; 16]], &look_uniform(vp), true, sea, metal);
+                let (Scene { ctx, scene, bg }, lights, count) =
+                    editable_light_scene(ctx, &[[0.; 16]], &look_uniform(vp), true, sea, metal);
                 let cache = crate::radiance_cache::RadianceCache::new(&ctx.device, &scene);
-                body(&Play { ctx, scene, bg, cache, vp });
+                body(&Play { ctx, scene, bg, cache, vp }, &lights, &count);
             })
         }))
     }));
@@ -444,6 +449,65 @@ fn lumen_world_cache_cold_warm_and_cut_gpu() {
         first.out.assert_same(&reset.out, (SIZE.0 / 2, SIZE.1 / 2), "cold after a cut");
         eprintln!("world cache cold {cold:?}, warm {warm}/{full} hits lit over 8 frames, reset {:?}", counts(&reset));
     });
+}
+
+#[test]
+#[ignore = "requires a hardware ray-query adapter"]
+fn lumen_world_cache_editor_move_and_removal_match_cold_light_gpu() {
+    use crate::sky::GpuLight;
+    let mut ran = false;
+    play_with_light(false, 0., |p, lights, count| {
+        ran = true;
+        let live = p.gather(Some(TestMode::Cells));
+        let cold = p.gather(Some(TestMode::Cells));
+        let lamp = GpuLight {
+            pos: [1., 4., 3.], intensity: 80., color: [1., 0.35, 0.1], range: 12.,
+            dir: [0., -1., 0.], cos_outer: -2., cos_inner: -1., kind: 2,
+            ..Default::default()
+        };
+        let moved = GpuLight { pos: [-4., 4., 3.], ..lamp };
+        let upload = |source: Option<GpuLight>| {
+            if let Some(light) = source {
+                p.ctx.queue.write_buffer(lights, 0, bytemuck::bytes_of(&light));
+            }
+            // Removal leaves stale buffer bytes behind just as the editor does.
+            p.ctx.queue.write_buffer(count, 0, &u32::from(source.is_some()).to_ne_bytes());
+        };
+        let run = |frame: u32, source: Option<GpuLight>| {
+            upload(source);
+            let cells = live.hit_cells().unwrap();
+            let mut enc = p.ctx.device.create_command_encoder(&Default::default());
+            cells.editor_sources(&mut enc, GpuLight::editor_sources(source.into_iter().collect()));
+            p.ctx.queue.submit([enc.finish()]);
+            p.frame(&live, Surface::Axes, frame)
+        };
+        let mut prior = Some(lamp);
+        let mut frame = 0;
+        for next in [Some(moved), None] {
+            let mut retained = 0;
+            for _ in 0..18 {
+                frame += 1;
+                run(frame, prior);
+                retained += live.hit_cells().unwrap().reads().iter().flatten().map(|r| r[3]).sum::<u32>();
+            }
+            assert!(retained > 0, "identical submissions never warmed the table");
+            frame += 1;
+            // The reference's frame gap (or repeated number) forces a cold
+            // table, with the exact same rays and seed on either side of the edit.
+            let before = p.frame(&cold, Surface::Axes, frame);
+            upload(next);
+            let after = p.frame(&cold, Surface::Axes, frame);
+            assert!(before.atlas != after.atlas, "the lamp did not affect a traced receiver");
+            let changed = run(frame, next);
+            let reads = live.hit_cells().unwrap().reads();
+            assert!(reads.iter().flatten().any(|r| r[1] > 0));
+            assert!(reads.iter().flatten().all(|r| r[0] == frame && r[3] == 0));
+            assert!(changed.atlas == after.atlas, "the first edited atlas retained old light");
+            changed.out.assert_same(&after.out, (SIZE.0 / 2, SIZE.1 / 2), "edited gather vs cold");
+            prior = next;
+        }
+    });
+    assert!(ran, "requires a hardware ray-query adapter");
 }
 
 #[test]

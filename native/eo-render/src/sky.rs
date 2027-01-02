@@ -1436,7 +1436,7 @@ pub(crate) struct SourceTransport {
 
 /// One light as the GPU reads it (sky_light.wgsl `SkyLight`), 64 bytes.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable, Debug, Default)]
+#[derive(Clone, Copy, Pod, Zeroable, Debug, Default, PartialEq)]
 pub struct GpuLight {
     pub pos: [f32; 3],
     /// Candela for the static lamps (scaled to irradiance units per frame), units on the frame list.
@@ -1463,6 +1463,13 @@ impl GpuLight {
             g.size = (l.candela / eo_sky::photometry::LAMP_POOL_PEAK_LUX).sqrt() as f32;
         }
         g
+    }
+
+    /// Keep the actual registered GPU values for ownership of cached
+    /// lighting. An unpowered entry cannot contribute, even if it moves.
+    pub(crate) fn editor_sources(mut gpu: Vec<Self>) -> Option<std::sync::Arc<[Self]>> {
+        gpu.retain(|g| g.intensity > 0.);
+        (!gpu.is_empty()).then(|| gpu.into())
     }
 
     fn registered(l: &LampLight) -> Self {
@@ -1812,6 +1819,7 @@ struct State {
     /// a bore's lamps, with the lights on): the lit fog has nothing to scatter otherwise.
     lights_live: bool,
     lamp_points: std::sync::Arc<Vec<crate::probe_grid::LampPoint>>,
+    editor_sources: Option<std::sync::Arc<[GpuLight]>>,
     /// (`--idle-lamp-maps-rest`) this frame's gather numbers, and the shop records that get maps.
     map_sources: Option<crate::lamp_maps_rest::Sources>,
     practicals: Vec<crate::lamp_maps_rest::Practical>,
@@ -2970,6 +2978,7 @@ impl SkyGpu {
                 dive: false,
                 lights_live: false,
                 lamp_points: Default::default(),
+                editor_sources: None,
                 map_sources: None,
                 practicals: Vec::new(),
                 sprites_live: false,
@@ -3591,6 +3600,7 @@ impl SkyGpu {
         }
         self.lamp_count.store(n as u32, Ordering::Relaxed);
         if self.editor_count.swap(0, Ordering::Relaxed) != 0 {
+            self.state.lock().unwrap().editor_sources = None;
             self.signal_count.store(0, Ordering::Relaxed);
             self.clear_editor_hold(queue);
         }
@@ -3633,14 +3643,21 @@ impl SkyGpu {
     pub fn set_editor_lights(&self, queue: &wgpu::Queue, city: u32, lights: &[LampLight]) {
         let n = lights.len() as u32;
         assert!(city <= self.lamp_count() && n <= LAMP_CAP.saturating_sub(city + SIGNAL_LIGHT_CAP));
+        let gpu: Vec<_> = lights.iter().map(GpuLight::registered).collect();
         if n > 0 {
-            let gpu: Vec<_> = lights.iter().map(GpuLight::registered).collect();
             queue.write_buffer(&self.lamps, u64::from(city) * std::mem::size_of::<GpuLight>() as u64, bytemuck::cast_slice(&gpu));
         }
+        self.state.lock().unwrap().editor_sources = GpuLight::editor_sources(gpu);
         self.lamp_count.store(city + n, Ordering::Relaxed);
         self.editor_count.store(n, Ordering::Relaxed);
         self.signal_count.store(0, Ordering::Relaxed);
         self.clear_editor_hold(queue);
+    }
+
+    pub(crate) fn editor_sources(&self) -> Option<std::sync::Arc<[GpuLight]>> {
+        if self.editor_count.load(Ordering::Relaxed) == 0 { return None; }
+        let state = self.state.lock().unwrap();
+        if state.opts.lights { state.editor_sources.clone() } else { None }
     }
 
     fn clear_editor_hold(&self, queue: &wgpu::Queue) {
@@ -6325,6 +6342,24 @@ mod lamp_map_tests {
         let off = LampMapLayout::new(false, true, true);
         assert_eq!(off.format(), wgpu::TextureFormat::R16Float);
         assert_eq!(off.bytes(), 2);
+    }
+
+    #[test]
+    fn lumen_world_cache_editor_sources_match_the_registered_light_precision() {
+        let source = |x, cd, color, range| {
+            let lamp = LampLight {
+                pos: [x, 4., 3.], candela: cd, range, color, dir: [0., -1., 0.],
+                kind: LampKind::Point, ..Default::default()
+            };
+            GpuLight::editor_sources(vec![GpuLight::registered(&lamp)])
+        };
+        let live = source(100., 200., [1.; 3], 8.);
+        assert!(live.is_some());
+        assert_eq!(live, source(100. + 1e-9, 200., [1.; 3], 8.));
+        assert_ne!(live, source(101., 200., [1.; 3], 8.));
+        assert!(source(100., 0., [1.; 3], 8.).is_none());
+        assert!(source(100., 200., [0.; 3], 8.).is_none());
+        assert!(source(100., 200., [1.; 3], 0.).is_none());
     }
 
     #[test]

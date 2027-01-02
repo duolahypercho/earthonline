@@ -6644,6 +6644,15 @@ impl Renderer {
         }
         let mut glass_reproject: Option<(wgpu::TextureView, wgpu::TextureView)> = None;
         if let Some((scene, comp, _)) = &rt {
+            // The hero bounce can read hit cells before GI begins. Revoke
+            // obsolete light here for all consumers. Split DI owns primary
+            // direct lighting independently of local light on secondary hits.
+            if let Some(cells) = self.rt_gi.as_ref().and_then(|gi| gi.hit_cells()) {
+                let lights = if self.planet.is_none() && self.look.options.rt_local_lights {
+                    self.look.sky.editor_sources()
+                } else { None };
+                cells.editor_sources(enc, lights);
+            }
             // (`--radiance-cache`) update the 3-cascade toroidal DDGI radiance cache before
             // `rt_gi`, `rt_reflect`, and `rt_composite` sample it this frame.
             if let (Some(rc), Some((_, eye, _, _))) = (&self.radiance_cache, self.look.current_camera()) {

@@ -403,6 +403,8 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
 #[derive(Default)]
 struct World {
     owner: Option<u64>,
+    editor: Option<Arc<[crate::sky::GpuLight]>>,
+    editor_cleared: bool,
     reset: Option<&'static str>,
     written: bool,
     cold: u64,
@@ -438,8 +440,24 @@ impl CellReads {
 }
 
 impl World {
+    // The scene generation deliberately ignores lights and moving actors.
+    // Compare only the enabled editor sources, never the editor revision,
+    // signal phase, moving headlights or DI's current sample.
+    fn change_editor(&mut self, next: Option<Arc<[crate::sky::GpuLight]>>) -> bool {
+        if let (Some(a), Some(b)) = (&self.editor, &next) && Arc::ptr_eq(a, b) { return false; }
+        let changed = self.editor != next;
+        self.editor = next;
+        if !changed || self.current.generation == 0 || self.editor_cleared { return false; }
+        self.editor_cleared = true;
+        self.written = false;
+        self.reads = [None; 2];
+        true
+    }
+
     fn begin(&mut self, previous: u32, frame: u32, owner: Option<u64>) -> Option<&'static str> {
+        let edited = std::mem::take(&mut self.editor_cleared);
         self.reset = if frame == 1 { Some("first frame") }
+            else if edited { Some("editor lights changed") }
             else if previous.wrapping_add(1) != frame { Some("frame gap") }
             else if owner != self.owner { Some("static scene changed") }
             else { None };
@@ -452,7 +470,7 @@ impl World {
     }
 
     fn observe(&mut self, index: usize, source: WorldFrame, words: [u32; 6]) -> Option<[u32; 2]> {
-        if source.generation != self.current.generation || self.current.frame.wrapping_sub(source.frame) > 4 {
+        if self.editor_cleared || source.generation != self.current.generation || self.current.frame.wrapping_sub(source.frame) > 4 {
             return None;
         }
         let [hits, misses, stamp, writers, shared, retained] = words;
@@ -589,13 +607,29 @@ impl Cells {
         self.begin_world(enc, frame, None);
     }
 
+    fn clear_answers(&self, enc: &mut wgpu::CommandEncoder) {
+        // The tag buffer also contains unrelated bounce controls. A cell's
+        // radiance, retained irradiance and both ages must change together.
+        enc.clear_buffer(&self.tags, 0, Some(4 * u64::from(CELL_COUNT)));
+        enc.clear_buffer(&self.cells, 0, None);
+    }
+
+    pub(crate) fn editor_sources(&self, enc: &mut wgpu::CommandEncoder, next: Option<Arc<[crate::sky::GpuLight]>>) {
+        if self.world.lock().unwrap().change_editor(next) {
+            self.begun.store(false, Ordering::Relaxed);
+            self.clear_answers(enc);
+        }
+    }
+
     pub(crate) fn begin_world(&self, enc: &mut wgpu::CommandEncoder, frame: u32, owner: Option<u64>) {
         enc.clear_buffer(&self.claims, 0, None);
         let previous = self.last.swap(frame, Ordering::Relaxed);
-        let reset = self.world.lock().unwrap().begin(previous, frame, owner);
+        let mut world = self.world.lock().unwrap();
+        let cleared = world.editor_cleared;
+        let reset = world.begin(previous, frame, owner);
+        drop(world);
         if let Some(reason) = reset {
-            enc.clear_buffer(&self.tags, 0, Some(4 * u64::from(CELL_COUNT)));
-            enc.clear_buffer(&self.cells, 0, None);
+            if !cleared { self.clear_answers(enc); }
             crate::cache_log::note("hit_cells", reason, u64::from(CELL_COUNT));
         }
         if let Some(regions) = &self.regions {
@@ -902,6 +936,46 @@ pub(crate) fn with_test_mode<R>(mode: TestMode, body: impl FnOnce() -> R) -> R {
     }
     let _restore = Restore(MODE.with(|s| s.replace(Some(mode))));
     body()
+}
+
+#[test]
+fn lumen_world_cache_tracks_effective_editor_lights_and_rejects_late_answers() {
+    use crate::sky::GpuLight;
+    let source = GpuLight {
+        pos: [1., 3., 1.], intensity: 200., color: [1., 0.6, 0.25], range: 8.,
+        ..Default::default()
+    };
+    let off = GpuLight { intensity: 0., ..source };
+    let moved = GpuLight { pos: [1., 3., 2.], ..source };
+    let dimmed = GpuLight { intensity: 100., ..moved };
+    let tinted = GpuLight { color: [0.3, 0.5, 1.], ..dimmed };
+    let ranged = GpuLight { range: 4., ..tinted };
+    let mut world = World::default();
+    let edit = |world: &mut World, lights| world.change_editor(GpuLight::editor_sources(lights));
+    assert!(!edit(&mut world, vec![off]));
+    assert!(!edit(&mut world, vec![source]));
+    assert_eq!(world.begin(0, 1, Some(7)), Some("first frame"));
+    world.submitted();
+    let first = world.current;
+    // Re-uploaded equal values and an unpowered neighbour keep the same history.
+    assert!(!edit(&mut world, vec![off, source]));
+    assert!(!edit(&mut world, vec![source]));
+    assert_eq!(world.begin(1, 2, Some(7)), None);
+    world.submitted();
+    assert_eq!(world.observe(0, first, [3, 4, 2, 1, 2, 0]), Some([3, 4]));
+    for lights in [vec![moved], vec![dimmed], vec![tinted], vec![ranged], vec![], vec![ranged], vec![off]] {
+        let old = world.current;
+        let answer = [2, 4, old.frame + 1, 1, 0, 1];
+        assert!(edit(&mut world, lights.clone()));
+        assert!(!world.written && world.reads.iter().all(Option::is_none));
+        assert_eq!(world.observe(0, old, answer), None);
+        assert!(!edit(&mut world, lights));
+        assert_eq!(world.begin(old.frame, old.frame + 1, Some(7)), Some("editor lights changed"));
+        assert_eq!(world.observe(0, old, answer), None);
+        assert_eq!(world.current.generation, old.generation + 1);
+        world.submitted();
+    }
+    assert_eq!((world.cold, world.warm), (8, 1));
 }
 
 #[test]
