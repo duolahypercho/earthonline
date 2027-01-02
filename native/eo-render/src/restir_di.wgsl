@@ -316,7 +316,7 @@ fn rdi_lamp_head(li: RtLocalLight) -> vec3<f32> {
 
 // Both the tile proposal and target evaluator admit the same emitter support.
 fn rdi_light_eligible(li: RtLocalLight) -> bool {
-    return lk_di_support(li.kind, li.range, li.intensity, li.cos_outer);
+    return lk_di_support(li.kind, li.range, li.intensity, li.cos_outer, li.pad);
 }
 
 // sf:INTERIOR_VOLUMES_ALL+
