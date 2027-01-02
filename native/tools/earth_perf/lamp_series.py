@@ -267,6 +267,96 @@ def first_run(folder):
                                   inputs, dict(run, frames=rows), samples)
 
 
+def _portal_support(lane, frame, row, capability):
+    """Keep a staged draw separate from a nearby shader evaluation."""
+    stages = frame["stages"]
+    if stages["state"] != "recorded":
+        return stages["reason"]
+    if lane == "fog":
+        route = row["restir_receivers"].get("fog") or {}
+        if route.get("active") is not True:
+            return route.get("fallback_reason") or "no_fog_route"
+    if lane in ("hero_skin", "strands"):
+        actor = frame["actor"]
+        if not actor["hero_skin"]:
+            return actor.get("reason") or "no_live_skin_draw"
+        if lane == "strands" and not actor["strands"]:
+            if not capability["strand_groom"]:
+                return "no_strand_groom"
+            target = row["target_pose"]
+            if not target["strand_renderer"]:
+                return "strand_renderer_unavailable"
+            if target["draw"]["reduced_live_mesh"]:
+                return "reduced_live_mesh"
+            if not actor["scheduled_strands"]:
+                return "no_scheduled_strands"
+            return "no_encoded_scalp"
+    state = stages["receivers"][lane]["state"]
+    return None if state in ("positive", "blocked") else state
+
+
+def portal_receivers(history, reference, paired_portal):
+    """Classify settled portal controls after lamp_run and lamp_pair_step.
+
+    The moving-only study has no second lamp position at a fixed pose.
+    A live person replaces the ordinary receiver. Global hair settings
+    alone do not attach a groom to a staged ordinary person.
+    """
+    args = history.inputs["args"]
+    live = history.inputs["lamp_series"].get("live_pose", False)
+    positions = history.report["comparison"]["people"]["positions"]
+    paired = len(positions) > 1
+    rows = [(arm.report["frames"][i], arm.run["frames"][i], arm.run["asset_details"])
+            for arm in (history, reference) for pos in positions for i in pos["steps"]]
+    # Play defaults can enable local fog or the live groom without an
+    # explicit flag. lit_fog_disabled is the only disabled fog route.
+    fog = [row["restir_receivers"].get("fog") or {} for _, row, _ in rows]
+    fog_on = any(f.get("active") is True or f.get("fallback_reason") not in (None, "lit_fog_disabled")
+                 for f in fog)
+    strands_on = live and any((row.get("target_pose") or {}).get("strand_renderer") is True
+                              for _, row, _ in rows)
+    fog_choice = light_receipts.flag(args, "lit-fog")
+    if fog_choice:
+        # The last --lit-fog can also take an explicit level, including zero.
+        pos = len(args) - list(reversed(args)).index("--lit-fog")
+        if pos < len(args) and args[pos].isdigit():
+            fog_choice = int(args[pos]) > 0
+    hair_choice = light_receipts.flag(args, "strand-hair")
+    require(not (fog_choice is False and fog_on or hair_choice is False and strands_on),
+            "Disabled portal receiver reports an enabled route")
+    requested = dict(people=not live, hero_skin=live, strands=live and (hair_choice is True or strands_on),
+                     fog=fog_choice is True or fog_on)
+    lanes, gaps = {}, []
+    for lane, active in requested.items():
+        reasons = set()
+        if not paired:
+            state = "not_exercised"
+            reasons.add("no_fixed_pose_contrast")
+        elif not active:
+            state = "not_requested"
+            if lane == "fog":
+                reasons.update(f.get("fallback_reason") or "no_fog_route" for f in fog)
+            elif lane == "people":
+                reasons.add("live_pose_requested")
+            else:
+                reasons.add("no_live_pose_requested" if not live else "no_strand_renderer")
+        else:
+            reasons = {reason for f, r, cap in rows if (reason := _portal_support(lane, f, r, cap))}
+            if reasons:
+                state = "inconclusive" if reasons == {"admitted_dark"} else "unavailable"
+            elif not paired_portal[lane] or any(p["state"] == "inconclusive"
+                    for p in history.report["comparison"][lane]["positions"]):
+                state = "inconclusive"
+                reasons.add("no_matched_positive_and_blocked_positions")
+            else:
+                state = "observed"
+            if state != "observed":
+                gaps.append("no_paired_" + lane + "_portal_control")
+        lanes[lane] = dict(requested=active, state=state, reasons=sorted(reasons))
+    return dict(state="not_exercised" if not paired else "partial" if gaps else "observed",
+                lanes=lanes, gaps=sorted(gaps))
+
+
 def verify_first(folder, against=None):
     """Check one first-frame sequence or pair it with the fresh-shadow reference."""
     history = first_run(folder)

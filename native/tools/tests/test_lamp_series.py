@@ -112,6 +112,119 @@ def lighting(serial, history, lamp):
     return dict(gpu_passes=dict(restir_receivers=route)), samples
 
 
+class PortalReceivers(unittest.TestCase):
+    def arm(self, live, *args, fog=True, groom=True):
+        frames, rows = [], []
+        for i, blocked in enumerate((False, True, False)):
+            actor = dict(state="live" if live else "ordinary", hero_skin=live,
+                         strands=live and groom, scheduled_strands=int(groom))
+            sample = dict(state="blocked" if blocked else "positive",
+                          positive=int(not blocked), blocked=int(blocked), outside=0, admitted=int(not blocked))
+            missing = dict(state="no_receiver_evaluation", positive=0, blocked=0, admitted=0, outside=0)
+            stages = dict(state="recorded", receivers={k: dict(sample if on else missing)
+                          for k, on in (("people", not live), ("hero_skin", live),
+                                        ("strands", live and groom), ("fog", fog))})
+            frames.append(dict(step=i, actor=actor, same_pose=True, stages=stages,
+                               lamp=dict(position=[int(blocked), 2, 3], candela=200)))
+            rows.append(dict(restir_receivers=dict(fog=dict(active=fog,
+                        fallback_reason=None if fog else "lit_fog_disabled")),
+                        target_pose=dict(strand_renderer=groom, draw=dict(reduced_live_mesh=False)) if live else None))
+        return light_receipts.LampRun(dict(frames=frames), dict(args=args, lamp_series=dict(live_pose=live)),
+                                     dict(frames=rows, asset_details=dict(strand_groom=groom)), [])
+
+    def check(self, left, right=None):
+        right = right or copy.deepcopy(left)
+        for arm in (left, right):
+            arm.report["comparison"] = light_receipts.lamp_comparison(arm.report["frames"])
+        paired = {lane: response == right.report["comparison"][lane] and response["positive_and_blocked"]
+                  for lane, response in left.report["comparison"].items()}
+        return series.portal_receivers(left, right, paired)
+
+    def test_portal_requires_only_the_staged_actor_even_with_global_strand_switch(self):
+        for live in (False, True):
+            result = self.check(self.arm(live, "--people-live-pose", "--strand-hair", "--lit-fog"))
+            self.assertEqual(result["state"], "observed")
+            lanes = result["lanes"]
+            wanted = {"hero_skin", "strands", "fog"} if live else {"people", "fog"}
+            self.assertEqual({k for k, v in lanes.items() if v["state"] == "observed"}, wanted)
+            self.assertEqual(result["gaps"], [])
+
+    def test_inherited_fog_and_groom_cannot_pass_with_matching_empty_receivers(self):
+        for lane in ("fog", "strands", "hero_skin", "people"):
+            with self.subTest(lane=lane):
+                arm = self.arm(lane != "people")
+                for frame in arm.report["frames"]:
+                    frame["stages"]["receivers"][lane].update(
+                        state="no_receiver_evaluation", admitted=0, blocked=0, positive=0)
+                result = self.check(arm)
+                self.assertEqual(result["lanes"][lane], dict(
+                    requested=True, state="unavailable", reasons=["no_receiver_evaluation"]))
+                self.assertEqual(result["gaps"], ["no_paired_" + lane + "_portal_control"])
+
+    def test_requested_unavailable_lanes_keep_native_reasons(self):
+        arm = self.arm(True, "--lit-fog", "--strand-hair", fog=False, groom=False)
+        for row in arm.run["frames"]:
+            row["restir_receivers"]["fog"]["fallback_reason"] = "no_local_lights"
+        result = self.check(arm)
+        self.assertEqual(result["state"], "partial")
+        self.assertEqual(result["lanes"]["fog"]["reasons"], ["no_local_lights"])
+        self.assertEqual(result["lanes"]["strands"]["reasons"], ["no_strand_groom"])
+        self.assertEqual(result["lanes"]["hero_skin"]["state"], "observed")
+        arm.run["asset_details"]["strand_groom"] = True
+        self.assertEqual(self.check(arm)["lanes"]["strands"]["reasons"], ["strand_renderer_unavailable"])
+
+    def test_strand_draw_and_live_actor_fallback_are_distinct(self):
+        for reason in ("reduced_live_mesh", "no_scheduled_strands", "no_encoded_scalp", "waiting_for_pose"):
+            with self.subTest(reason=reason):
+                arm = self.arm(True)
+                f = arm.report["frames"][0]
+                f["actor"]["strands"] = False
+                if reason == "reduced_live_mesh":
+                    arm.run["frames"][0]["target_pose"]["draw"]["reduced_live_mesh"] = True
+                if reason == "no_scheduled_strands":
+                    f["actor"]["scheduled_strands"] = 0
+                if reason == "waiting_for_pose":
+                    f["actor"].update(state="ordinary", reason=reason, hero_skin=False)
+                result = self.check(arm)
+                self.assertEqual(result["lanes"]["strands"]["reasons"], [reason])
+                if reason == "waiting_for_pose":
+                    self.assertEqual(result["lanes"]["hero_skin"]["reasons"], [reason])
+                    self.assertEqual(result["lanes"]["people"]["state"], "not_requested")
+
+    def test_disabled_routes_are_not_required_or_credited(self):
+        result = self.check(self.arm(True, "--no-strand-hair", "--no-lit-fog", groom=False, fog=False))
+        self.assertEqual(result["state"], "observed")
+        for lane in ("strands", "fog"):
+            self.assertEqual(result["lanes"][lane]["state"], "not_requested")
+        for switch in ("--no-lit-fog", "--no-strand-hair"):
+            with self.assertRaises(ValueError):
+                self.check(self.arm(True, switch))
+
+    def test_fog_level_zero_and_last_override_follow_native_levels(self):
+        for words, expected in [(("--lit-fog", "0"), "not_requested"),
+                                (("--lit-fog", "1", "--no-lit-fog"), "not_requested"),
+                                (("--lit-fog", "0", "--lit-fog", "1"), "unavailable")]:
+            lane = self.check(self.arm(False, *words, fog=False))["lanes"]["fog"]
+            self.assertEqual(lane["state"], expected)
+            self.assertEqual(lane["reasons"], ["lit_fog_disabled"])
+
+    def test_moving_history_study_is_not_a_portal_observation(self):
+        arm = self.arm(False, "--lit-fog", fog=False)
+        arm.report["frames"][1]["same_pose"] = False
+        report = self.check(arm)
+        self.assertEqual(report["state"], "not_exercised")
+        self.assertEqual(report["gaps"], [])
+        self.assertTrue(all(r["state"] == "not_exercised" for r in report["lanes"].values()))
+
+    def test_mixed_fog_gate_or_one_missing_arm_cannot_establish_control(self):
+        arm = self.arm(False)
+        other = copy.deepcopy(arm)
+        other.report["frames"][2]["stages"]["receivers"]["fog"].update(blocked=1)
+        self.assertEqual(self.check(arm, other)["lanes"]["fog"]["state"], "inconclusive")
+        other.report["frames"][2]["stages"] = dict(state="unavailable", reason="lamp_receiver_binding_limits")
+        self.assertEqual(self.check(arm, other)["lanes"]["fog"]["reasons"], ["lamp_receiver_binding_limits"])
+
+
 class Editor:
     def __init__(self, history=True):
         self.history = history
