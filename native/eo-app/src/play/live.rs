@@ -326,6 +326,18 @@ fn present_edit(
     data: &mut Value,
     frame: u64,
 ) {
+    present_edit_with_cache(scene, receipts, actor, request, data, frame, || None)
+}
+
+fn present_edit_with_cache(
+    scene: &Scene,
+    receipts: &mut Receipts,
+    actor: &str,
+    request: &str,
+    data: &mut Value,
+    frame: u64,
+    cache: impl FnOnce() -> Option<Value>,
+) {
     let cached = receipts.iter_mut().rev().find(|(a, id, _, _)| a == actor && id == request);
     if data["replayed"] == true {
         if let Some((_, _, _, original)) = cached {
@@ -349,9 +361,45 @@ fn present_edit(
             data["presentation"] = json!(if data.get("superseded").is_some() { "partial" } else { "presented" });
         }
     }
+    if data["presentation"] == "presented" && data["revision"] == data["presented_revision"]
+        && data["applied"].as_object().is_some_and(|fields| fields.keys().any(|k| k.starts_with("light.")))
+        && let Some(snapshot) = cache()
+    {
+        data["world_cache"] = snapshot;
+    }
     if let Some((_, _, _, original)) = cached {
         *original = data.clone();
     }
+}
+
+#[test]
+fn editor_world_cache_receipt_keeps_the_first_lamp_submission_through_undo_and_retry() {
+    let mut scene = Scene::new("fixture".into());
+    scene.light_limit = 1;
+    let lamp = Patch::from([("light.left".into(), json!({
+        "position":[0.,2.,0.], "candela":800., "kelvin":3200., "range":12.
+    }))]);
+    let mut seen = Receipts::new();
+    for frame in [10, 11] {
+        let rev = scene.revision();
+        let applied = if frame == 10 {
+            scene.apply("alice", &rev, &lamp).unwrap()
+        } else {
+            scene.revert("alice", &rev, false, None).unwrap()
+        };
+        scene.presented(frame);
+        let mut reply = json!({"change":scene.version, "applied":applied, "revision":scene.revision()});
+        let id = frame.to_string();
+        seen.push_back(("alice".into(), id.clone(), String::new(), reply.clone()));
+        present_edit_with_cache(&scene, &mut seen, "alice", &id, &mut reply, frame,
+            || Some(json!({"editor_light_resets": frame - 9})));
+        assert_eq!(reply["world_cache"]["editor_light_resets"], frame - 9);
+    }
+    let mut retry = json!({"replayed":true});
+    present_edit_with_cache(&scene, &mut seen, "alice", "10", &mut retry, 12,
+        || panic!("a replay must not resample the world cache"));
+    assert_eq!(retry["world_cache"]["editor_light_resets"], 1);
+    assert_eq!(retry["presented_frame"], 10);
 }
 
 pub(super) struct Session {
@@ -1586,7 +1634,10 @@ impl Session {
                 );
             }
             if let Command::Edit { actor, request, .. } = &p.request.command {
-                present_edit(&self.scene, &mut self.seen, actor, request, &mut p.data, frame);
+                present_edit_with_cache(&self.scene, &mut self.seen, actor, request, &mut p.data, frame, || {
+                    (offscreen && std::env::var("EO_EDITOR_CHECK").as_deref() == Ok("1"))
+                        .then(|| crate::flags::lumen::state(renderer)["world_cache"].take())
+                });
             } else {
                 p.data["presented_frame"] = json!(frame);
                 p.data["presented_revision"] = json!(self.scene.revision());

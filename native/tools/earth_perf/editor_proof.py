@@ -284,7 +284,10 @@ def inspect(live, report):
             raise ValueError("Wrong editor session")
         if patch is not None and reply.get("applied") != (expected if expected is not None else patch):
             raise ValueError("Editor changed a different field")
-        trace.append({k: reply[k] for k in ("actor", "change", "applied", "presented_frame", "revision")})
+        row = {k: reply[k] for k in ("actor", "change", "applied", "presented_frame", "revision")}
+        if "world_cache" in reply:
+            row.update(world_cache=reply["world_cache"], presented_revision=reply["presented_revision"])
+        trace.append(row)
         return reply["change"]
 
     def capture(name, page, expected=None):
