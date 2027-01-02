@@ -11,6 +11,7 @@ import time
 from . import store, tasks
 
 FILE = "editor-work.json"
+PAGE_SIZE = 64
 
 
 def snapshot(db, repo, now):
@@ -22,24 +23,51 @@ def snapshot(db, repo, now):
             "WHERE repo=? AND action NOT IN ('seed','add') ORDER BY seq DESC LIMIT 32",
             (repo,)).fetchall()
     # Keep busy work and review failures visible even with a large catalogue.
-    priority = {"active": 0, "review": 1, "blocked": 2, "expired": 3, "ready": 4, "waiting": 5}
-    rows.sort(key=lambda r: (priority.get(r["state"], 6), -r["seq"]))
-    selected = []
-    for r in rows[:512]:
+    priority = {"active": 0, "review": 1, "blocked": 2, "ready": 3,
+                "available": 4, "expired": 5, "waiting": 6}
+    rows.sort(key=lambda r: (priority.get(r["state"], 7), -r["seq"]))
+    selected, counts, assignments = [], {}, {}
+    for r in rows:
+        state, actor = r["state"], r["assignee"] or ""
+        counts[state] = counts.get(state, 0) + 1
+        if state == "active" and actor.startswith("mcp-"):
+            current = assignments.setdefault(actor, [])
+            if len(current) < 8:
+                current.append(r["id"])
         files = [p for lease in r["leases"] for kind, p in lease["writes"] if kind == "file"]
         selected.append(dict(id=r["id"][:48], title=r["title"][:128], state=r["state"],
                              actor=(r["assignee"] or "")[:80], seq=r["seq"], stamp=r["stamp"],
                              note=(r["note"] or r["goal"])[:250], files=[s[:120] for s in files[:3]],
                              count=len(files), waits=r["waiting"][:6]))
     return dict(version=1, time=now, total=len(rows), tasks=selected,
+                counts=counts, assignments=assignments, latest_seq=max((r["seq"] for r in rows), default=0),
                 activity=[dict(seq=r["seq"], task=r["task"], actor=r["actor"][:80],
                                action=r["action"], note=r["note"][:250], stamp=r["stamp"])
                           for r in activity])
 
 
 def publish(home, payload):
-    dest = Path(home) / FILE
-    fd, tmp = tempfile.mkstemp(dir=home, prefix=".editor-work-")
+    """Publish complete pages before the index. Readers reject a mixed generation."""
+    home = Path(home)
+    rows = payload["tasks"]
+    if len(rows) > PAGE_SIZE:
+        for start in range(PAGE_SIZE, len(rows), PAGE_SIZE):
+            page = start // PAGE_SIZE
+            _replace(home / f"editor-work-{page}.json",
+                     dict(version=1, time=payload["time"], total=len(rows), page=page,
+                          tasks=rows[start:start + PAGE_SIZE]))
+        payload = dict(payload, tasks=rows[:PAGE_SIZE], page_size=PAGE_SIZE,
+                       task_pages={r["id"]: i // PAGE_SIZE for i, r in enumerate(rows)})
+    _replace(home / FILE, payload)
+    # The supervisor owns these numbered pages. Never follow a private feed link.
+    for path in home.glob("editor-work-*.json"):
+        page = path.stem.removeprefix("editor-work-")
+        if page.isdecimal() and int(page) * PAGE_SIZE >= len(rows):
+            path.unlink(missing_ok=True)
+
+
+def _replace(dest, payload):
+    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=".editor-work-")
     try:
         with os.fdopen(fd, "w") as out:
             json.dump(payload, out, ensure_ascii=False, allow_nan=False, separators=(",", ":"))

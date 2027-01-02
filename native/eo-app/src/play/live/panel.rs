@@ -461,7 +461,9 @@ impl Session {
     /// live flag matching the selected prefix (all of them by default).
     fn page_len(&self, idx: usize) -> usize {
         let base = PAGES[idx].1.len();
-        if PAGES[idx].0 == "Renderer" {
+        if PAGES[idx].0 == "Tasks" {
+            usize::from(self.work.has_pages())
+        } else if PAGES[idx].0 == "Renderer" {
             base + self.drawer.launch.len()
         } else if PAGES[idx].0 == "Flags" {
             base + crate::flags::matching(&self.drawer.flag_prefix()).len()
@@ -679,6 +681,7 @@ impl Session {
                 }
                 PointerAction::Row { page, index, side, intent } => {
                     if self.drawer.page(&self.scene) != Some(page)
+                        || (PAGES[page].0 == "Tasks" && !self.work.accepts_pointer())
                         || self.drawer.intent(&self.scene, &self.properties, page) != intent
                     {
                         let reason = "Selection changed. Choose again.";
@@ -696,7 +699,13 @@ impl Session {
                         }
                     }
                     if index >= self.page_len(page) {
-                        if index < self.rows(page).len() { self.drawer.row = index; }
+                        let count = self.rows(page).len();
+                        if index < count {
+                            self.drawer.row = index;
+                            if PAGES[page].0 == "Tasks" {
+                                self.work.select(index, count);
+                            }
+                        }
                         continue;
                     }
                     self.drawer.row = index;
@@ -781,7 +790,20 @@ impl Session {
             ),
             ArrowUp | ArrowDown => {
                 let count = self.rows(idx).len();
-                self.drawer.row = cycle(self.drawer.row, count, diff);
+                if PAGES[idx].0 == "Tasks" {
+                    let current = self.work.selected_row(count).unwrap_or(self.drawer.row);
+                    self.drawer.row = cycle(current, count, diff);
+                    self.work.select(self.drawer.row, count);
+                } else {
+                    self.drawer.row = cycle(self.drawer.row, count, diff);
+                }
+                return Ok(());
+            }
+            _ if PAGES[idx].0 == "Tasks" => {
+                if self.work.has_pages() && matches!(key, ArrowLeft | ArrowRight | Enter) {
+                    self.work.turn(diff);
+                    self.drawer.row = 0;
+                }
                 return Ok(());
             }
             _ if PAGES[idx].0 == "Logs" => {
@@ -1047,7 +1069,7 @@ impl Session {
             "Technology" => self.diagnostics.features(),
             "Renderer" => return self.drawer.launch.rows(),
             "Lumen coverage" => return self.coverage.rows(),
-            "Tasks" => self.work.rows(false),
+            "Tasks" => return self.work.rows(false),
             "Activity" => self.work.rows(true),
             "Errors" => self.diagnostics.errors(),
             "Properties" => return self.properties.rows(),
@@ -1216,12 +1238,21 @@ impl eo_ui::photo::EditorProject for Session {
 
     fn editor_panel(&mut self) -> Option<PhotoPanel> {
         self.drawer.displayed = None;
-        let idx = self.drawer.page(&self.scene)?;
+        let page = self.drawer.page(&self.scene);
+        self.work.present_tasks(page.is_some_and(|idx| PAGES[idx].0 == "Tasks"));
+        let idx = page?;
         if PAGES[idx].0 == "Lumen coverage" {
             self.coverage.retain_revision(self.scene.version);
         }
         self.drawer.displayed = Some(self.drawer.intent(&self.scene, &self.properties, idx));
         let rows = self.rows(idx);
+        if PAGES[idx].0 == "Tasks" {
+            if let Some(row) = self.work.selected_row(rows.len()) {
+                self.drawer.row = row;
+            } else if self.drawer.row >= rows.len() {
+                self.drawer.row = 0;
+            }
+        }
         if self.drawer.row >= rows.len() {
             match PAGES[idx].0 {
                 "Objects" | "Logs" => self.drawer.row = 0,
