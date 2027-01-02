@@ -3130,6 +3130,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
                 let excess_b = max(ao4_v.rgb - min(ao4_v.rgb, vec3<f32>(b_cap)), vec3<f32>(0.0));
                 let diff_v = g.s.albedo * (1.0 - g.s.metal);
                 c = vec4<f32>(max(c.rgb - excess_b * diff_v * coat_atten_aaa * (1.0 - lk_fog_out), vec3<f32>(0.0)), c.a);
+                // cl:proof if (any((excess_b > vec3f(0.)) & (c.rgb < cl_base * cl_scale))) { cl_submitted = false; }
             }
             if (night_w > 0.01 && (g.m.flags & AG_M_PAINT) != 0u) {
                 let gloss_p = 1.0 - clamp(max(sky_coat_rough, 0.06) * 2.4, 0.0, 0.85);
@@ -3138,6 +3139,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
             let spec_cap = mix(18.0, 5.5, night_w) / max(look.key.w, 0.15);
             let cl = lk_luma(c.rgb);
             if (cl > spec_cap) {
+                // cl:proof if (any(cl_base * cl_scale > vec3f(0.))) { cl_submitted = false; }
                 c = vec4<f32>(c.rgb * (spec_cap * (1.0 + 0.35 * log(cl / spec_cap)) / max(cl, 1e-5)), c.a);
             }
         }
@@ -3150,8 +3152,12 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:CAR_DAY_GLASS+
     let cg_direct = ag_dg_direct(g, c.rgb - cg_fog, (1.0 - ag_car_fog(in.world, g.m)) * select(vec3<f32>(1.0), ag_cf_cabin, car.fx.y > 0.0));
     let cg_sun = ag_dg_sun;
+    // A capped sun estimate can contain part of the lamp. In that case
+    // its contribution cannot be reported as a scaled diffuse term.
+    // cl:proof if (cg_sun > 0.0 && any((cl_base * cl_scale > vec3f(0.)) & (c.rgb - cg_fog - cl_base * cl_scale < cg_direct))) { cl_submitted = false; }
 // sf:end
 // sf:CAR_GLASS+
+    // cl:proof if (car_on) { cl_base *= max(car.cg, 0.0); }
     c = select(c, select(vec4<f32>(cg_fog + (c.rgb - cg_fog) * car.cg, c.a), vec4<f32>(0.0), car.cg < 0.0), car_on & (car.cg != 1.0));
 // sf:CAR_DAY_GLASS+
     car.cg = ag_dg_traced(car.cg);
@@ -3264,6 +3270,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         let q = rail_agent.rot;
         let turn = select(q, vec4<f32>(-q.z, q.w, q.x, -q.y), reaching > 0.0);
         c = vec4<f32>(mix(c.rgb, ag_dg_person(lit_g, c.rgb, roof, share, turn), in_cabin), c.a);
+        // cl:proof cl_base *= 1.0 - in_cabin + in_cabin * share.x * (1.0 - ag_dg_seat_day());
         if (skyu.spare.r > 0.0 && distance(look.cam_pos.xyz, in.world) < 2.0) {
             // (the cluster's and screen's light at arm's length: 2 lux on what faces them, ahead of one seated and a
             // little below. The backs of the hands on the wheel look at the driver, away from it, and take the 6 %
@@ -6425,7 +6432,9 @@ fn ag_dg_person(g: AgSurf, c: vec3<f32>, roof: vec3<f32>, share: vec2<f32>, rot:
     let lit = c - fog;
     let windows = mix(lit * share.x, ag_dg_openings(g, rot) * kept * AG_DG_PERSON_LIFT, ag_dg_seat_day());
     let bounce = ag_dg_bounce(g, roof, share.x * AG_CG_OPEN_SHARE / AG_CG_SEAT_OPEN) * kept * AG_DG_PERSON_FILL;
-    return fog + ag_dg_direct(g, lit, vec3<f32>(1.0 - lk_fog_out)) * share.y + windows + bounce;
+    let direct = ag_dg_direct(g, lit, vec3<f32>(1.0 - lk_fog_out));
+    // cl:proof if (share.y > 0.0 && any((cl_base * cl_scale > vec3f(0.)) & (lit - cl_base * cl_scale < direct))) { cl_submitted = false; }
+    return fog + direct * share.y + windows + bounce;
 }
 // sf:end
 
@@ -6783,6 +6792,11 @@ fn ag_dg_car_lamp(cg: f32, forward: bool) -> f32 {
 fn ag_dg_adapt(lit: vec3f, own: vec3f, through: vec3f, seat_day: f32) -> vec3f {
     let lifted = lit + max(lit - own, vec3f(0.0)) * ag_dg_lift(seat_day);
     let window = through * (AG_CG_SEAT_SKY * seat_day);
+    // If removing the lamp would hit the minimum, a single gain does
+    // not describe this sample. Keep a genuine zero lamp measurable.
+    // cl:proof let cl_unlit = max(lit - own - cl_base * cl_scale, vec3f(0.)) * (1.0 + ag_dg_lift(seat_day));
+    // cl:proof if (any((cl_base * cl_scale > vec3f(0.)) & (cl_unlit < window))) { cl_submitted = false; }
+    // cl:proof cl_base *= 1.0 + ag_dg_lift(seat_day);
     return lifted + max(window - max(lifted - own, vec3f(0.0)), vec3f(0.0));
 }
 
@@ -6876,6 +6890,7 @@ fn ag_cf_light(c: vec4<f32>, k: AgCar, world: vec3<f32>, local: vec3<f32>, g: Ag
     if (k.fx.y > 0.0) {
         let ff = look.fog_color.xyz * ag_car_fog(world, g.m);
         o = vec4<f32>((o.rgb - ff) * ag_cf_cabin + ff, o.a);
+        // cl:proof cl_base *= ag_cf_cabin;
     }
     let l = look.key_dir.xyz;
     if (k.fx.z > 0.0) {

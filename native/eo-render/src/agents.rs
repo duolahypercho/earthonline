@@ -7216,6 +7216,104 @@ fn panel_test(seat_day: f32, floor_light: f32, shadow: f32) -> vec3f {{
     }
 
     #[test]
+    fn clustered_reference_keeps_the_car_and_passenger_light_that_reaches_the_eye() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::wgsl_cpu::{Shader, V};
+        let f = ShaderFeatures {
+            car_materials: true, car_finish: true, physical_materials: true,
+            rt_gi: true, rt_reflect: true, rt_shadows: true,
+            ..ShaderFeatures::NONE
+        };
+        let reference = |person| {
+            let mut src = super::with_seated_light(true, || super::with_car_look(true, false, || with_shader_features(f, || {
+                let raw = if person {
+                    let people = super::people_source(f, super::people_shading_wgsl(), false, true, false);
+                    super::people_opaque_receiver_source(&people, "AgOut", "ag_shade(in)")
+                } else {
+                    let cars = super::physical_materials_test_source().replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+                    super::opaque_receiver_source(&cars, "AgOut", "ag_shade(in)")
+                };
+                crate::light_samples::clustered::instrument(raw, 3)
+            })));
+            // Replay one actual operand through the same receiver and colour
+            // blocks used in the instrumented draw. The source has no other light.
+            let body = if person {
+                let at = src.find("c = vec4<f32>(mix(c.rgb, ag_dg_person(").unwrap();
+                let seat = src[at..].split_once("if (skyu.spare.r").unwrap().0;
+                format!(r#"
+    var lit_g: AgSurf;
+    let share = ag_dg_seat();
+    let roof = vec3f(0.);
+    let turn = vec4f(0., 0., 0., 1.);
+    let in_cabin = amount;
+    {seat}
+    return c.rgb;"#)
+            } else {
+                let glass = src.split_once("let cg_sun = ag_dg_sun;").unwrap().1.split_once("car.cg = ag_dg_traced(car.cg);").unwrap().0;
+                format!(r#"
+    var car: AgCar;
+    car.cg = amount;
+    car.fx.y = 1.;
+    let car_on = true;
+    var g: AgSurf;
+    ag_cf_cabin = tint;
+    c = ag_cf_light(c, car, vec3f(0.), vec3f(0.), g, 1.);
+    let cg_fog = vec3f(0.);
+    let cg_direct = vec3f(0.);
+    let cg_sun = 0.;
+    {glass}
+    return ag_dg_adapt(c.rgb, vec3f(0.), vec3f(minimum), day);"#)
+            };
+            src.push_str(&format!(r#"
+fn cabin_reference(amount: f32, tint: vec3f, day: f32, minimum: f32, eligible: bool) -> vec3f {{
+    cl_base = vec3f(0.);
+    cl_terms = 0u;
+    cl_scale = 0.5;
+    cl_inside = true;
+    cl_submitted = true;
+    let power = vec3f(2., 1., 0.5);
+    let diffuse = cl_operand(vec3f(1.), power, false, eligible);
+    var c = vec4f(diffuse * power * cl_scale, 1.);
+    {body}
+}}
+"#));
+            crate::cache_visibility_test::validate(&src);
+            let mut s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap());
+            if person {
+                for name in ["ag_dg_direct", "ag_dg_bounce", "ag_dg_openings"] {
+                    s.stub(name, V::vec(&[0.; 3]));
+                }
+            } else {
+                s.stub("ag_car_fog", V::F(0.));
+            }
+            s
+        };
+        let check = |s: &Shader, amount, tint: [f32; 3], day, minimum, eligible, accepted| {
+            let lit = s.call("cabin_reference", vec![V::F(amount), V::vec(&tint), V::F(day), V::F(minimum), V::B(eligible)]).unwrap().floats();
+            let read = |name| s.load(&s.global(name));
+            assert_eq!(read("cl_terms"), V::U(u32::from(eligible)));
+            assert_eq!(read("cl_submitted"), V::B(accepted));
+            if accepted {
+                for (sample, actual) in read("cl_base").floats().into_iter().zip(lit) {
+                    let want = if eligible { actual } else { 0. };
+                    assert!((sample * read("cl_scale").f() - want).abs() < 1e-6, "amount={amount}, day={day}, tint={tint:?}");
+                }
+            }
+        };
+        let car = reference(false);
+        check(&car, 1., [1.; 3], 0., 0., true, true);
+        check(&car, 0.6, [1., 0., 0.5], 1., 0., true, true);
+        check(&car, 0., [1.; 3], 0., 0., true, true);
+        check(&car, 0.6, [1.; 3], 1., 0.1, true, false);
+        check(&car, 1., [1.; 3], 0., 0., false, true);
+        let mut person = reference(true);
+        for (amount, day) in [(0., 0.), (0.5, 0.5), (1., 0.), (1., 1.)] {
+            person.stub("ag_dg_seat_day", V::F(day));
+            check(&person, amount, [1.; 3], day, 0., true, true);
+        }
+    }
+
+    #[test]
     fn car_receiver_diffuse_has_one_source_even_when_lamp_blocked() {
         use crate::look::{ShaderFeatures, with_shader_features};
         let coverage = with_shader_features(ShaderFeatures { garage_lights: true, ..ShaderFeatures::NONE },
