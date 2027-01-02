@@ -39,6 +39,25 @@ pub(super) struct Shape {
 }
 
 impl Shape {
+    /// Translate only the incoming ranges. The stored identity stays in
+    /// final arena coordinates so a different upload cannot claim it.
+    pub(super) fn uploaded(
+        o: &GpuObject, base: crate::authored::ArenaBase, vertices: &[Vertex], indices: &[u32],
+    ) -> Option<Self> {
+        let local = GpuObject {
+            first_index: o.first_index.checked_sub(base.index)?,
+            base_vertex: i32::try_from(u32::try_from(o.base_vertex).ok()?.checked_sub(base.vertex)?).ok()?,
+            ..*o
+        };
+        let mut fitted = shape(&local, vertices, indices)?;
+        fitted.of = *o;
+        Some(fitted)
+    }
+
+    pub(super) fn matches_upload(&self, o: &GpuObject) -> bool {
+        self.of == *o
+    }
+
     /// Whether the record still draws the geometry these boxes are of.
     fn made_from(&self, o: &GpuObject) -> bool {
         (self.of.min, self.of.max, self.of.first_index, self.of.index_count, self.of.base_vertex) == (o.min, o.max, o.first_index, o.index_count, o.base_vertex)
@@ -102,10 +121,10 @@ fn find(parent: &mut [u32], mut a: u32) -> u32 {
 /// where its triangles are not in these arrays.
 pub(super) fn shape(o: &GpuObject, vertices: &[Vertex], indices: &[u32]) -> Option<Shape> {
     let span: f32 = (0..3).map(|k| (o.max[k] - o.min[k]).powi(2)).sum();
-    if span < SMALL_M * SMALL_M {
+    if !span.is_finite() || span < SMALL_M * SMALL_M || !o.index_count.is_multiple_of(3) {
         return None;
     }
-    let range = indices.get(o.first_index as usize..(o.first_index + o.index_count) as usize)?;
+    let range = indices.get(o.first_index as usize..o.first_index.checked_add(o.index_count)? as usize)?;
     // the corners' places, welded to a millimetre
     let (mut by_index, mut by_place, mut places, mut parent) = (HashMap::new(), HashMap::new(), vec![], vec![]);
     let mut triangles = Vec::with_capacity(range.len() / 3);
@@ -116,6 +135,7 @@ pub(super) fn shape(o: &GpuObject, vertices: &[Vertex], indices: &[u32]) -> Opti
                 Some(&id) => id,
                 None => {
                     let pos = vertices.get(usize::try_from(i64::from(o.base_vertex) + i64::from(i)).ok()?)?.pos;
+                    if !pos.into_iter().all(f32::is_finite) { return None; }
                     let new = places.len() as u32;
                     let id = *by_place.entry(pos.map(|c| (c * 1000.0).round() as i64)).or_insert(new);
                     if id == new {

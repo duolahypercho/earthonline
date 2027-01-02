@@ -278,6 +278,61 @@ fn a_long_pane_at_an_angle_is_keyed_by_its_glass() {
     assert_eq!(seen_from(&mut boxes, [-4.0, 1.0, -4.0]), [2, 1, 0]);
 }
 
+#[test]
+fn streamed_glass_uses_the_uploaded_plane_only_after_the_matching_finish() {
+    let (mut v, mut i) = (vec![], vec![]);
+    let base = ArenaBase { vertex: 700, index: 400, object: 1 };
+    let mut window = solid(&mut v, &mut i, &[wall([-10., 10.], [10., -10.])]);
+    let mut lamp = solid(&mut v, &mut i, &[wall([-1.2, -0.8], [-0.8, -1.2])]);
+    let mut behind = solid(&mut v, &mut i, &[wall([0.8, 1.2], [1.2, 0.8])]);
+    for o in [&mut window, &mut lamp, &mut behind] {
+        o.first_index += base.index;
+        o.base_vertex += base.vertex as i32;
+    }
+    let rows = [window, lamp, behind];
+    let bytes = bytemuck::cast_slice(&rows);
+    let empty = object(ObjectKind::Model, false, 0, 0.);
+    let mut panes = Panes::new(&[empty; 4], &materials(), 1);
+    let eye = [-4., 1., -4.];
+    panes.queue_model(base, &rows, &v, &i);
+    assert!(seen_from(&mut panes, eye).is_empty());
+    panes.cancel_model(base.object);
+    panes.write(SIZE, bytes);
+    assert_eq!(seen_from(&mut panes, eye), [3, 2, 1], "box fallback after cancellation");
+
+    panes.queue_model(base, &rows, &v, &i);
+    assert_eq!(seen_from(&mut panes, eye), [3, 2, 1], "queued geometry is not resident");
+    panes.write(SIZE, bytes);
+    assert_eq!(seen_from(&mut panes, eye), [3, 1, 2]);
+    assert_eq!(seen_from(&mut panes, [4., 1., 4.]), [2, 1, 3]);
+    assert!(panes.pending_shapes.is_empty());
+
+    // Equal bounds and arena offsets are insufficient proof of identity.
+    panes.queue_model(base, &rows, &v, &i);
+    let replaced = [GpuObject { lod_group: 12, ..window }, lamp, behind];
+    panes.write(SIZE, bytemuck::cast_slice(&replaced));
+    assert!(panes.shapes[0].is_none());
+    panes.write(SIZE, bytes);
+    assert_eq!(seen_from(&mut panes, eye), [3, 2, 1]);
+
+    // Reject incomplete and non-finite local streams. A new valid model
+    // can take the slot again. Returning it to ordinary geometry retires it.
+    panes.queue_model(base, &rows, &v, &i[..2]);
+    assert!(panes.pending_shapes.is_empty());
+    let mut invalid = v.clone();
+    invalid[0].pos[0] = f32::NAN;
+    panes.queue_model(base, &rows, &invalid, &i);
+    panes.write(SIZE, bytes);
+    assert!(panes.shapes[0].is_none());
+    panes.queue_model(base, &rows, &v, &i);
+    panes.write(SIZE, bytes);
+    assert_eq!(seen_from(&mut panes, eye), [3, 1, 2]);
+    panes.queue_model(base, &[empty; 3], &v, &i);
+    panes.write(SIZE, bytemuck::cast_slice(&[empty; 3]));
+    assert!(panes.shapes.iter().all(Option::is_none));
+    assert!(panes.pending_shapes.is_empty());
+}
+
 /// All a hall's windows in one object: the eye is inside its box, and its panes are far.
 #[test]
 fn an_object_of_several_panes_is_as_near_as_its_nearest_one() {

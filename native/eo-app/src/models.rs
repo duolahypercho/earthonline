@@ -2945,6 +2945,10 @@ impl ModelRuntime {
                         if let Some(draw) = &renderer.cluster_draw {
                             draw.queue_model_for_scene(base_o, &mut up, base_v, base_i, renderer.rt_scene());
                         }
+                        renderer.queue_model_panes(
+                            ArenaBase { object: base_o, vertex: base_v, index: base_i },
+                            &up.objects, &up.vertices, &up.indices,
+                        );
                         // The camera has already checked its worker signatures.
                         // Ordinary clips can still observe a requested placement.
                         let tracked = self.tracked_uploads.contains(&b.id);
@@ -3398,6 +3402,7 @@ impl ModelRuntime {
                 self.residency.cancelled += 1;
                 let b = &set.buildings[i];
                 let object = self.bases.models.object + b.slot.object_offset;
+                renderer.cancel_model_panes(object);
                 renderer.retire_secondary_model(object, self.tracked_uploads.contains(&b.id));
                 if let Some(draw) = &renderer.cluster_draw {
                     draw.remove_model_from_scene(&ctx.queue, object, renderer.rt_scene());

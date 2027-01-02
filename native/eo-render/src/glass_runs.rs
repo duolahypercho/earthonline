@@ -25,7 +25,7 @@
 //!
 //! (`--sealed-rooms`, `sealed_rooms.rs`) A plain pane of a `Model` object whose box lies wholly
 //! in a room that seals sun and sky takes a third shader.
-use crate::authored::{F_BLEND, F_GLASS, F_THIN_GLASS, F_UV0_MAPS, F_VERTEX_COLOUR};
+use crate::authored::{ArenaBase, F_BLEND, F_GLASS, F_THIN_GLASS, F_UV0_MAPS, F_VERTEX_COLOUR};
 use crate::draw_ranges::VOLATILE_FRAMES;
 use crate::interior_volumes::InteriorVolume;
 use crate::live_game::CityRecipe;
@@ -94,6 +94,13 @@ pub(crate) fn source(src: &str) -> String {
     )
 }
 
+/// Only oriented boxes survive the upload. The model's object-table
+/// finish write commits them after the last vertex and index copy.
+struct PendingShapes {
+    bytes: usize,
+    rows: Vec<(usize, order::Shape)>,
+}
+
 /// The see-through objects as the GPU's table has them.
 struct Panes {
     /// The table's first object that can be see-through; `objects` starts there.
@@ -111,6 +118,7 @@ struct Panes {
     until: Vec<u32>,
     /// By object from `first` on: its boxes where its world box does not do (`order::shape`).
     shapes: Vec<Option<order::Shape>>,
+    pending_shapes: BTreeMap<u64, PendingShapes>,
     /// The panes in the order of their places, each with its key: kept, so that the next sort
     /// starts from it.
     ranked: Vec<(f32, u32)>,
@@ -176,6 +184,7 @@ impl Panes {
             frame: 1,
             until,
             shapes,
+            pending_shapes: BTreeMap::new(),
             ranked: vec![],
             staged: BTreeMap::new(),
             unsure: Default::default(),
@@ -194,6 +203,25 @@ impl Panes {
         for (o, shape) in self.objects.iter().zip(&mut self.shapes) {
             *shape = is_pane(o).then(|| order::shape(o, vertices, indices)).flatten();
         }
+    }
+
+    fn queue_model(&mut self, base: ArenaBase, objects: &[GpuObject], vertices: &[Vertex], indices: &[u32]) {
+        let offset = u64::from(base.object) * size_of::<GpuObject>() as u64;
+        self.pending_shapes.remove(&offset);
+        let mut rows = Vec::new();
+        for (i, o) in objects.iter().enumerate().filter(|(_, o)| is_pane(o)) {
+            let Some(row) = (base.object as usize + i).checked_sub(self.first) else { continue };
+            if row < self.shapes.len() && let Some(shape) = order::Shape::uploaded(o, base, vertices, indices) {
+                rows.push((row, shape));
+            }
+        }
+        if !rows.is_empty() {
+            self.pending_shapes.insert(offset, PendingShapes { bytes: std::mem::size_of_val(objects), rows });
+        }
+    }
+
+    fn cancel_model(&mut self, object: u32) {
+        self.pending_shapes.remove(&(u64::from(object) * size_of::<GpuObject>() as u64));
     }
 
     /// Puts the panes in the order for `eye` and the frustum `planes`; true when a pane's place
@@ -253,6 +281,18 @@ impl Panes {
         let from = (offset as usize).max(base);
         let to = (offset as usize + data.len()).min(base + table.len());
         table[from - base..to - base].copy_from_slice(&data[from - offset as usize..to - offset as usize]);
+        // An arena slot may be reused with the same addresses and bounds.
+        // Never reuse its previous planes on a replacement record.
+        self.shapes[touched.clone()].fill(None);
+        if let Some(pending) = self.pending_shapes.remove(&offset)
+            && pending.bytes == data.len()
+        {
+            for (row, shape) in pending.rows {
+                if shape.matches_upload(&self.objects[row]) {
+                    self.shapes[row] = Some(shape);
+                }
+            }
+        }
         self.sorted_for = None; // a box may have moved
         self.staged.retain(|i, _| !touched.contains(i));
         self.keep(touched, self.frame + VOLATILE_FRAMES);
@@ -267,6 +307,7 @@ impl Panes {
         let touched = self.touched(offset, data.len());
         let size = size_of::<GpuObject>();
         for i in touched.clone() {
+            self.shapes[i] = None; // an uncommitted copy has no verified planes
             let start = (self.first + i) * size;
             let (from, to) = ((offset as usize).max(start), (offset as usize + data.len()).min(start + size));
             let held = self.staged.entry(i).or_insert(self.objects[i]);
@@ -707,6 +748,20 @@ impl GlassRuns {
 }
 
 impl crate::Renderer {
+    /// Use the same fitted glass as startup geometry. Call before the
+    /// model's complete object write while its CPU geometry is available.
+    pub fn queue_model_panes(&self, base: ArenaBase, objects: &[GpuObject], vertices: &[Vertex], indices: &[u32]) {
+        if let Some(g) = &self.glass_runs {
+            g.panes.lock().unwrap().queue_model(base, objects, vertices, indices);
+        }
+    }
+
+    pub fn cancel_model_panes(&self, object: u32) {
+        if let Some(g) = &self.glass_runs {
+            g.panes.lock().unwrap().cancel_model(object);
+        }
+    }
+
     /// (`--glass-by-material`) what the see-through pass's own shaders did last; `null` without them
     pub fn glass_runs_status(&self) -> serde_json::Value {
         self.glass_runs.as_ref().map_or(serde_json::Value::Null, GlassRuns::status)

@@ -4140,6 +4140,10 @@ impl Renderer {
         }
         self.forget_placed(vertex_at as u64 * std::mem::size_of::<Vertex>() as u64, std::mem::size_of_val(vertices) as u64);
         self.shadow_write("model upload", true);
+        self.queue_model_panes(
+            authored::ArenaBase { vertex: vertex_at, index: index_at, object: object_at },
+            objects, vertices, indices,
+        );
         queue.write_buffer(&self.vertex_buf, vertex_at as u64 * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(vertices));
         queue.write_buffer(&self.index_buf, index_at as u64 * 4, bytemuck::cast_slice(indices));
         for k in 0..self.multiplier {
