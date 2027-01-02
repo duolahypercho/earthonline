@@ -875,12 +875,15 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     if (id.y == 2u || id.y == 4u) { skyu.flags.x = LU_BIT; }
     if (id.y == 3u) { skyu.spare.w = 0.; }
     // The first ten rows use unit light at nadir. Off-axis rows cross
-    // the four lamp shapes with three optics weights and three atlas tags.
+    // the four shapes with three optics weights. Cover mapped and
+    // transitioning lamps before and after atlas assignment, plus
+    // unrelated slots and floor codes with the same fractional parts.
     let oblique = id.y >= 10u;
     let sample_id = max(id.y, 10u) - 10u;
     let form = sample_id % 4u;
     let tag = array<f32,10>(.25,.25,.25,.25,.25,-.75,1.25,0.,-1.,1.);
-    let pad = select(tag[min(id.y,9u)], array<f32,3>(-.75,1.25,1.)[sample_id / 12u], oblique);
+    let slots = array<f32,10>(-.75, .25, 1.25, -.625, .375, 1.375, 1., 1.5, -1023.75, -1023.625);
+    let pad = select(tag[min(id.y,9u)], slots[sample_id / 12u], oblique);
     skyu.lamps.x = select(0., .5 * f32((sample_id / 4u) % 3u), oblique);
     skyu.atmo.y = -.2;
     look.sun.y = skyu.atmo.y;
@@ -902,8 +905,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     let spots = &receiver[receiver.find("} else if (li.kind >= 2u) {").unwrap()..];
     let spots = spots.split_once("if (SF_CAR_LAMPS").unwrap().0;
     let gates = [
-        (cobra, "if (fract(li.pad) == 0.25) { shape *= 1. - sky_street_pool.w; }"),
-        (spots, "if (fract(li.pad) == 0.25) { share = 1. - sky_street_pool.w; }"),
+        (cobra, "if (li.pad >= -1.0 && (fract(li.pad) == 0.25 || fract(li.pad) == 0.375)) { shape *= 1. - sky_street_pool.w; }"),
+        (spots, "if (li.pad >= -1.0 && (fract(li.pad) == 0.25 || fract(li.pad) == 0.375)) { share = 1. - sky_street_pool.w; }"),
     ];
     assert_eq!(local.matches("1. - sky_street_pool.w").count(), if enabled { 2 } else { 0 });
     for (branch, guard) in gates {
@@ -930,13 +933,13 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 #[test]
 fn source_response_gpu_street_pool_handoff_weights() {
     for on in [false, true] {
-        let Some(rows) = read_grid(source_pool_fixture(on), 33, 10 + 3 * 3 * 4) else { return };
+        let Some(rows) = read_grid(source_pool_fixture(on), 33, 10 + 10 * 3 * 4) else { return };
         let (rows, oblique) = rows.split_at(10 * 33);
-        assert_eq!(oblique.len(), 3 * 3 * 4 * 33);
+        assert_eq!(oblique.len(), 10 * 3 * 4 * 33);
         for (i, row) in oblique.iter().enumerate() {
             let lamp = i / 33;
             let optics = ((lamp / 4) % 3) as f32 * 0.5;
-            let tagged = lamp / 12 != 2;
+            let tagged = lamp / 12 < 6;
             // At cos(theta)=.75 the cone is half open, the batwing gain
             // is 1 + 1.5 * (1 - .75^2). The tilted spot is on its own axis.
             let batwing = 1.65625;
