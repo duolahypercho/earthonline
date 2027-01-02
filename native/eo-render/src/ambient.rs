@@ -27,10 +27,9 @@
 //!
 //! With the ground bounce (`LightingOptions::ground_bounce_on`) the levels
 //! also hold the open ground's share of the lower hemisphere
-//! (ambient_bake.rs `Spec::ground`): the volume's depth doubles, the second
-//! half holding each level's ground layers in the same order (so the shader
-//! reads them half the texture's depth further), each tile written as two
-//! parts (sky, then ground: its two halves, by byte offset). `Look.lx[0]`
+//! (ambient_bake.rs `Spec::ground`). One write per tile carries sky, optional
+//! ground and the directional links used by both. Each level occupies one
+//! contiguous slab in mip zero. Mip one still belongs to vehicles. `Look.lx[0]`
 //! y z w carry the sunlit ground's exitance from the sun (eo-look
 //! `bounce::sun_exitance`; zero while the bounce is off). The citywide plane
 //! holds no ground: past the levels there is no bounce.
@@ -56,7 +55,7 @@ use std::time::Instant;
 /// (`PROBE_DEFER_UPLOAD_BYTES`), so the volume alone never defers it.
 pub const UPLOAD_BUDGET: u64 = 1_000_000;
 /// The staging buffer the writes land in before `encode` copies them: room
-/// for a frame's budget and the largest single write (one 2 m tile, 768 KiB).
+/// for a frame's budget and the largest single write (one 2 m tile, 896 KiB).
 pub const STAGING_BYTES: u64 = 2 << 20;
 /// A level re-centres once the camera is this far past the half tile round
 /// its ring's middle corner (hysteresis, metres).
@@ -334,8 +333,8 @@ struct BakeCtx {
 /// Convert a baked/cached Rgba16Float volume tile payload into Rgba8Snorm
 /// (4 B/texel instead of 8 B/texel). Every ambient-volume channel `(a0, ax, ay, az)`
 /// and `(g0, gx, gy, gz)` is mathematically bounded in `[-1, 1]` (ambient_bake.rs
-/// `coefficients` / `ground_coefficients`), so `Rgba8Snorm` halves 3D texture
-/// footprint and trilinear bandwidth with zero WGSL unpack cost and <0.004 max error.
+/// `coefficients` / `ground_coefficients`). The link codes are exact multiples
+/// of 1/127 before f16 rounding and return to the same integer on upload.
 pub(crate) fn f16_rgba_to_snorm8(src: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(src.len() / 2);
     for ch in src.chunks_exact(2) {
@@ -364,14 +363,12 @@ impl BakeCtx {
         match r {
             Req::Tile { level, at } => {
                 let (lv, spec, key) = (self.levels[level as usize], &self.specs[level as usize], &self.keys[level as usize]);
-                // layers in the payload: the sky's, and the ground's after them.
-                let parts = if spec.ground { 2 } else { 1 };
-                let (c, l) = (lv.cells() as u32, (bake::LAYERS * parts) as u32);
+                let (c, l) = (lv.cells() as u32, bake::volume_depth(spec.ground) as u32);
                 let x0 = at.0 as f64 * bake::TILE_M;
                 let z0 = at.1 as f64 * bake::TILE_M;
                 if self.map.misses([x0, z0, x0 + bake::TILE_M, z0 + bake::TILE_M]) {
                     // off the city's plane: open sky (and ground), nothing to bake or keep.
-                    return Done { req: r, payload: f16_rgba_to_snorm8(&bake::volume_payload(&Block::open(c as usize, bake::LAYERS, spec.ground))), plane_box: (0, 0, 0, 0), cached: true, ms: 0.0 };
+                    return Done { req: r, payload: f16_rgba_to_snorm8(&bake::volume_tile(&Block::open(c as usize, bake::LAYERS, spec.ground))), plane_box: (0, 0, 0, 0), cached: true, ms: 0.0 };
                 }
                 let path = self.cache_dir.as_ref().map(|d| bake::cache_path(d, key, at));
                 if let Some(p) = &path {
@@ -379,7 +376,7 @@ impl BakeCtx {
                         return Done { req: r, payload: f16_rgba_to_snorm8(&payload), plane_box: (0, 0, 0, 0), cached: true, ms: t.elapsed().as_secs_f64() * 1e3 };
                     }
                 }
-                let payload = bake::volume_payload(&bake::bake(&self.scene, spec, x0, z0));
+                let payload = bake::volume_tile(&bake::bake(&self.scene, spec, x0, z0));
                 if let Some(p) = &path {
                     bake::write_atomic(p, &bake::encode_cache(at, c, l, &payload));
                 }
@@ -704,9 +701,7 @@ impl AmbientGpu {
         if levels.is_empty() || self.res.get().is_some() {
             return 0;
         }
-        // the ground bounce's open ground in the levels (the volume's second half).
         let open_ground = look.options.lighting.ground_bounce_on();
-        let parts = if open_ground { 2 } else { 1 };
         let t0 = Instant::now();
         // the plane over the buildings' bounds (and the reach round them).
         let bounds = inputs.bounds().unwrap_or([-bake::TILE_M, -bake::TILE_M, bake::TILE_M, bake::TILE_M]);
@@ -716,7 +711,7 @@ impl AmbientGpu {
         }
         let d = &ctx.device;
         let n = levels[0].texels() as u32;
-        let depth = (levels.len() * bake::LAYERS * parts) as u32;
+        let depth = (levels.len() * bake::volume_depth(open_ground)) as u32;
         let overlay = vehicles::requested(ctx, look);
         let tex = |label: &str, size: wgpu::Extent3d, dimension: wgpu::TextureDimension, format: wgpu::TextureFormat| {
             d.create_texture(&wgpu::TextureDescriptor {
@@ -921,7 +916,7 @@ impl AmbientGpu {
             st.stats.vehicle_active = false;
             st.stats.vehicle_window_valid = self.vehicles.get().map(|_| vehicles::window(cam.eye).is_some());
             let plane_cell = vehicle.unwrap_or(if st.plane_ready { bake::PLANE_CELL_M as f32 } else { 0.0 });
-            let inv_depth = 1.0 / (r.levels.len() * bake::LAYERS * if r.ground { 2 } else { 1 }) as f32;
+            let inv_depth = 1.0 / (r.levels.len() * bake::volume_depth(r.ground)) as f32;
             renderer.look.set_lighting_params(LX_AMBIENT, &[[far[0], far[1], near[0], near[1]], [r.map.min[0] as f32, r.map.min[1] as f32, plane_cell, inv_depth]]);
         };
         if st.frozen {
@@ -972,16 +967,7 @@ impl AmbientGpu {
                     }
                     st.tiles[l].insert(at, TileState::Uploading);
                     let target = Target::AmbientVolume { level, x: at.0 as i16, z: at.1 as i16 };
-                    let mut sky = done.payload;
-                    // with the ground: two writes (the sky's half, then the ground's at its byte offset),
-                    // so a frame's upload stays within the budget (a 2 m tile's halves are 768 KiB each).
-                    let writes = if r.ground {
-                        let half = sky.len() / 2;
-                        let g = sky.split_off(half);
-                        vec![Write { target, offset: 0, data: Data::Bytes(sky) }, Write { target, offset: half as u64, data: Data::Bytes(g) }]
-                    } else {
-                        vec![Write { target, offset: 0, data: Data::Bytes(sky) }]
-                    };
+                    let writes = vec![Write { target, offset: 0, data: Data::Bytes(done.payload) }];
                     st.uploads.push(Job::new(tile_tag(l, at), writes, vec![]));
                 }
                 Req::Plane { at } => {
@@ -1155,12 +1141,10 @@ impl AmbientGpu {
     /// One upload (`Renderer::write` for `Target::AmbientVolume` and
     /// `Target::AmbientPlane`): the bytes go into the staging buffer and the
     /// copy into the texture is recorded for `encode`. Rows of 256 bytes or
-    /// more (a 4 m tile's 32 texels, the plane's whole rows); a write that does
+    /// more (a 2 m tile's 64 texels, the plane's whole rows); a write that does
     /// not fit the staging buffer, or whose rows are not 256-byte multiples,
-    /// is written straight into the texture. A tile comes as its sky part
-    /// (`offset` 0) and, with the ground bounce, its ground part (`offset` the
-    /// sky part's bytes), each a whole box of layers.
-    pub fn write(&self, queue: &wgpu::Queue, target: Target, _offset: u64, data: &[u8]) {
+    /// is written straight into the texture. A volume tile is one box.
+    pub fn write(&self, queue: &wgpu::Queue, target: Target, offset: u64, data: &[u8]) {
         let Some(r) = self.res.get() else { return };
         let (volume, origin, size) = match target {
             Target::AmbientVolume { level, x, z } => {
@@ -1168,14 +1152,9 @@ impl AmbientGpu {
                 let c = lv.cells() as u32;
                 let ring = lv.ring as i32;
                 let (sx, sz) = ((x as i32).rem_euclid(ring) as u32 * c, (z as i32).rem_euclid(ring) as u32 * c);
-                // the sky's part at offset 0, the ground's (the tile's second half) in the volume's second half.
-                let part_bytes = c as u64 * c as u64 * bake::LAYERS as u64 * 4;
-                let slab = match _offset {
-                    0 => lv.slab,
-                    o if r.ground && o == part_bytes => r.levels.len() + lv.slab,
-                    _ => return,
-                };
-                (true, [sx, sz, (slab * bake::LAYERS) as u32], [c, c, bake::LAYERS as u32])
+                if offset != 0 { return; }
+                let depth = bake::volume_depth(r.ground) as u32;
+                (true, [sx, sz, lv.slab as u32 * depth], [c, c, depth])
             }
             Target::AmbientPlane { x, z, w, h } => (false, [x as u32, z as u32, 0], [w as u32, h as u32, 1]),
             _ => return,

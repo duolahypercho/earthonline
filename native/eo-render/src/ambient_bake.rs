@@ -60,7 +60,8 @@ use std::sync::Arc;
 /// long unsampled spans and clips the nearest ground to thin walls.
 /// Version 7 keeps the spatial filter on the same side of those walls.
 /// Version 8 respects terrain rims and the absence of a surface in openings.
-pub const BAKE_VERSION: u32 = 8;
+/// Version 9 carries the same blocked links through live interpolation.
+pub const BAKE_VERSION: u32 = 9;
 /// The bake's own source: its digest is part of the cache key, so a change
 /// to the bake code bakes into a new folder.
 pub const BAKE_SOURCE: &str = include_str!("ambient_bake.rs");
@@ -571,13 +572,15 @@ pub struct Block {
     pub layers: usize,
     pub c: Vec<[f32; 4]>,
     pub g: Vec<[f32; 4]>,
+    /// Row-major neighbours, skipping the centre. Empty means all clear.
+    links: Vec<u8>,
 }
 
 impl Block {
     /// The open sky (and, with `ground`, open ground) everywhere.
     pub fn open(cells: usize, layers: usize, ground: bool) -> Self {
         let n = cells * cells * layers;
-        Self { cells, layers, c: vec![OPEN; n], g: if ground { vec![OPEN_GROUND; n] } else { vec![] } }
+        Self { cells, layers, c: vec![OPEN; n], g: if ground { vec![OPEN_GROUND; n] } else { vec![] }, links: vec![] }
     }
 
     pub fn at(&self, x: usize, z: usize, layer: usize) -> [f32; 4] {
@@ -1532,17 +1535,16 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
     // the inside filled from the open: rings of neighbours, then from above.
     let mut filled: Vec<bool> = inside.iter().map(|b| !b).collect();
     fill(&mut vals, &mut filled, na, lay, OPEN);
-    let crop = |v: &[[f32; 4]]| {
+    fn crop<T: Copy>(v: &[T], n: usize, na: usize, lay: usize) -> Vec<T> {
         let mut c = Vec::with_capacity(n * n * lay);
         for k in 0..lay {
             for j in 0..n {
-                for i in 0..n {
-                    c.push(v[idx(i + APRON, j + APRON, k)]);
-                }
+                let start = (k * na + j + APRON) * na + APRON;
+                c.extend_from_slice(&v[start..start + n]);
             }
         }
         c
-    };
+    }
     let mut g = vec![];
     if ground {
         let mut gv = tent(&gvals, &inside, &barriers, na, lay);
@@ -1562,9 +1564,18 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
             }
         }
         fill(&mut gv, &mut gfilled, na, lay, OPEN_GROUND);
-        g = crop(&gv);
+        g = crop(&gv, n, na, lay);
     }
-    Block { cells: n, layers: lay, c: crop(&vals), g }
+    // Crop after testing the apron so an edge retains links into the next
+    // tile. Bit four represents the centre and is never a barrier.
+    let links = if barriers.is_empty() {
+        vec![]
+    } else {
+        crop(&barriers, n, na, lay).into_iter()
+            .map(|bits| ((bits & 15) | ((bits >> 1) & 240)) as u8)
+            .collect()
+    };
+    Block { cells: n, layers: lay, c: crop(&vals, n, na, lay), g, links }
 }
 
 /// Relative positions in a 3 x 3 tent. The centre bit always stays clear.
@@ -1751,7 +1762,7 @@ pub fn f16_value(b: u16) -> f32 {
     }
 }
 
-/// A volume block as the 3D texture takes it: Rgba16Float `(a0, ax, ay, az)`,
+/// The coefficient portion of a cache tile: Rgba16Float `(a0, ax, ay, az)`,
 /// layer, then z, then x; with the ground baked, its layers `(g0, gx, gy, gz)`
 /// follow in the same order (the second half of the bytes).
 pub fn volume_payload(b: &Block) -> Vec<u8> {
@@ -1759,6 +1770,41 @@ pub fn volume_payload(b: &Block) -> Vec<u8> {
     for v in b.c.iter().chain(&b.g) {
         for x in v {
             out.extend_from_slice(&f16_bits(*x).to_le_bytes());
+        }
+    }
+    out
+}
+
+/// One level in mip zero. Keep sky, optional ground and the shared link
+/// masks together, so replacing a ring slot cannot publish mixed owners.
+pub(super) const fn volume_depth(ground: bool) -> usize {
+    LAYERS * (if ground { 2 } else { 1 }) + LAYERS.div_ceil(3)
+}
+
+/// Rgba8Snorm has 127 positive codes. Each mask uses seven bits of
+/// R/G/B and one bit of A. The usual f16 cache to SNORM conversion preserves
+/// these codes, including the topmost diagonal. See amb_link_mask in WGSL.
+pub(super) fn volume_tile(b: &Block) -> Vec<u8> {
+    assert_eq!(b.layers, LAYERS);
+    let cells = b.cells * b.cells;
+    let mut out = volume_payload(b);
+    let size = volume_depth(!b.g.is_empty()) * cells * 8;
+    if b.links.is_empty() {
+        out.resize(size, 0);
+        return out;
+    }
+    assert_eq!(b.links.len(), cells * LAYERS);
+    out.reserve(size - out.len());
+    for group in b.links.chunks(3 * cells) {
+        for cell in 0..cells {
+            let mut codes = [0u8; 4];
+            for (lane, layer) in group.chunks_exact(cells).enumerate() {
+                codes[lane] = layer[cell] & 127;
+                codes[3] |= (layer[cell] >> 7) << lane;
+            }
+            for code in codes {
+                out.extend_from_slice(&f16_bits(f32::from(code) / 127.).to_le_bytes());
+            }
         }
     }
     out
@@ -2142,8 +2188,7 @@ mod tests {
         assert!(k0 != k1 && k1 != k2 && k2 != k3);
     }
 
-    #[test]
-    fn lumen_heightfield_rim_stops_low_filter_links_but_keeps_clear_layers() {
+    fn terrain_rim() -> Scene {
         let mut cut = opening();
         cut.min = [-64., -64.];
         cut.max = [16., 64.];
@@ -2151,9 +2196,15 @@ mod tests {
         let (ground, _) = with_terrain_cuts(Arc::new(FlatGround(16.)), [0; 32], &[cut], 2.);
         let map = PlaneMap { min: [-256.; 2], w: 64, h: 64 };
         let reference = GroundRef::sample(map, ground.as_ref(), 1);
+        Scene::new(vec![], vec![], ground, Arc::new(reference))
+    }
+
+    #[test]
+    fn lumen_heightfield_rim_stops_low_filter_links_but_keeps_clear_layers() {
+        let scene = terrain_rim();
         let spec = Spec { cells: 8, heights: vec![1., 40.], ..Spec::volume(4.).with_ground(true) };
         let mut barriers = [0; 128];
-        terrain_links(&mut barriers, ground.as_ref(), &reference, &spec, [0., 0.], 8);
+        terrain_links(&mut barriers, scene.ground.as_ref(), &scene.ground_ref, &spec, [0., 0.], 8);
         // Illuminate just the bank. The tent has three neighbours beyond
         // the lip in either direction, carrying a quarter of its weight.
         let values: Vec<_> = (0..128).map(|i| if i % 8 < 4 { [0.; 4] } else { [1.; 4] }).collect();
@@ -2166,8 +2217,13 @@ mod tests {
 
         // A tile boundary through the cut must produce exactly the same
         // sky and ground coefficients as a single bake on both banks.
-        let scene = Scene::new(vec![], vec![], ground, Arc::new(reference));
         let full = bake(&scene, &spec, 0., 0.);
+        // Row-major links without the centre. The low probes block the
+        // entire opposite column, including the +x/+z diagonal (bit 7).
+        assert_eq!(full.links[3 * 8 + 3], 0b1001_0100);
+        assert_eq!(full.links[3 * 8 + 4], 0b0010_1001);
+        assert_eq!(full.links[64 + 3 * 8 + 3], 0);
+        assert_eq!(full.links[64 + 3 * 8 + 4], 0);
         assert!(visibility(full.at(3, 3, 0), UP) < visibility(full.at(4, 3, 0), UP));
         assert!(visibility(full.at(3, 3, 1), UP) > 0.99);
         for offset in [0, 4] {
@@ -2176,6 +2232,7 @@ mod tests {
                 for x in 0..4 {
                     assert_eq!(full.at(x + offset, 3, k), half.at(x, 3, k));
                     assert_eq!(full.ground_at(x + offset, 3, k), half.ground_at(x, 3, k));
+                    assert_eq!(full.links[(k * 8 + 3) * 8 + x + offset], half.links[(k * 4 + 3) * 4 + x]);
                 }
             }
         }
@@ -2253,6 +2310,39 @@ mod tests {
     }
 
     #[test]
+    fn lumen_heightfield_link_payload_roundtrips_all_codes_and_rejects_v8() {
+        for (ground, depth) in [(false, 32), (true, 56)] {
+            assert_eq!(volume_depth(ground), depth);
+            assert!((64 * 64 * depth * 4) as u64 <= crate::ambient::UPLOAD_BUDGET);
+            let mut block = Block::open(16, LAYERS, ground);
+            let first = if ground { 2 * LAYERS } else { LAYERS };
+            let open = volume_tile(&block);
+            assert_eq!(open.len(), 256 * depth * 8);
+            assert!(open[first * 256 * 8..].iter().all(|v| *v == 0));
+            // Distinguish the three layers sharing a texel and all 256
+            // possible directional masks in each layer.
+            block.links = (0..256 * LAYERS).map(|i| (i + i / 256 * 37) as u8).collect();
+            let bytes = volume_tile(&block);
+            let mut file = encode_cache((-1, 2), 16, depth as u32, &bytes);
+            let payload = decode_cache(&file, (-1, 2), 16, depth as u32).unwrap();
+            assert_eq!(payload, bytes);
+            let upload = crate::ambient::f16_rgba_to_snorm8(&payload);
+            for (i, &mask) in block.links.iter().enumerate() {
+                let layer = i / 256;
+                let lane = layer % 3;
+                let base = ((first + layer / 3) * 256 + i % 256) * 4;
+                let high = (upload[base + 3] >> lane) & 1;
+                assert_eq!(upload[base + lane] | (high << 7), mask);
+            }
+            // A valid checksum and matching extent cannot authorize a stale bake.
+            file[4..8].copy_from_slice(&8u32.to_le_bytes());
+            let (data, hash) = file.split_at_mut(32 + bytes.len());
+            hash.copy_from_slice(&Sha256::digest(&*data));
+            assert!(decode_cache(&file, (-1, 2), 16, depth as u32).is_none());
+        }
+    }
+
+    #[test]
     #[ignore = "requires a real GPU device without ray queries enabled"]
     fn lumen_software_wall_gpu_reads_real_bake_on_a_non_query_device() {
         read_baked_lighting(BakeCase::Wall);
@@ -2271,16 +2361,46 @@ mod tests {
         read_baked_lighting(BakeCase::Close);
     }
 
+    #[test]
+    #[ignore = "requires a real GPU device without ray queries enabled"]
+    fn lumen_heightfield_gpu_rejects_cross_rim_sky_and_ground_at_ring_seam() {
+        read_baked_lighting(BakeCase::Rim);
+        read_baked_lighting(BakeCase::RimSky);
+    }
+
     #[derive(Clone, Copy, Debug, PartialEq)]
-    enum BakeCase { Wall, Terrain, Long, Close }
+    enum BakeCase { Wall, Terrain, Long, Close, Rim, RimSky }
+
+    // Use the real cut's links with unit contrast in opposite directions
+    // for sky and ground. Slab one moves the same boundary to the ring seam.
+    fn rim_payload(spec: &Spec, opened: bool) -> Vec<u8> {
+        let mut block = if opened {
+            Block::open(spec.cells, LAYERS, spec.ground)
+        } else {
+            bake(&terrain_rim(), spec, 0., 0.)
+        };
+        for i in 0..block.c.len() {
+            let value = if i % 8 < 4 { 0. } else { 1. };
+            block.c[i] = [value; 4];
+            if spec.ground { block.g[i] = [1. - value; 4]; }
+        }
+        let mut bytes = volume_tile(&block);
+        for row in block.c.chunks_exact_mut(8).chain(block.g.chunks_exact_mut(8)) {
+            row.rotate_left(4);
+        }
+        for row in block.links.chunks_exact_mut(8) { row.rotate_left(4); }
+        bytes.extend(volume_tile(&block));
+        bytes
+    }
 
     fn read_baked_lighting(case: BakeCase) {
         let snorm = case != BakeCase::Wall;
+        let rim = matches!(case, BakeCase::Rim | BakeCase::RimSky);
         use wgpu::BufferUsages as B;
         let opts = crate::GpuOptions::default();
         let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
             Ok(ctx) => ctx,
-            Err(e) if e.to_string().contains("no GPU adapter") => {
+            Err(e) if !rim && e.to_string().contains("no GPU adapter") => {
                 eprintln!("SKIP: {e}");
                 return;
             }
@@ -2290,9 +2410,11 @@ mod tests {
         let queries = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
         assert!(!ctx.ray_query && !ctx.device.features().contains(queries));
         let (d,q) = (&ctx.device, &ctx.queue);
-        let spec = Spec { cells: 8, ..Spec::volume(4.).with_ground(true) };
+        let spec = Spec { cells: 8, ..Spec::volume(4.).with_ground(case != BakeCase::RimSky) };
+        let depth = if rim { 2 * volume_depth(spec.ground) }
+            else if snorm { volume_depth(spec.ground) } else { 2 * LAYERS };
         let dimensions = wgpu::Extent3d {
-            width: spec.cells as u32, height: spec.cells as u32, depth_or_array_layers: 2 * LAYERS as u32,
+            width: spec.cells as u32, height: spec.cells as u32, depth_or_array_layers: depth as u32,
         };
         let volume = d.create_texture(&wgpu::TextureDescriptor {
             label: None, size: dimensions, mip_level_count: 1, sample_count: 1,
@@ -2303,6 +2425,7 @@ mod tests {
             view_formats: &[],
         });
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat, address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
@@ -2316,7 +2439,8 @@ mod tests {
         }
         for (code,name) in [
             (include_str!("look_common.wgsl"),"lk_smooth"),
-            (ambient.as_str(),"amb_layer"), (&ambient,"amb_level"), (&ambient,"amb_ground_level"), (&ambient,"amb_vis")
+            (ambient.as_str(),"amb_layer"), (&ambient,"amb_link_mask"), (&ambient,"amb_link_plane"),
+            (&ambient,"amb_linked_sample"), (&ambient,"amb_level"), (&ambient,"amb_ground_level"), (&ambient,"amb_vis")
         ] {
             let start = &code[code.find(&format!("fn {name}(")).unwrap()..];
             src.push_str(&start[..start.find("\n}").unwrap()+2]);
@@ -2334,16 +2458,29 @@ var<private> look: Params;
 @group(0) @binding(0) var lx_ambient_volume:texture_3d<f32>;
 @group(0) @binding(1) var sky_rep:sampler;
 @group(0) @binding(2) var<storage,read_write> samples:array<vec4f>;
+"#;
+        src += if rim { r#"
+@compute @workgroup_size(4)
+fn read_wall(@builtin(local_invocation_index) side:u32) {
+    look.lx[11].w = 1.0 / f32(textureDimensions(lx_ambient_volume, 0).z);
+    let slab = side / 2u;
+    let pos = vec2f(select(15., 17., (side & 1u) == 1u) - 16. * f32(slab), 15.);
+    samples[side] = vec4f(amb_level(pos, 1., slab, 4., 90.).x,
+                          amb_ground_level(pos, 1., slab, 4., 90.).x,
+                          amb_level(pos, 35., slab, 4., 90.).x,
+                          amb_ground_level(pos, 35., slab, 4., 90.).x);
+}
+"# } else { r#"
 @compute @workgroup_size(2)
 fn read_wall(@builtin(local_invocation_index) side:u32) {
-    look.lx[11].w = .5 / f32(AMB_LAYERS);
+    look.lx[11].w = 1.0 / f32(textureDimensions(lx_ambient_volume, 0).z);
     let pos = vec2f(select(6.,26.,side==1u),14.);
     let n = WALL_N * select(1., -1., side == 1u);
     let sky = amb_level(pos,1.,0u,4.,40.);
     let ground = amb_ground_level(pos,1.,0u,4.,40.);
     samples[side] = vec4f(amb_vis(sky,n),amb_vis(sky,-n),amb_vis(ground,n),amb_vis(ground,-n));
 }
-"#;
+"# };
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None, source: wgpu::ShaderSource::Wgsl(src.into()),
         });
@@ -2352,7 +2489,7 @@ fn read_wall(@builtin(local_invocation_index) side:u32) {
             compilation_options: Default::default(), cache: None,
         });
         let output = d.create_buffer(&wgpu::BufferDescriptor {
-            label: None, size: 32, usage: B::STORAGE | B::COPY_SRC, mapped_at_creation: false,
+            label: None, size: if rim { 64 } else { 32 }, usage: B::STORAGE | B::COPY_SRC, mapped_at_creation: false,
         });
         let view = volume.create_view(&Default::default());
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2366,16 +2503,22 @@ fn read_wall(@builtin(local_invocation_index) side:u32) {
         let mut cliff = Vec::new();
         for opened in [false,true] {
             let x = if opened {300.25} else {15.25};
-            let city = match case {
-                BakeCase::Terrain => if opened {terrain(&[opening()])} else {terrain(&[])},
-                BakeCase::Wall => scene(vec![Prism { ring: rect(x,-138.,x+0.05,172.), top: 32. }], vec![]),
-                BakeCase::Long | BakeCase::Close if opened => scene(vec![], vec![]),
-                BakeCase::Long => scene(vec![long_diagonal()], vec![]),
-                BakeCase::Close => scene(close_walls(), vec![]),
+            let bytes = if rim {
+                rim_payload(&spec, opened)
+            } else {
+                let city = match case {
+                    BakeCase::Terrain => if opened {terrain(&[opening()])} else {terrain(&[])},
+                    BakeCase::Wall => scene(vec![Prism { ring: rect(x,-138.,x+0.05,172.), top: 32. }], vec![]),
+                    BakeCase::Long | BakeCase::Close if opened => scene(vec![], vec![]),
+                    BakeCase::Long => scene(vec![long_diagonal()], vec![]),
+                    BakeCase::Close => scene(close_walls(), vec![]),
+                    BakeCase::Rim | BakeCase::RimSky => unreachable!(),
+                };
+                let block = bake(&city, &spec, 0., 0.);
+                // The original f16 fixture also covers the legacy layout.
+                if snorm { volume_tile(&block) } else { volume_payload(&block) }
             };
-            let block = bake(&city,&spec,0.,0.);
-            let bytes = volume_payload(&block);
-            assert_eq!(bytes.len(), spec.cells * spec.cells * LAYERS * 16);
+            assert_eq!(bytes.len(), spec.cells * spec.cells * depth * 8);
             let (bytes,pitch) = if snorm {
                 (crate::ambient::f16_rgba_to_snorm8(&bytes),4)
             } else {(bytes,8)};
@@ -2392,6 +2535,21 @@ fn read_wall(@builtin(local_invocation_index) side:u32) {
             q.submit([enc.finish()]);
             let got = crate::rt_gi::lumen::speed::gpu::waves::read_buffer(&ctx,&output);
             let rows = bytemuck::pod_collect_to_vec::<u8,[f32;4]>(&got);
+            if rim {
+                assert_eq!(rows.len(), 4);
+                for (index, row) in rows.iter().enumerate() {
+                    let right = index % 2 == 1;
+                    let clear = if right { 0.75 } else { 0.25 };
+                    let low = if opened { clear } else if right { 1. } else { 0. };
+                    let ground = |value: f32| if spec.ground { 1. - value } else { 0. };
+                    let expected = [low, ground(low), clear, ground(clear)];
+                    for (got, want) in row.iter().zip(expected) {
+                        assert!((*got - want).abs() <= 1. / 127.,
+                            "{case:?}, opened={opened}, sample {index}: {row:?}, expected {expected:?}");
+                    }
+                }
+                continue;
+            }
             if matches!(case, BakeCase::Long | BakeCase::Close) {
                 eprintln!("software wall {case:?}, query device={}, snorm {} B, opening={opened} {rows:?}",
                     ctx.ray_query, bytes.len());

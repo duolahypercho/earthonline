@@ -11,8 +11,8 @@
 //
 // Bindings (look_ext.wgsl): 13 the volume, AMB_VOLUME_TEXELS a side, a ring
 // of 128 m tiles per level read with the repeat sampler (sky_rep) straight
-// from world x and z, one slab of AMB_LAYERS terrain-following layers per
-// level; 14 the citywide plane, AMB_PLANE_TEXELS a side, (a0, ay, ground,
+// from world x and z. Each slab holds its sky, optional ground and shared
+// directional links. Binding 14 is the citywide plane, AMB_PLANE_TEXELS a side, (a0, ay, ground,
 // reach) at street level, read with the clamping sampler (lk_ao_samp).
 // Rows: look.lx[10] the far and near levels' resident rectangles (two tile
 // indices packed in each float), look.lx[11] the plane's corner (xy), its
@@ -75,12 +75,80 @@ fn amb_plane(xz: vec2<f32>) -> vec4<f32> {
     return p;
 }
 
+// Three layers per texel, with the top bit of each mask in alpha.
+// Only integer loads are valid here. See ambient_bake.rs volume_tile.
+fn amb_link_mask(codes: vec4u, layer: u32) -> u32 {
+    let lane = layer % 3u;
+    return codes[lane] | (((codes.w >> lane) & 1u) << 7u);
+}
+
+// Bilinear footprint about the nearest probe. Use only neighbours the
+// bake could reach from it on this layer, including diagonals. The centre
+// always contributes at least one quarter, so the result stays normalized.
+fn amb_link_plane(anchor: vec2i, offset: vec2f, z: u32, blocked: u32) -> vec4f {
+    let dir = select(vec2i(-1), vec2i(1), offset >= vec2f(0.0));
+    let a = abs(offset);
+    let n = vec2i(i32(AMB_VOLUME_TEXELS));
+    var sum = vec4f(0.0);
+    var total = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let step_xy = vec2u(i & 1u, i >> 1u) != vec2u(0u);
+        let delta = select(vec2i(0), dir, step_xy);
+        let index = u32((delta.y + 1) * 3 + delta.x + 1);
+        let bit = index - select(0u, 1u, index > 4u);
+        if (i != 0u && (blocked & (1u << bit)) != 0u) { continue; }
+        let q = select(vec2f(1.0) - a, a, step_xy);
+        let weight = q.x * q.y;
+        // textureLoad has no repeat sampler. Wrap both axes of the ring.
+        let at = (anchor + delta + n) % n;
+        sum += textureLoad(lx_ambient_volume, vec3i(at, i32(z)), 0) * weight;
+        total += weight;
+    }
+    return sum / total;
+}
+
+fn amb_linked_sample(uv: vec2f, layer: f32, slab: u32, ground: bool) -> vec4f {
+    let inv = look.lx[11].w;
+    let depth = u32(round(1.0 / max(inv, 0.000001)));
+    let masks = (AMB_LAYERS + 2u) / 3u;
+    let sky = AMB_LAYERS + masks;
+    let both = sky + AMB_LAYERS;
+    let has_ground = depth == both || depth == 2u * both;
+    if (!has_ground && depth != sky && depth != 2u * sky) {
+        // Legacy coefficient-only volumes keep all levels of each lobe together.
+        let w = (f32(slab * AMB_LAYERS) + layer + 0.5) * inv + select(0.0, 0.5, ground);
+        return textureSampleLevel(lx_ambient_volume, sky_rep, vec3f(uv, w), 0.0);
+    }
+    if (ground && !has_ground) { return vec4f(0.0); }
+    let stride = select(sky, both, has_ground);
+    let z = slab * stride + select(0u, AMB_LAYERS, ground);
+    let links = (slab + 1u) * stride - masks;
+    let p = uv * f32(AMB_VOLUME_TEXELS);
+    let anchor = vec2i(floor(p)) % vec2i(i32(AMB_VOLUME_TEXELS));
+    let lo = u32(layer);
+    let hi = u32(ceil(layer));
+    let codes = vec4u(round(textureLoad(lx_ambient_volume, vec3i(anchor, i32(links + lo / 3u)), 0) * 127.0));
+    var next_codes = codes;
+    if (hi / 3u != lo / 3u) {
+        next_codes = vec4u(round(textureLoad(lx_ambient_volume, vec3i(anchor, i32(links + hi / 3u)), 0) * 127.0));
+    }
+    let low = amb_link_mask(codes, lo);
+    let high = amb_link_mask(next_codes, hi);
+    if ((low | high) == 0u) {
+        let w = (f32(z) + layer + 0.5) * inv;
+        return textureSampleLevel(lx_ambient_volume, sky_rep, vec3f(uv, w), 0.0);
+    }
+    let offset = fract(p) - vec2f(0.5);
+    let a = amb_link_plane(anchor, offset, z + lo, low);
+    if (lo == hi) { return a; }
+    return mix(a, amb_link_plane(anchor, offset, z + hi, high), fract(layer));
+}
+
 // One level's visibility h metres over the ground (over the top layer, the
 // top layer eased to the open sky by the plane's reach).
 fn amb_level(xz: vec2<f32>, h: f32, slab: u32, cell: f32, reach: f32) -> vec4<f32> {
     let uv = fract(xz / (cell * f32(AMB_VOLUME_TEXELS)));
-    let w = (f32(slab * AMB_LAYERS) + amb_layer(h) + 0.5) * look.lx[11].w;
-    let s = textureSampleLevel(lx_ambient_volume, sky_rep, vec3<f32>(uv, w), 0.0);
+    let s = amb_linked_sample(uv, amb_layer(h), slab, false);
     return mix(s, AMB_OPEN, lk_smooth(AMB_TOP_C, max(reach, AMB_TOP_C + AMB_OPEN_RISE_M), h));
 }
 
@@ -136,8 +204,8 @@ fn amb_vis(c: vec4<f32>, d: vec3<f32>) -> f32 {
 }
 
 // The ground bounce (`LightingOptions::ground_bounce`, Full shaders only:
-// AMB_SHADER_LEVELS > 0). The levels then hold, half the volume's depth
-// further on, the open ground's share of the lower hemisphere (g0, gx, gy,
+// AMB_SHADER_LEVELS > 0). Each level then holds, after the sky layers,
+// the open ground's share of the lower hemisphere (g0, gx, gy,
 // gz) in the same form (ambient_bake.rs `Spec::ground`): the ground with
 // nothing over it, sunlit while the sun is up. look.lx[0].yzw is the sunlit
 // ground's exitance from the sun (eo-look `bounce::sun_exitance`; zero while
@@ -148,8 +216,7 @@ const AMB_OPEN_GROUND: vec4<f32> = vec4<f32>(0.5, 0.0, -0.5, 0.0);
 // to open ground as the sky eases to the open sky).
 fn amb_ground_level(xz: vec2<f32>, h: f32, slab: u32, cell: f32, reach: f32) -> vec4<f32> {
     let uv = fract(xz / (cell * f32(AMB_VOLUME_TEXELS)));
-    let w = (f32(slab * AMB_LAYERS) + amb_layer(h) + 0.5) * look.lx[11].w + 0.5;
-    let s = textureSampleLevel(lx_ambient_volume, sky_rep, vec3<f32>(uv, w), 0.0);
+    let s = amb_linked_sample(uv, amb_layer(h), slab, true);
     return mix(s, AMB_OPEN_GROUND, lk_smooth(AMB_TOP_C, max(reach, AMB_TOP_C + AMB_OPEN_RISE_M), h));
 }
 
