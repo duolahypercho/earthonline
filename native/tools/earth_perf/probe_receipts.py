@@ -178,7 +178,8 @@ def sampling(row, out, info, role, gi, full):
     check(data["gi_frame"] == gi, "Missing current wave trace")
     for key, name in (("guided", "guided"), ("adaptive", "adaptive"), ("filter", "spatial")):
         choice = data[key]
-        check(choice["requested"] is (name == role), f"Wrong {key} control")
+        check(choice["requested"] is (name == role) and type(choice["active"]) is bool
+              and (not choice["active"] or choice["requested"]), f"Wrong {key} control")
         if choice["active"] is not (name == role):
             info["gap"] = choice.get("reason") or f"incorrect {key} owner"
             return
@@ -222,10 +223,14 @@ def sampling(row, out, info, role, gi, full):
         return
     n, issued, even, shared, multi, cold = counts(
         plan, "probes rays even_rays shared_blocks cells_with_more_rays probes_without_last_frame")
+    # With culling explicitly disabled, pa_plan_all reads all 64 cells.
+    # Each shared block frees three rays. An extra cell takes three until
+    # eligible destinations run out (aim.wgsl::pa_make).
     check(count(plan["gi_frame"]) and n == probes and issued == rays and even == 64*n
           and plan["same_ray_count"] is (issued == even)
           and cold <= n and shared <= 16*(n-cold) and multi <= 64*(n-cold)
-          and (shared or (not multi and issued == even)), "Guided counts disagree with the current main grid")
+          and (shared or (not multi and issued == even))
+          and even - issued == 3*(shared - multi), "Guided counts disagree with the current main grid")
     info["plan"] = plan
 
 
@@ -272,8 +277,33 @@ def contrast(matches):
     return list(edges.values())
 
 
+def directions(evidence, reset):
+    """Compare the same main grid on this draw, independently of added child work."""
+    fixed = evidence["fixed"]["trace"]
+    plan = evidence["guided"]["plan"]
+    check(all((e["trace"]["tiles"], e["trace"]["probes"]) == (fixed["tiles"], fixed["probes"])
+              for e in evidence.values()) and plan["even_rays"] == fixed["rays"],
+          "Uniform probe grid differs from the fixed control")
+    if reset:
+        check(plan["probes_without_last_frame"] == fixed["probes"] and not plan["shared_blocks"]
+              and not plan["cells_with_more_rays"] and plan["same_ray_count"]
+              and plan["rays"] == fixed["rays"], "Guided history crossed a reset")
+    measured = {}
+    for name, entry in evidence.items():
+        trace = entry["trace"]
+        main, extra = trace["rays"], trace["child_rays"]
+        total = main + extra
+        measured[name] = dict(uniform_rays=main, child_probes=trace["child_probes"], child_rays=extra,
+                              total_rays=total, total_minus_fixed=total-fixed["rays"])
+    return dict(tiles=fixed["tiles"], probes=fixed["probes"], fixed_rays=fixed["rays"],
+                guided_even_rays=plan["even_rays"], guided_unused=plan["even_rays"]-plan["rays"],
+                measured=measured)
+
+
 def compare_clip(clips, control):
     """Intersect the control and every arm before crediting a change."""
+    expected = {"base": {"lite", "base"}, "fixed": {"adaptive", "fixed", "spatial", "guided"}}
+    check(control in expected and set(clips) == expected[control], "Wrong comparison roles")
     arms = [name for name in clips if name != control]
     draws, gaps, edges = [], [], []
     previous = None
@@ -289,6 +319,8 @@ def compare_clip(clips, control):
         check(all(d["view"] == base["view"] and d["uv"] == base["uv"] for d in group),
               "Unmatched receiver grid, lens or view")
         evidence = {name: d["probe_draw"] for name, d in by_name.items()}
+        check(all(evidence[name]["role"] == name and d["frame"] == frame for name, d in by_name.items()),
+              "Mismatched probe role or source tick")
         draw = dict(frame=frame, roles=evidence)
         draws.append(draw)
         if any(e["gap"] for e in evidence.values()):
@@ -308,6 +340,8 @@ def compare_clip(clips, control):
             if same_receiver(taps):
                 common.append(dict(zip(clips, taps)))
         draw.update(reset=jump, moving=motion, matched=len(common))
+        if control == "fixed":
+            draw["directions"] = directions(evidence, jump)
         if not common:
             gaps.append(f"frame {frame} has no common traced receiver")
             continue
@@ -322,9 +356,6 @@ def compare_clip(clips, control):
                 changed.add("lite")
             continue
         plan = evidence["guided"]["plan"]
-        if jump:
-            check(plan["probes_without_last_frame"] == plan["probes"] and not plan["shared_blocks"]
-                  and not plan["cells_with_more_rays"] and plan["same_ray_count"], "Guided history crossed a reset")
         # The child gather reuses a refused uniform cell. Its zero donor key
         # is shared with ordinary fallback, so keep counts and pixel effects separate.
         stencil = [m for m in common if m[control].get("probe_owned") and
@@ -355,6 +386,12 @@ def compare_clip(clips, control):
         if not moving or not resets or not recovered:
             gaps.append("need motion, a camera cut, fresh GI samples and resumed guidance on a stationary hold")
         result["recovered_frames"] = recovered
+        result["reset_checks"] = [dict(frame=d["frame"], matched_receivers=d["matched"],
+                                       uniform_probes=d["directions"]["probes"],
+                                       fixed_rays=d["directions"]["fixed_rays"],
+                                       guided_rays=d["directions"]["measured"]["guided"]["uniform_rays"],
+                                       adaptive_extra_rays=d["directions"]["measured"]["adaptive"]["child_rays"])
+                                  for d in draws if d.get("reset") and d["matched"]]
     return result
 
 
@@ -374,8 +411,10 @@ def compare(folder, against, arms):
         observations.extend(next(iter(clips.values())))
         comparisons.append(dict(name=spec["name"], **compare_clip(clips, control)))
     gaps = [row["name"] + " " + gap for row in comparisons for gap in row["gaps"]]
-    scope = ("Current uniform directions before the screen or hardware split. Child success and filter changes "
-             "are draw totals. Matched pixels measure filtered GI on the same uniform donors and refusals."
+    scope = ("Each draw compares the same uniform probe count to a fixed 64 directions per probe before the "
+             "screen or hardware split. Guidance can leave directions unused. Adaptive child rays are additional. "
+             "Child success and filter changes are draw totals. Matched pixels measure filtered GI on the same "
+             "uniform donors and refusals."
              if arms else
              "Filtered GI relative to receiver rays on the native field. Adjacent half-rate depth jumps above "
              "5% measure darker-side change and signed contrast, without an absolute reference for leakage.")

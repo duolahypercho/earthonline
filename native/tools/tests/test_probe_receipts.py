@@ -90,7 +90,7 @@ def fixture(folder, role):
         def route(on):
             return dict(requested=on, active=on, reason=None if on else "not requested")
         plan = dict(gi_frame=clock, rays=768, even_rays=768, probes=12, probes_without_last_frame=12 if reset else 1,
-                    same_ray_count=True, shared_blocks=0 if reset else 4, cells_with_more_rays=0 if reset else 5)
+                    same_ray_count=True, shared_blocks=0 if reset else 4, cells_with_more_rays=0 if reset else 4)
         info["probe_sampling"] = dict(gi_frame=clock if probing else None, waves=probing, guided=route(guided),
                                       adaptive=route(adaptive), filter=route(spatial), filter_mode=2 if spatial else 0,
                                       placements=dict(gi_frame=clock, refused=14, children=2) if adaptive else None,
@@ -217,6 +217,77 @@ class ProbeReceipts(unittest.TestCase):
         trace("guided")["rays"] += 1
         trace("adaptive")["child_receivers"] = 15
         self.assertIn("Child probes", self.gate(2))
+
+    def test_fixed_grid_must_match_each_role_on_motion_and_reset(self):
+        self.make("adaptive", "fixed", "spatial", "guided")
+        for role, doc in self.docs.items():
+            for tick in (1, 2):
+                with self.subTest(role=role, tick=tick):
+                    row = doc["frames"][tick]
+                    original = deepcopy(row)
+                    trace = row["lumen_evidence"]["surface_cache"]["counters"]["probe_trace"]
+                    trace.update(probes=11, rays=704)
+                    if role == "guided":
+                        plan = row["lumen"]["probe_sampling"]["guided_plan"]
+                        plan.update(probes=11, rays=704, even_rays=704, probes_without_last_frame=11 if tick == 1 else 1)
+                    self.assertIn("Uniform probe grid", self.gate(2))
+                    doc["frames"][tick] = original
+
+    def test_uniform_grid_can_change_across_a_cut_when_all_arms_agree(self):
+        self.make("adaptive", "fixed", "spatial", "guided")
+        for doc in self.docs.values():
+            row = doc["frames"][1]
+            row["lumen_evidence"]["surface_cache"]["counters"]["probe_trace"].update(probes=9, rays=576)
+        plan = self.docs["guided"]["frames"][1]["lumen"]["probe_sampling"]["guided_plan"]
+        plan.update(probes=9, probes_without_last_frame=9, rays=576, even_rays=576)
+        result = self.gate(0)["comparison"][0]
+        reset, = result["reset_checks"]
+        self.assertEqual(reset["frame"], 1)
+        self.assertEqual(reset["fixed_rays"], 576)
+        self.assertEqual(reset["guided_rays"], 576)
+        self.assertEqual(reset["adaptive_extra_rays"], 64)
+        self.assertGreater(reset["matched_receivers"], 0)
+        self.assertEqual(result["draws"][2]["directions"]["fixed_rays"], 768)
+
+    def test_guided_shortfall_and_child_cost_are_separate_from_the_fixed_control(self):
+        self.make("adaptive", "fixed", "spatial", "guided")
+        for tick, row in enumerate(self.docs["guided"]["frames"]):
+            if tick == 1:
+                continue
+            # Four shared blocks free twelve directions, but only three
+            # bright recipients can take extra samples on this draw.
+            plan = row["lumen"]["probe_sampling"]["guided_plan"]
+            plan.update(rays=765, same_ray_count=False, cells_with_more_rays=3)
+            row["lumen_evidence"]["surface_cache"]["counters"]["probe_trace"]["rays"] = 765
+        result = self.gate(0)["comparison"][0]
+        self.assertEqual(result["resets"], 1)
+        self.assertGreater(result["recovered_frames"], 0)
+        for tick, draw in enumerate(result["draws"]):
+            self.assertIs(draw["reset"], tick == 1)
+            counts = draw["directions"]
+            self.assertEqual((counts["tiles"], counts["probes"], counts["fixed_rays"]), (80, 12, 768))
+            self.assertEqual(counts["guided_even_rays"], 768)
+            self.assertEqual(counts["guided_unused"], 0 if tick == 1 else 3)
+            for role, m in counts["measured"].items():
+                self.assertEqual(m["uniform_rays"], 765 if role == "guided" and tick != 1 else 768)
+                self.assertEqual(m["child_rays"], 64 if role == "adaptive" else 0)
+                self.assertEqual(m["total_rays"], m["uniform_rays"] + m["child_rays"])
+                self.assertEqual(m["total_minus_fixed"], m["total_rays"] - 768)
+        # The trace and plan can agree yet claim an impossible number of
+        # reallocated slots under the unculled 2x2 sharing rule.
+        plan["cells_with_more_rays"] = 4
+        self.assertIn("Guided counts", self.gate(2))
+
+    def test_wrong_owner_cannot_hide_behind_matching_totals(self):
+        self.make("adaptive", "fixed", "spatial", "guided")
+        fixed = self.docs["fixed"]["frames"][1]
+        selected = fixed["lumen"]["probe_sampling"]["guided"]
+        selected.update(active=True, reason=None)
+        self.assertIn("Wrong guided control", self.gate(2))
+        selected.update(active=False, reason="not requested")
+        trace = fixed["lumen_evidence"]["surface_cache"]["counters"]["probe_trace"]
+        trace.update(child_attempts=1, child_elected=1, child_probes=1, child_rays=64, child_receivers=1)
+        self.assertIn("Impossible probe counts", self.gate(2))
 
     def test_no_child_response_no_guidance_or_no_positive_filter(self):
         self.make("adaptive", "fixed", "spatial", "guided")
