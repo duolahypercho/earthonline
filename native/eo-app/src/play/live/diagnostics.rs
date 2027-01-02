@@ -223,6 +223,36 @@ impl CameraSample {
     }
 }
 
+fn sun_page_reuse(pages: &Value) -> Option<PhotoRow> {
+    let reuse = &pages["retention"];
+    if !reuse.is_object() {
+        return None;
+    }
+    let current = pages["active"] == true && reuse["current_table"] == true;
+    let mode = if current {
+        if reuse["active"] == true { "Across views" } else { "Fixed view" }
+    } else if reuse["requested"] == true {
+        "Unavailable"
+    } else {
+        "Off"
+    };
+    let mut row = PhotoRow::new("Sun page reuse", mode.into(), None);
+    if current {
+        let layout = match pages["layout"].as_str() {
+            Some("clipmap") => "Clipmap",
+            Some("two_level") => "Two levels",
+            _ => "Static pages",
+        };
+        if let Some((kept, drawn)) = reuse["kept_last_frame"].as_u64().zip(reuse["redrawn_last_frame"].as_u64()) {
+            detail(&mut row, format!("{layout} · {kept} reused · {drawn} redrawn"));
+        }
+    }
+    if reuse["requested"] == true && let Some(reason) = reuse["fallback_reason"].as_str() {
+        detail(&mut row, reason.replace('_', " "));
+    }
+    Some(row)
+}
+
 fn virtual_shadows(s: &Value) -> PhotoRow {
     let mut row = state("Virtual shadows", &s["active"], &s["fallback_reason"]);
     for (part, total, unit) in [
@@ -376,6 +406,7 @@ fn features_at(v: &Value, survey: (u64, u64)) -> Vec<PhotoRow> {
         cutouts,
         direct_lighting(local),
     ];
+    out.extend(sun_page_reuse(&v["virtual_shadow_maps"]));
     camera_rows(n, camera, &mut out);
     let regional = &v["planet"]["clusters"];
     if regional.is_object() {
@@ -933,6 +964,28 @@ fn engine_dock_camera_history_refuses_foreign_missing_and_inconsistent_feedback(
     assert_eq!(rows(stale.clone()).iter().find(|r| r.label == "Camera feedback").unwrap().value, "Unverified");
     stale["source_frame"] = Value::Null;
     assert_eq!(rows(stale).iter().find(|r| r.label == "Camera feedback").unwrap().value, "Unknown frame");
+}
+
+#[test]
+fn engine_dock_sun_page_status_separates_fixed_reuse_from_camera_motion() {
+    let mut pages = json!({"active":true, "layout":"clipmap",
+        "retention":{"active":true, "requested":true, "current_table":true,
+                     "kept_last_frame":5, "redrawn_last_frame":3}});
+    let rows = features(&json!({"virtual_shadow_maps":pages.clone()}));
+    let row = rows.iter().find(|r| r.label == "Sun page reuse").unwrap();
+    assert_eq!(row.value, "Across views");
+    assert_eq!(row.note.as_deref(), Some("Clipmap · 5 reused · 3 redrawn"));
+    pages["retention"]["active"] = json!(false);
+    pages["retention"]["fallback_reason"] = json!("caster_bounds_unavailable");
+    let fixed = sun_page_reuse(&pages).unwrap();
+    assert_eq!(fixed.value, "Fixed view");
+    assert!(fixed.note.unwrap().contains("caster bounds unavailable"));
+    pages["active"] = json!(false);
+    pages["retention"]["fallback_reason"] = json!("no_current_c0");
+    let skipped = sun_page_reuse(&pages).unwrap();
+    assert_eq!(skipped.value, "Unavailable");
+    assert_eq!(skipped.note.as_deref(), Some("no current c0"));
+    assert!(sun_page_reuse(&Value::Null).is_none());
 }
 
 #[test]

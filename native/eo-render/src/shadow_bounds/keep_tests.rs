@@ -4,6 +4,73 @@
 use super::*;
 use bytemuck::Zeroable;
 
+#[test]
+fn sun_page_status_uses_the_current_table_and_preserves_lifetime_counts() {
+    use serde_json::json;
+
+    for (layout, key) in [("clipmap", "clipmap_table"), ("two_level", "c0_table")] {
+        let mut pages = json!({
+            "active":true, "layout":layout, "static_reuse":5, "static_redraws":3,
+            "totals":{"static_reuse":48, "static_redraws":32}
+        });
+        pages[key] = json!({"serial":31});
+        let status = retention_status(&pages, true, true, true, true);
+        assert_eq!(status["active"], true);
+        assert_eq!(status["current_table"], true);
+        assert!(status["fallback_reason"].is_null());
+        assert_eq!(status["kept_last_frame"], 5);
+        assert_eq!(status["redrawn_last_frame"], 3);
+
+        // Ordinary same-view reuse still works when movement retention is off.
+        let fixed = retention_status(&pages, true, false, true, false);
+        assert_eq!(fixed["asked"], true);
+        assert_eq!(fixed["requested"], false);
+        assert_eq!(fixed["active"], false);
+        assert_eq!(fixed["fallback_reason"], "disabled");
+        assert_eq!(fixed["kept_last_frame"], 5);
+        let waiting = retention_status(&pages, false, true, true, false);
+        assert_eq!(waiting["active"], false);
+        assert_eq!(waiting["fallback_reason"], "awaiting_view_update");
+        let missing = retention_status(&pages, false, true, false, false);
+        assert_eq!(missing["active"], false);
+        assert_eq!(missing["fallback_reason"], "caster_bounds_unavailable");
+
+        pages[key] = json!(null);
+        let pending = retention_status(&pages, true, true, true, true);
+        assert_eq!(pending["fallback_reason"], "awaiting_page_table");
+        assert_eq!(pending["active"], false);
+        assert_eq!(pending["kept_last_frame"], 0);
+        assert_eq!(pending["redrawn_last_frame"], 0);
+        assert_eq!(pending["kept_total"], 48);
+        assert_eq!(pending["redrawn_total"], 32);
+    }
+}
+
+#[test]
+fn sun_page_status_drops_the_previous_draw_on_invalidation_or_skip() {
+    use serde_json::json;
+
+    let off = retention_status(&json!({"active":false, "fallback_reason":"disabled"}), true, true, true, false);
+    assert_eq!(off["fallback_reason"], "virtual_shadow_maps_disabled");
+    assert_eq!(off["active"], false);
+    for reason in ["source_changed", "regional_view", "no_current_c0", "no_receiver_pass",
+                   "awaiting_receiver_pass", "awaiting_feedback", "no_current_requests", "camera cut"] {
+        let pages = json!({
+            "active":false, "fallback_reason":reason, "layout":"clipmap",
+            "clipmap_table":{"serial":30}, "static_reuse":6, "static_redraws":2,
+            "totals":{"static_reuse":80, "static_redraws":56}
+        });
+        let status = retention_status(&pages, true, true, true, true);
+        assert_eq!(status["active"], false);
+        assert_eq!(status["current_table"], false);
+        assert_eq!(status["fallback_reason"], reason);
+        assert_eq!(status["kept_last_frame"], 0);
+        assert_eq!(status["redrawn_last_frame"], 0);
+        assert_eq!(status["kept_total"], 80);
+        assert_eq!(status["redrawn_total"], 56);
+    }
+}
+
 struct Rng(u32);
 
 impl Rng {

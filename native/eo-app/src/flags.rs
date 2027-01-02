@@ -318,7 +318,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     }
     // (apart: json! above is at its recursion limit)
     status["lazy_command_buffers"] = json!(eo_render::pipeline_threads::lazy_command_buffers());
-    status["keep_sun_pages"] = renderer.keep_sun_pages_status();
+    status["keep_sun_pages"] = status["virtual_shadow_maps"]["retention"].clone();
     status["bounce_by_ray"] = eo_render::bounce_by_ray::status();
     status["probe_aim"] = eo_render::rt_gi::probe_aim_status();
     status["one_light_cache"] = eo_render::one_light_cache::status();

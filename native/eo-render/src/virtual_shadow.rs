@@ -717,13 +717,20 @@ impl Maps {
 
 impl Renderer {
     pub fn virtual_shadow_stats(&self) -> serde_json::Value {
+        let report = |mut stats: serde_json::Value, across_views| {
+            use crate::shadow_bounds::keep;
+            stats["retention"] = keep::retention_status(
+                &stats, keep::asked(), keep::on(), self.shadow_casters.is_some(), across_views,
+            );
+            stats
+        };
         let Some(maps) = &self.look.virtual_maps else {
             let options = &self.look.options;
             let reason = if !options.virtual_shadow_maps { "disabled" }
                 else if !options.shadows { "shadows_disabled" }
                 else if options.shadow_map < 2048 { "atlas_too_small" }
                 else { "unavailable" };
-            return serde_json::json!({"allocated":false,"active":false,"fallback_reason":reason});
+            return report(serde_json::json!({"allocated":false,"active":false,"fallback_reason":reason}), false);
         };
         let state = maps.state.lock().unwrap();
         let pages = &state.pages;
@@ -754,6 +761,7 @@ impl Renderer {
         };
         stats["overflow_receipt"] = pages.overflow_receipt(maps.owner).filter(|_| reported)
             .unwrap_or(serde_json::Value::Null);
+        let keep = pages.cache.keep;
         drop(state);
         stats["agent_atlas_mask"] = (stats["active"] == true
             && self.agents.get().is_some_and(|a| a.shadow_atlas_active())).into();
@@ -763,7 +771,7 @@ impl Renderer {
         stats["capacity"] = SLOTS.into();
         stats["caster_capacity_per_page"] = COMMANDS.into();
         stats["buffers_bytes"] = (maps.buffer_bytes() + 256 * VIEW_COUNT).into();
-        stats
+        report(stats, keep)
     }
 
     pub(crate) fn invalidate_shadow_sources(&self) {
@@ -900,12 +908,8 @@ impl Renderer {
         if redraws > 0 {
             crate::cache_log::note("sun_pages", "drawn", redraws as u64);
         }
-        if let Some(b) = &self.shadow_casters {
-            let mut b = b.lock().unwrap();
-            b.count_pages((plan.pages.len() - redraws) as u32, redraws as u32);
-            if keeping.is_none() {
-                b.forget_pages();
-            }
+        if let Some(b) = self.shadow_casters.as_ref().filter(|_| keeping.is_none()) {
+            b.lock().unwrap().forget_pages();
         }
         let (cull_groups, commands) = if redraws == 0 {
             (0, 0)

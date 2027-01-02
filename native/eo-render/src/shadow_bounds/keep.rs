@@ -89,10 +89,6 @@ pub struct Keep {
     view: View,
     checked: u8,
     records: [Option<Record>; 8],
-    pub kept: u32,
-    pub redrawn: u32,
-    pub kept_total: u64,
-    pub redrawn_total: u64,
 }
 
 /// `d` against the radii: a bit per radius passed; None when too near one to say.
@@ -279,32 +275,58 @@ impl ShadowBounds {
     pub fn forget_pages(&mut self) {
         self.keep.records = Default::default();
     }
+}
 
-    /// One frame's count of static pages kept and redrawn.
-    pub fn count_pages(&mut self, kept: u32, redrawn: u32) {
-        let k = &mut self.keep;
-        (k.kept, k.redrawn) = (kept, redrawn);
-        k.kept_total += u64::from(kept);
-        k.redrawn_total += u64::from(redrawn);
-    }
+/// Report the same submission as virtual_shadow_maps. The retained page
+/// policy governs camera motion. Even a fixed-view plan can reuse static
+/// pages, so count the actual table separately from that policy.
+pub(crate) fn retention_status(
+    pages: &serde_json::Value,
+    asked: bool,
+    requested: bool,
+    available: bool,
+    keep_across_views: bool,
+) -> serde_json::Value {
+    let table = match pages["layout"].as_str() {
+        Some("clipmap") => &pages["clipmap_table"],
+        Some("two_level") => &pages["c0_table"],
+        _ => &serde_json::Value::Null,
+    };
+    let current = pages["active"] == true && table.is_object();
+    let active = current && keep_across_views && available;
+    let fallback = if active {
+        None
+    } else if !requested {
+        Some("disabled")
+    } else if pages["active"] != true {
+        match pages["fallback_reason"].as_str() {
+            Some("disabled") => Some("virtual_shadow_maps_disabled"),
+            reason => reason.or(Some("no_active_pages")),
+        }
+    } else if !available {
+        Some("caster_bounds_unavailable")
+    } else if !current {
+        Some("awaiting_page_table")
+    } else {
+        Some("awaiting_view_update")
+    };
+    let last = |key: &str| if current { pages[key].as_u64().unwrap_or(0) } else { 0 };
+    let totals = &pages["totals"];
+    serde_json::json!({
+        "asked": asked, "requested": requested, "active": active,
+        "fallback_reason": fallback, "current_table": current,
+        "kept_last_frame": last("static_reuse"),
+        "redrawn_last_frame": last("static_redraws"),
+        "kept_total": totals["static_reuse"].as_u64().unwrap_or(0),
+        "redrawn_total": totals["static_redraws"].as_u64().unwrap_or(0),
+        "scope": "Active means reuse across camera motion. Counts cover all static pages, including fixed views."
+    })
 }
 
 impl crate::Renderer {
-    /// The lab's status row.
+    /// The lab's status row. The editor already has the full snapshot.
     pub fn keep_sun_pages_status(&self) -> serde_json::Value {
-        let k = self.shadow_casters.as_ref().map(|b| {
-            let b = b.lock().unwrap();
-            (b.keep.kept, b.keep.redrawn, b.keep.kept_total, b.keep.redrawn_total)
-        });
-        let (kept, redrawn, kept_total, redrawn_total) = k.unwrap_or_default();
-        serde_json::json!({
-            "asked": asked(),
-            "active": on() && self.shadow_casters.is_some(),
-            "kept_last_frame": kept,
-            "redrawn_last_frame": redrawn,
-            "kept_total": kept_total,
-            "redrawn_total": redrawn_total,
-        })
+        self.virtual_shadow_stats()["retention"].take()
     }
 }
 
