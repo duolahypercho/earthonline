@@ -33797,6 +33797,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/bench/clip.rs",
     "native/eo-app/src/cluster_scene.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/models.rs",
@@ -36380,14 +36381,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     },
     "--no-devlogs": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
@@ -36417,7 +36418,7 @@
      "main": "error",
      "main_play_look": "error",
      "play": "error",
-     "net": "unknown",
+     "net": "error",
      "ui": "error"
     }
    },
@@ -36431,6 +36432,7 @@
      "main",
      "main_play_look",
      "play",
+     "net",
      "ui"
     ]
    },
@@ -36459,14 +36461,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     },
     "--no-devlogs-hud": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
@@ -45867,6 +45869,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/bench/clip.rs",
     "native/eo-app/src/flags.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
@@ -66184,7 +66187,7 @@
      "main": "error",
      "main_play_look": "error",
      "play": "error",
-     "net": "unknown",
+     "net": "error",
      "ui": "error"
     }
    },
@@ -66198,6 +66201,7 @@
      "main",
      "main_play_look",
      "play",
+     "net",
      "ui"
     ]
    },
@@ -66227,7 +66231,7 @@
      "main": "error",
      "main_play_look": "error",
      "play": "error",
-     "net": "unknown",
+     "net": "error",
      "ui": "error"
     }
    },
@@ -66241,6 +66245,7 @@
      "main",
      "main_play_look",
      "play",
+     "net",
      "ui"
     ]
    },
@@ -66270,14 +66275,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     },
     "--no-perf-log": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
@@ -66307,7 +66312,7 @@
      "main": "error",
      "main_play_look": "error",
      "play": "error",
-     "net": "unknown",
+     "net": "error",
      "ui": "error"
     }
    },
@@ -66321,6 +66326,7 @@
      "main",
      "main_play_look",
      "play",
+     "net",
      "ui"
     ]
    },
@@ -78972,14 +78978,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     },
     "--no-slow-spots": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
@@ -79012,7 +79018,7 @@
      "main": "error",
      "main_play_look": "error",
      "play": "error",
-     "net": "unknown",
+     "net": "error",
      "ui": "error"
     }
    },
@@ -79026,6 +79032,7 @@
      "main",
      "main_play_look",
      "play",
+     "net",
      "ui"
     ]
    },
