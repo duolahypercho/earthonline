@@ -5,6 +5,7 @@ python3 -B tools/critic/cluster_feedback.py target/sf-light/tower-on/*.json
 python3 -B tools/critic/cluster_feedback.py --editor-check ON_DIR OFF_DIR
 Editor proof reports activity only. Zero or unavailable measures are partial.
 Use --cache DIR for relocated cooks, --require-mixed for within-object detail.
+--require-shade-winners requires observed tiny and retained material returns.
 Exit 0 for checked camera samples, 1 for contradictions, 2 for partial evidence.
 The projection uses the saved output height unless --render-height is given.
 Only open trusted local captures, as their cache path can select a local folder.
@@ -624,7 +625,56 @@ def camera_material(c):
     return counts
 
 
-def camera_winners(c):
+def non_kit_material(runtime, w):
+    """Coverage attempts precede the depth test. Count real shade calls separately."""
+    audit = w.get("non_kit_material")
+    if audit is None:
+        return {}
+    check(runtime["feedback"]["source_shading_active"] is True and runtime["raster_path"] == "hybrid",
+          "non-kit stamps without active camera shading")
+    paths = ("tiny", "retained_hardware")
+    depths = ("equal", "nearer", "behind")
+    fields = ("visible entered completed duplicate_entries duplicate_returns replaced_before_entry "
+              "replaced_after_entry wrong_owner stamp_mismatch incomplete").split()
+
+    def valid(values):
+        return all(type(n) is int and n >= 0 for n in values)
+
+    totals = dict(measured=1)
+    for kind in paths:
+        row = audit[kind]
+        check(valid(row[k] for k in fields), f"invalid {kind} material count")
+        check(not any(row[k] for k in ("duplicate_entries", "duplicate_returns", "wrong_owner",
+                                       "stamp_mismatch", "incomplete")),
+              f"duplicate, incomplete or mismatched {kind} material")
+        final, returned = row["stamped"], row["returned"]
+        for z in depths:
+            check(valid((final[z], returned[z])) and returned[z] <= final[z] <= w[kind][z],
+                  f"unmatched {kind} material return")
+        before, after = row["replaced_before_entry"], row["replaced_after_entry"]
+        check(row["visible"] == sum(final[z] for z in depths) + before + after
+              and row["entered"] == row["completed"] == sum(returned[z] for z in depths) + after,
+              f"unbalanced {kind} calls or replacements")
+        for key in fields:
+            totals[f"{kind}_{key}"] = row[key]
+        totals[f"{kind}_returned_equal"] = returned["equal"]
+        totals[f"{kind}_unobserved_equal"] = final["equal"] - returned["equal"]
+    for z in depths:
+        kit, excluded = audit["kit_stamped"][z], audit["unstamped"][z]
+        check(valid((kit, excluded)) and w["kit_completed"][z] <= kit
+              and sum(w[p][z] - audit[p]["stamped"][z] for p in paths) == kit + excluded,
+              "unbalanced camera stamp partition")
+    passes, attempts, tiny = (runtime[k] for k in ("hybrid_passes", "tiny_samples", "tiny_visible_samples"))
+    check(valid((passes, attempts, tiny, audit["unstamped_tiny"])) and passes in (1, 2)
+          and audit["unstamped_tiny"] == 0
+          and attempts >= tiny >= max(sum(w["tiny"][z] for z in depths), audit["tiny"]["visible"]),
+          "invalid tiny coverage or missing tiny stamp")
+    totals.update(tiny_coverage_attempts=attempts, tiny_coverage_winners=tiny,
+                  unstamped_equal=audit["unstamped"]["equal"])
+    return totals
+
+
+def camera_winners(c, shade_totals=None):
     """A full hardware replay exists only for an explicitly observed hybrid draw."""
     runtime = (c.get("nanite_pages") or {}).get("runtime") or {}
     w = runtime.get("winner_comparison")
@@ -651,6 +701,9 @@ def camera_winners(c):
         check(w["kit_completed"][z] <= matched, "unmatched shader completion")
         total += matched
     check(total == w["hybrid_covered"] == w["reference_covered"], "unbalanced camera winners")
+    observed = non_kit_material(runtime, w)
+    if shade_totals is not None:
+        shade_totals.update(observed)
     return counts
 
 
@@ -998,6 +1051,20 @@ def selections(c, mesh, scale, unsupported):
     return counts, mixed, projected
 
 
+def shade_gaps(totals, frame_count):
+    gaps = set()
+    if totals["measured"] != frame_count:
+        gaps.add("non-kit material stamps unavailable")
+    for kind in ("tiny", "retained_hardware"):
+        if not totals[f"{kind}_returned_equal"]:
+            gaps.add(f"no {kind} non-kit return at camera depth")
+        if totals[f"{kind}_unobserved_equal"]:
+            gaps.add(f"missing {kind} non-kit return at camera depth")
+    if totals["unstamped_equal"]:
+        gaps.add("unstamped winners at camera depth")
+    return gaps
+
+
 def validate(path, args):
     doc = json.loads(path.read_text())
     frames = doc.get("frames", [doc])
@@ -1018,6 +1085,7 @@ def validate(path, args):
     materials = Counter()
     reasons = Counter()
     parent_totals = Counter()
+    shade_totals = Counter()
     static_checked = 0
     last_serial = last_missed = 0
     env = doc.get("switches", {}).get("environment", {})
@@ -1054,7 +1122,7 @@ def validate(path, args):
             else:
                 unsupported.add("frame serial")
             scale = camera(doc, frame, args.render_height or doc["height"])
-            winners = camera_winners(c)
+            winners = camera_winners(c, shade_totals)
             if winners is not None:
                 comparisons += 1
                 matches.update(winners)
@@ -1094,6 +1162,8 @@ def validate(path, args):
                 peaks[key] = max(peaks[key], stats[key])
     if not checked:
         unsupported.add("camera reprojection")
+    if getattr(args, "require_shade_winners", False):
+        unsupported.update(shade_gaps(shade_totals, len(frames)))
     if args.require_mixed:
         check(mixed, "no object with both fine and actual coarse detail")
     complete = checked == len(frames) and checked > 0 and not unsupported
@@ -1107,6 +1177,8 @@ def validate(path, args):
         print(f"  unculled_frames={unculled['measured']}/{len(frames)} counters={dict(unculled)}")
     if materials:
         print(f"  compute_compared_frames={material_frames}/{len(frames)} material={dict(materials)}")
+    if shade_totals:
+        print(f"  non_kit_material={dict(shade_totals)}")
     if partitions:
         print(f"  camera_partition={partitions}/{len(frames)} rejections={dict(reasons)}")
     if parent_totals:
@@ -1127,6 +1199,8 @@ def main():
     p.add_argument("--cache", type=Path, help="geometry directory or one .bin or .pages cook")
     p.add_argument("--require-mixed", action="store_true", help="require mixed detail in each file")
     p.add_argument("--render-height", type=int, help="internal render height in pixels")
+    p.add_argument("--require-shade-winners", action="store_true",
+                   help="require complete non-kit stamps and both paths at camera depth in each file")
     pair = p.add_mutually_exclusive_group()
     pair.add_argument("--editor-check", action="store_true", help="compare editor-play proof directories")
     pair.add_argument("--walk-check", action="store_true", help="compare ON ORDINARY [ALL_CASTERS] player clips")
@@ -1134,7 +1208,8 @@ def main():
     if args.editor_check or args.walk_check:
         mode = "walk-check" if args.walk_check else "editor-check"
         choices = (2, 3) if args.walk_check else (2,)
-        if len(args.captures) not in choices or args.cache or args.require_mixed or args.render_height is not None:
+        if (len(args.captures) not in choices or args.cache or args.require_mixed or
+                args.require_shade_winners or args.render_height is not None):
             order = "ON_DIR ORDINARY_DIR [ALL_CASTERS_DIR]" if args.walk_check else "ON_DIR OFF_DIR"
             p.error(f"use --{mode} {order} without capture replay options")
         import nanite_play

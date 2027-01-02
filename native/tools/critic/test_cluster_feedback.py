@@ -62,6 +62,82 @@ class Feedback(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stale camera"):
             replay.camera_winners(c)
 
+    def material_camera(self):
+        def depth(equal, nearer=0):
+            return dict(equal=equal, nearer=nearer, behind=0)
+        def row(n):
+            return dict(visible=n+1, entered=n, completed=n, duplicate_entries=0, duplicate_returns=0,
+                        replaced_before_entry=0, replaced_after_entry=0, wrong_owner=0,
+                        stamped=depth(n, 1), returned=depth(n), stamp_mismatch=0, incomplete=0)
+        tiny, retained = row(14), row(21)
+        retained.update(visible=24, entered=22, completed=22, replaced_before_entry=1, replaced_after_entry=1)
+        a = dict(tiny=tiny, retained_hardware=retained, kit_stamped=depth(2),
+                 unstamped=depth(0), unstamped_tiny=0)
+        w = dict(extent=[10, 5], issued_overflow=False, hybrid_covered=39, reference_covered=39,
+                 missing=0, unexpected=0, invalid=0, face_mismatches=0, depth_bit_mismatches=0,
+                 object_mismatches=0, material_mismatches=0, different_pixels=0, witness=None,
+                 kit_stamp_mismatch=0, kit_incomplete_at_equal_depth=0, non_kit_material=a,
+                 tiny=depth(14, 1), retained_hardware=depth(23, 1), kit_completed=depth(2))
+        feedback = dict(state="measured", source_serial=2, submitted_serial=2, consumed_serial=2,
+                        source_shading_active=True)
+        runtime = dict(feedback=feedback, winner_comparison=w, tiny_samples=30, tiny_visible_samples=15,
+                       hybrid_passes=2, raster_path="hybrid")
+        c = dict(submitted_serial=2, consumed_serial=2, nanite_pages=dict(runtime=runtime))
+        return c, runtime, a
+
+    def test_tiny_coverage_attempts_are_not_material_calls(self):
+        c, runtime, audit = self.material_camera()
+        for passes in (2, 1):
+            runtime.update(hybrid_passes=passes, tiny_samples=15 * passes)
+            totals = replay.Counter()
+            replay.camera_winners(c, totals)
+            self.assertEqual(totals["tiny_coverage_attempts"], 15 * passes)
+            self.assertEqual(totals["tiny_returned_equal"], 14)
+            self.assertEqual(totals["retained_hardware_returned_equal"], 21)
+            self.assertEqual(totals["retained_hardware_completed"], 22)
+            self.assertFalse(replay.shade_gaps(totals, 1))
+        runtime["tiny_samples"] = 14
+        with self.assertRaisesRegex(ValueError, "invalid tiny coverage"):
+            replay.camera_winners(c)
+
+    def test_non_kit_rejects_duplicates_stale_owner_and_missing_or_replaced_calls(self):
+        for kind in ("tiny", "retained_hardware"):
+            for field in ("entered", "completed", "duplicate_entries", "duplicate_returns", "wrong_owner",
+                          "stamp_mismatch", "incomplete", "replaced_before_entry", "replaced_after_entry"):
+                with self.subTest(kind=kind, field=field):
+                    c, runtime, audit = self.material_camera()
+                    audit[kind][field] += 1
+                    with self.assertRaises(ValueError):
+                        replay.camera_winners(c)
+        c, runtime, audit = self.material_camera()
+        audit["unstamped"]["nearer"] = 1
+        with self.assertRaisesRegex(ValueError, "stamp partition"):
+            replay.camera_winners(c)
+        audit["unstamped"]["nearer"] = 0
+        audit["unstamped_tiny"] = 1
+        with self.assertRaisesRegex(ValueError, "missing tiny stamp"):
+            replay.camera_winners(c)
+        audit["unstamped_tiny"] = 0
+        runtime["feedback"]["source_shading_active"] = False
+        with self.assertRaisesRegex(ValueError, "without active camera"):
+            replay.camera_winners(c)
+        runtime["feedback"]["source_shading_active"] = True
+        runtime["feedback"]["source_serial"] = 1
+        with self.assertRaisesRegex(ValueError, "stale camera"):
+            replay.camera_winners(c)
+
+    def test_unobserved_non_kit_shader_and_legacy_receipts_remain_partial(self):
+        c, runtime, audit = self.material_camera()
+        audit["tiny"]["returned"]["equal"] = 0
+        audit["tiny"].update(entered=0, completed=0)
+        totals = replay.Counter()
+        replay.camera_winners(c, totals)
+        self.assertIn("missing tiny non-kit return at camera depth", replay.shade_gaps(totals, 1))
+        del runtime["winner_comparison"]["non_kit_material"]
+        totals.clear()
+        self.assertEqual(replay.camera_winners(c, totals)["tiny_equal"], 14)
+        self.assertIn("non-kit material stamps unavailable", replay.shade_gaps(totals, 1))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
