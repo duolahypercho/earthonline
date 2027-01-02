@@ -1992,6 +1992,14 @@ impl Uv0HeroLibrary {
         self.texture_maps.len()
     }
 
+    /// Cooked albedo, normal and ORM SHA-256s in order. The library keeps
+    /// its content key when the maps move to the shared texture array.
+    /// Quarter packing discards that direct mapping.
+    pub fn texture_content_key(&self, material: u32) -> Option<&str> {
+        let &(_, local) = self.uv0_materials.iter().find(|&&(id, _)| id == material)?;
+        self.layer_cache.iter().find_map(|(key, &layer)| (layer == local).then_some(key.as_str()))
+    }
+
     /// Idempotently rebase this library's `F_UV0_MAPS` texture layers onto `first_layer`
     /// inside the shared kit texture array.
     pub fn bind_texture_layers(&self, materials: &mut MaterialTable, first_layer: usize) {

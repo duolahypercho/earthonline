@@ -288,10 +288,59 @@ pub fn cook(kit: &KitLibrary, table: &mut MaterialTable) -> anyhow::Result<(Uv0H
     Ok((library, tile))
 }
 
-fn receipt(pane: &Pane, selected: bool) -> serde_json::Value {
+// Hash the installed two-sided draw after UV scaling and layer rebasing.
+// Local indices and their packed world vertices are independent of the
+// scene's arena addresses. The texture cook already hashed the actual maps.
+fn screen_source(
+    row: usize,
+    scene: &Scene,
+    table: &MaterialTable,
+    library: &Uv0HeroLibrary,
+) -> Option<serde_json::Value> {
+    let object = scene.objects.get(row)?;
+    let material = table.gpu.get(object.material as usize)?;
+    if library.get(MESH)?.materials.as_slice() != [object.material]
+        || material.layer < 0
+        || object.index_count == 0
+    {
+        return None;
+    }
+    let end = object.first_index.checked_add(object.index_count)?;
+    let indices = scene
+        .indices
+        .get(object.first_index as usize..end as usize)?;
+    let mut bytes = b"screen-uv0-v1".to_vec();
+    bytes.extend_from_slice(&object.kind.to_le_bytes());
+    bytes.extend_from_slice(&object.index_count.to_le_bytes());
+    bytes.extend_from_slice(bytemuck::cast_slice(indices));
+    for &index in indices {
+        let at = index.checked_add_signed(object.base_vertex)?;
+        bytes.extend_from_slice(bytemuck::bytes_of(scene.vertices.get(at as usize)?));
+    }
+    bytes.extend_from_slice(bytemuck::bytes_of(material));
+    bytes.extend_from_slice(library.texture_content_key(object.material)?.as_bytes());
+    Some(serde_json::json!({
+        "sha256": eo_assets::glb::sha256_hex(&bytes), "layer": material.layer,
+        "scope": "Installed screen geometry, packed UVs, material and cooked maps only."
+    }))
+}
+
+fn receipt(
+    pane: &Pane,
+    selected: bool,
+    scene: &Scene,
+    table: &MaterialTable,
+    library: Option<&Uv0HeroLibrary>,
+) -> serde_json::Value {
+    let source = pane
+        .row
+        .and_then(|row| screen_source(row, scene, table, library?));
+    let unavailable = pane
+        .unavailable
+        .or_else(|| (selected && source.is_none()).then_some("Screen source identity unavailable"));
     serde_json::json!({
         "object": pane.object, "glass": pane.glass, "row": pane.row,
-        "selected": selected, "unavailable": pane.unavailable,
+        "selected": selected, "unavailable": unavailable, "screen_source": source,
         "center": pane.center.to_array(), "normal": pane.normal.to_array(), "size": pane.size,
     })
 }
@@ -306,7 +355,7 @@ pub fn install(
 ) {
     let mut stats = Uv0HeroStats::default();
     let report = crate::last_switch("cluster-view") == Some(true);
-    let mut append = |pane: &mut Pane| {
+    let mut append = |scene: &mut Scene, pane: &mut Pane| {
         let Some((library, tile)) = mesh.filter(|_| supported) else {
             pane.unavailable
                 .get_or_insert("Screen material unavailable");
@@ -351,12 +400,13 @@ pub fn install(
         }
         let requested = selected.remove(&pane.object);
         if requested {
-            append(pane);
+            append(scene, pane);
         }
         // Ordinary cameras can skip the whole cluster cook. Record the
         // measured glass separately from the camera's later admission.
         if report {
-            eprintln!("startup: window pane {}", receipt(pane, requested));
+            let record = receipt(pane, requested, scene, table, mesh.map(|(lib, _)| lib));
+            eprintln!("startup: window pane {record}");
         }
     }
     for id in selected {
@@ -397,6 +447,26 @@ mod tests {
         assert!(face([a, b, c, a, c, d + DVec3::X * 0.1]).is_none());
         assert!(face([a, b, c, a, c, DVec3::NAN]).is_none());
         assert!(face(quad.map(|p| DVec3::new(p.x, 1., p.y))).is_none());
+    }
+
+    #[test]
+    fn window_screen_cooked_identity_tracks_mask_content_after_upload() -> anyhow::Result<()> {
+        let mut table = MaterialTable::new();
+        let (mut library, _) = cook(&KitLibrary::load()?, &mut table)?;
+        let original = library.get(MESH).unwrap();
+        let id = original.materials[0];
+        let mut changed = original.mesh.clone();
+        changed.materials[0].albedo.as_mut().unwrap().rgba[3] ^= 255;
+        let other = library
+            .insert_mesh("changed", changed, true, &mut table)
+            .materials[0];
+        let key = library.texture_content_key(id).unwrap().to_owned();
+        assert_ne!(library.texture_content_key(other).unwrap(), key);
+        assert_eq!(library.take_texture_maps().len(), 2);
+        library.bind_texture_layers(&mut table, 17);
+        assert_eq!(library.texture_content_key(id), Some(key.as_str()));
+        assert!(library.texture_content_key(u32::MAX).is_none());
+        Ok(())
     }
 
     #[test]
@@ -483,8 +553,10 @@ mod tests {
             ),
             before
         );
-        let (mesh, tile) = cook(&kit, &mut table)?;
+        let (mut mesh, tile) = cook(&kit, &mut table)?;
         assert_eq!(mesh.texture_layer_count(), 1);
+        // The shared array takes ownership before the installer sees the pane.
+        assert_eq!(mesh.take_texture_maps().len(), 1);
         mesh.bind_texture_layers(&mut table, 17);
         install(
             &mut scene,
@@ -495,13 +567,30 @@ mod tests {
             true,
         );
         assert_eq!(panes.iter().filter(|p| p.row.is_some()).count(), 1);
-        let installed = receipt(panes.iter().find(|p| p.object == id).unwrap(), true);
-        let failed = receipt(unsupported.iter().find(|p| p.object == id).unwrap(), true);
+        let installed = receipt(
+            panes.iter().find(|p| p.object == id).unwrap(),
+            true,
+            &scene,
+            &table,
+            Some(&mesh),
+        );
+        let failed = receipt(
+            unsupported.iter().find(|p| p.object == id).unwrap(),
+            true,
+            &scene,
+            &table,
+            None,
+        );
+        assert_eq!(installed["screen_source"]["layer"], 17);
+        assert!(failed["screen_source"].is_null());
         assert_eq!(installed["glass"], failed["glass"]);
         assert_eq!(installed["row"], before.0);
         assert!(installed["unavailable"].is_null());
         assert!(failed["row"].is_null() && failed["unavailable"].is_string());
-        assert_eq!(installed["normal"], serde_json::json!(pane.normal.to_array()));
+        assert_eq!(
+            installed["normal"],
+            serde_json::json!(pane.normal.to_array())
+        );
         assert_eq!(
             panes.iter().find(|p| p.object == id).unwrap().row,
             Some(before.0)
@@ -527,6 +616,37 @@ mod tests {
         }
         assert_eq!(scene.objects[pane.glass], glass);
         assert_eq!(table.gpu[glass.material as usize], original);
+
+        // The two sides share one source identity. A change to the back
+        // face, its UVs, or the rebased material must change that identity.
+        let source = |scene: &Scene, table: &MaterialTable| {
+            screen_source(before.0, scene, table, &mesh).unwrap()["sha256"].clone()
+        };
+        let digest = installed["screen_source"]["sha256"].clone();
+        assert_eq!(digest.as_str().unwrap().len(), 64);
+        let mat = screen.material as usize;
+        scene.vertices[before.1 + 6].color ^= 1;
+        assert_ne!(source(&scene, &table), digest);
+        scene.vertices[before.1 + 6].color ^= 1;
+        scene.indices.swap(before.2, before.2 + 1);
+        assert_ne!(source(&scene, &table), digest);
+        scene.indices.swap(before.2, before.2 + 1);
+        let sheet = table.gpu[mat];
+        table.gpu[mat].base[3] = 0.25;
+        assert_ne!(source(&scene, &table), digest);
+        table.gpu[mat] = sheet;
+        mesh.bind_texture_layers(&mut table, 18);
+        assert_ne!(source(&scene, &table), digest);
+        mesh.bind_texture_layers(&mut table, 17);
+        assert_eq!(source(&scene, &table), digest);
+        let missing = receipt(
+            panes.iter().find(|p| p.object == id).unwrap(),
+            true,
+            &scene,
+            &table,
+            None,
+        );
+        assert!(missing["screen_source"].is_null() && missing["unavailable"].is_string());
         // The same glass must be rejected if it moves or if two otherwise valid
         // objects claim the same location.
         let shell = |rows, moving| Shell {
