@@ -1232,11 +1232,9 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             e = li.intensity * shaped * w2 / d2_eff * nl;
         }
 // sf:end
-        if ((SF_RADIANCE_CACHE || SF_HYBRID_REFLECT) && li.kind == 3u && li.dir.y < -0.5 && n.y > 0.65) {
-            // Subtle IES axial focus for downward street & covered-street spot luminaires on floors.
-            let ca_p = clamp(ca, 0.0, 1.0);
-            e = e * mix(0.74, 1.28, pow(ca_p, 1.9));
-        }
+// sf:RADIANCE_CACHE|HYBRID_REFLECT+
+        e = lk_road_floor_irradiance(e, li.kind, li.dir.y, n.y, ca);
+// sf:end
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
         if (!SF_SOURCE_LIGHTING && interior_diffuser && e < 0.012) {
             continue;

@@ -552,6 +552,15 @@ fn lk_di_support(kind: u32, reach: f32, intensity: f32, outer: f32) -> bool {
     return reach > 0.1 && intensity > 0.;
 }
 
+// The same axial focus applies before visibility in clustered and sampled lighting.
+fn lk_road_floor_irradiance(e: f32, kind: u32, dir_y: f32, normal_y: f32, ca: f32) -> f32 {
+    if (kind == 3u && dir_y < -0.5 && normal_y > 0.65) {
+        let ca_p = clamp(ca, 0.0, 1.0);
+        return e * mix(0.74, 1.28, pow(ca_p, 1.9));
+    }
+    return e;
+}
+
 fn lk_smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);

@@ -401,6 +401,75 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     }
 }
 
+// Compare the clustered attenuation block with both the proposal target
+// and final diffuse RGB. Neither floor focus switch requires a sky binding.
+#[test]
+#[ignore = "requires a native GPU"]
+fn direct_road_floor_focus_matches_clustered_irradiance_gpu() {
+    for (radiance_cache, hybrid_reflect) in [(false, false), (true, false), (false, true), (true, true)] {
+        let flags = ShaderFeatures {
+            restir_di: true, radiance_cache, hybrid_reflect, ..ShaderFeatures::NONE
+        };
+        let (city, trace) = with_shader_features(flags, || (
+            crate::look::sf_select(crate::wgsl!("../sky_light.wgsl")), super::shader_source()
+        ));
+        let raster = &city[city.find("var e = li.intensity * shape * w2").unwrap()..];
+        let raster = &raster[..raster.find("if (LS_SHADER").unwrap()];
+        let functions = [
+            "lk_di_support", "lk_road_floor_irradiance", "rdi_light_eligible",
+            "rdi_eval_irradiance", "rdi_eval_p_hat",
+        ].map(|name| function(&trace, name)).join("\n");
+        let probe = format!(r#"
+struct RtLocalLight {{
+    pos: vec3f, intensity: f32, color: vec3f, range: f32, dir: vec3f, cos_outer: f32,
+    cos_inner: f32, kind: u32, size: f32, pad: f32,
+}}
+const RT_NEON_LIGHT_KIND = 9u;
+const NT_REAR_KIND = 7u;
+const NT_REAR_V = 1.;
+const NT_REAR_H = 1.;
+fn nt_lobe(a: vec3f, b: vec3f, v: f32, h: f32) -> f32 {{ return 0.; }}
+fn rt_headlight_shape(a: vec3f, b: vec3f, outer: f32, inner: f32, d: f32) -> f32 {{ return 0.; }}
+fn lk_luma(rgb: vec3f) -> f32 {{ return rgb.x; }}
+{functions}
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {{
+    let i = id.x;
+    let up = vec3f(0., 1., 0.);
+    let n = select(up, vec3f(.7599342, .65, 0.), i == 2u);
+    let l = select(up, vec3f(.8, .6, 0.), i == 1u);
+    let axis = select(-up, vec3f(.8660254, -.5, 0.), i == 3u);
+    let li = RtLocalLight(4.*l, 16., vec3f(1., .5, .25), 8., axis, 0., 1., select(3u, 0u, i == 4u), 1., 0.);
+    let ca = dot(-l, axis);
+    let shape = smoothstep(0., 1., ca);
+    let w2 = .9375 * .9375;
+    let d2_eff = 16.;
+    let nl = dot(n, l);
+    {raster}
+    let p = vec3f(0.);
+    results[2u*i] = vec4f(rdi_eval_irradiance(p, n, li), rdi_eval_p_hat(p, n, .5, li));
+    results[2u*i+1u] = vec4f(e);
+}}
+"#);
+        let rows = crate::metal_energy_tests::read_grid(probe, 5, 1).expect("GPU readback required");
+        assert_eq!(rows.len(), 5);
+        for (i, row) in rows.iter().enumerate() {
+            let base = [1., 0.648 * 0.6, 0.65, 0.5, 1.][i] * 0.9375_f32.powi(2);
+            let gain = if (radiance_cache || hybrid_reflect) && i < 2 {
+                0.74 + 0.54 * [1_f32, 0.6][i].powf(1.9)
+            } else {
+                1.
+            };
+            for (value, ratio) in row.iter().zip([1., 0.5, 0.25, 0.5, 1.]) {
+                let expected = base * gain * ratio;
+                assert!((*value - expected).abs() < 0.0001 * expected,
+                    "cache {radiance_cache}, hybrid {hybrid_reflect}, lamp {i}: {row:?} vs {expected}");
+            }
+        }
+    }
+}
+
 fn check_road_probe(slot: usize, row: &[f32; 8], sky: bool, night: bool) {
     use eo_sky::cine_lamps::{cobra_shape, nl_cobra_shape, pool_window};
     let i = slot % 8;
