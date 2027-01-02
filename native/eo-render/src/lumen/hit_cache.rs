@@ -405,6 +405,8 @@ struct World {
     owner: Option<u64>,
     editor: Option<Arc<[crate::sky::GpuLight]>>,
     editor_cleared: bool,
+    editor_resets: u64,
+    last_editor_reset: Option<WorldFrame>,
     reset: Option<&'static str>,
     written: bool,
     cold: u64,
@@ -464,6 +466,10 @@ impl World {
         self.owner = owner;
         if self.reset.is_some() { self.current.generation = self.current.generation.wrapping_add(1); }
         self.current.frame = frame;
+        if edited {
+            self.editor_resets = self.editor_resets.saturating_add(1);
+            self.last_editor_reset = Some(self.current);
+        }
         self.reads = [None; 2];
         self.written = false;
         self.reset
@@ -522,6 +528,11 @@ pub fn lumen_world_cache_status(gi: Option<&super::super::RtGi>, current_view: b
         "observation_epoch":state.as_ref().filter(|_| written).map(|w| w.current.generation),
         "observation_frame":state.as_ref().filter(|_| written).map(|w| w.current.frame),
         "reset":state.as_ref().filter(|_| written).and_then(|w| w.reset),
+        // A later status poll often sees a warm frame. The reset that invalidated
+        // old lighting has its own GI clock, independent of static scene changes.
+        "editor_light_resets":state.as_ref().map(|w| w.editor_resets),
+        "last_editor_light_reset":state.as_ref().and_then(|w| w.last_editor_reset)
+            .map(|s| serde_json::json!({"epoch":s.generation, "gi_frame":s.frame})),
         "cold_frames":state.as_ref().map(|w| w.cold),
         "warm_frames":state.as_ref().map(|w| w.warm),
         "full_lighting":record.filter(|_| written).map(|(_,_,lit)|lit),
@@ -963,6 +974,8 @@ fn lumen_world_cache_tracks_effective_editor_lights_and_rejects_late_answers() {
     assert_eq!(world.begin(1, 2, Some(7)), None);
     world.submitted();
     assert_eq!(world.observe(0, first, [3, 4, 2, 1, 2, 0]), Some([3, 4]));
+    assert_eq!(world.editor_resets, 0);
+    assert!(world.last_editor_reset.is_none());
     for lights in [vec![moved], vec![dimmed], vec![tinted], vec![ranged], vec![], vec![ranged], vec![off]] {
         let old = world.current;
         let answer = [2, 4, old.frame + 1, 1, 0, 1];
@@ -976,6 +989,12 @@ fn lumen_world_cache_tracks_effective_editor_lights_and_rejects_late_answers() {
         world.submitted();
     }
     assert_eq!((world.cold, world.warm), (8, 1));
+    let last = world.current;
+    assert_eq!(world.begin(last.frame, last.frame + 1, Some(7)), None);
+    assert_eq!(world.begin(last.frame + 1, last.frame + 2, Some(8)), Some("static scene changed"));
+    assert_eq!(world.editor_resets, 7);
+    let entry = world.last_editor_reset.unwrap();
+    assert_eq!((entry.generation, entry.frame), (last.generation, last.frame));
 }
 
 #[test]
