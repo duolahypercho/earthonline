@@ -343,7 +343,7 @@ fn di_eval_light(
     }
 
     let ca = dot(-l, li.dir);
-    var shape = smoothstep(li.cos_outer, li.cos_inner, ca);
+    var shape = rt_local_lobe(li.kind, li.cos_outer, li.cos_inner, ca);
 // sf:CAR_LAMP_MASTER+
     // a car's rear lamp by its lobe (eo-sky `REAR_LOBE`), as sky_light.wgsl shapes it
     if (li.kind == NT_REAR_KIND) { shape = nt_lobe(-l, li.dir, NT_REAR_V, NT_REAR_H); }
@@ -378,8 +378,6 @@ fn di_eval_light(
         let c_out = max(li.cos_outer, 0.72);
         let c_in = max(li.cos_inner, c_out + 0.14);
         shape = rt_headlight_shape(l, li.dir, c_out, c_in, dist);
-    } else if (li.kind == 2u && li.cos_outer < 0.0) {
-        shape = smoothstep(-0.35, 0.65, ca);
     } else if (li.kind == 3u && li.size > 0.0 && li.dir.y < -0.99) {
         // Hanging streetlamp cone penumbra softening matching `sky_light.wgsl` (`--night-light`).
 // sf:NIGHT_LIGHT+

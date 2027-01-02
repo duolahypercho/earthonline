@@ -108,6 +108,15 @@ struct RtLocalLight {
     pad: f32,
 };
 
+// GpuLight::from_lamp gives a plain point the full-sphere ramp [-2, -1].
+// The other negative kind-2 cutoffs keep the vehicle spill distribution.
+fn rt_local_lobe(kind: u32, outer: f32, inner: f32, ca: f32) -> f32 {
+    if (kind == 2u && outer < 0. && !(outer == -2. && inner == -1.)) {
+        return smoothstep(-0.35, 0.65, ca);
+    }
+    return smoothstep(outer, inner, ca);
+}
+
 // Always bound: kit albedo array (planar facade texture + UV0 maps; 1x1 transparent dummy when absent),
 // volumetric cloud reflection dome (secondary glass & car clearcoat), packed dynamic pool,
 // shore-masked SF Bay / Pacific water field + uniform, and Sky's read-only frame light list.
@@ -2496,14 +2505,11 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
             continue;
         }
         let ca = dot(-l, li.dir);
-        var shape = smoothstep(li.cos_outer, li.cos_inner, ca);
+        var shape = rt_local_lobe(li.kind, li.cos_outer, li.cos_inner, ca);
         if (li.kind == 0u) {
             shape = (1.0 + 1.5 * max(1.0 - ca * ca, 0.0)) * shape;
         } else if (li.kind == 1u) {
             shape = rt_headlight_shape(l, li.dir, li.cos_outer, li.cos_inner, dist);
-        } else if (li.kind == 2u && li.cos_outer < 0.0) {
-            // Vehicle roof strobes, turn blinkers & reverse lamps: gentle downward street/curb spill.
-            shape = smoothstep(-0.35, 0.65, ca);
         } else if (is_shop) {
 // sf:SOURCE_LIGHTING+
             let bay = sky_bay_response(dv, li.dir, n, li.size, ca, nl, max(d2, 0.04), transport_enabled(2048u));

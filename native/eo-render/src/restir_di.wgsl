@@ -372,7 +372,7 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
         return vec3<f32>(0.0);
     }
     let ca = dot(-l, li.dir);
-    var shape = smoothstep(li.cos_outer, li.cos_inner, ca);
+    var shape = rt_local_lobe(li.kind, li.cos_outer, li.cos_inner, ca);
 // sf:CAR_LAMP_MASTER+
     // a car's rear lamp by its lobe (eo-sky `REAR_LOBE`), as sky_light.wgsl shapes it
     if (li.kind == NT_REAR_KIND) { shape = nt_lobe(-l, li.dir, NT_REAR_V, NT_REAR_H); }
@@ -389,9 +389,6 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
         shape = rt_headlight_shape(l, li.dir, li.cos_outer, li.cos_inner, dist);
         // Match the clustered low/high records, including its true-source low-beam override.
         // car-beam-site: if (!TRUE_SOURCES || li.size >= 0.5) { shape = car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, dist); }
-    } else if (li.kind == 2u && li.cos_outer < 0.0) {
-        // Vehicle roof strobes, blinkers & reverse lamps.
-        shape = smoothstep(-0.35, 0.65, ca);
     } else if (is_shop) {
 // sf:SOURCE_LIGHTING+
         let bay = sky_bay_response(dv, li.dir, n, li.size, ca, nl, max(d2, 0.04), transport_enabled(2048u));

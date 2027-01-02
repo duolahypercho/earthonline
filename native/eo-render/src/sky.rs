@@ -1492,14 +1492,23 @@ impl GpuLight {
 
     pub fn from_lamp(l: &LampLight) -> Self {
         let f = |v: [f64; 3]| v.map(|x| x as f32);
+        // A plain point has no cone. Use a ramp ending at the minimum
+        // direction cosine so every raster consumer gets unit weight, even
+        // on the back axis. rt_local_lobe distinguishes this pair from the
+        // negative cutoffs on kind-2 vehicle lights.
+        let (outer, inner) = if l.kind == LampKind::Point && l.cos_outer == 0. && l.cos_inner == 0. {
+            (-2., -1.)
+        } else {
+            (l.cos_outer as f32, l.cos_inner as f32)
+        };
         Self {
             pos: f(l.pos),
             intensity: l.candela as f32,
             color: f(l.color),
             range: l.range as f32,
             dir: f(l.dir),
-            cos_outer: l.cos_outer as f32,
-            cos_inner: l.cos_inner as f32,
+            cos_outer: outer,
+            cos_inner: inner,
             kind: match l.kind {
                 LampKind::Street => 0,
                 LampKind::Headlight => 1,
@@ -6352,6 +6361,27 @@ mod lamp_map_tests {
         let off = LampMapLayout::new(false, true, true);
         assert_eq!(off.format(), wgpu::TextureFormat::R16Float);
         assert_eq!(off.bytes(), 2);
+    }
+
+    #[test]
+    fn point_omni_registration_preserves_candela_and_authored_cones() {
+        let lamp = LampLight {
+            pos: [2., 3., 4.], candela: 4., color: [1., 0.5, 0.25], range: 4.,
+            dir: [0., -1., 0.], kind: LampKind::Point, ..Default::default()
+        };
+        let sources = GpuLight::editor_sources(vec![GpuLight::registered(&lamp)]).unwrap();
+        assert_eq!(&*sources, &[GpuLight {
+            pos: [2., 3., 4.], intensity: 4., color: [1., 0.5, 0.25], range: 4.,
+            dir: [0., -1., 0.], cos_outer: -2., cos_inner: -1., kind: 2, size: 0., pad: REGISTERED_MARK,
+        }]);
+        for (kind, tag) in [(LampKind::Point, 2), (LampKind::Street, 3), (LampKind::Headlight, 1)] {
+            for (outer, inner) in [(-1., 0.), (0., 0.6), (0., f64::from(f32::EPSILON)), (0.5, 1.)] {
+                let gpu = GpuLight::registered(&LampLight {
+                    kind, cos_outer: outer, cos_inner: inner, ..lamp
+                });
+                assert_eq!((gpu.kind, gpu.cos_outer, gpu.cos_inner), (tag, outer as f32, inner as f32));
+            }
+        }
     }
 
     #[test]

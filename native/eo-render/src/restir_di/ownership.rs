@@ -196,7 +196,7 @@ fn direct_room_irradiance_and_split_reuse_gpu() {
     };
     let types = section("struct DiReservoir {", "const RDI_INVALID_LIGHT:");
     let lamp = section("struct RtLocalLight {", "};");
-    let bay = ["sky_bay_factor", "sky_bay_response"].map(|name| function(&trace, name)).join("\n");
+    let bay = ["rt_local_lobe", "sky_bay_factor", "sky_bay_response"].map(|name| function(&trace, name)).join("\n");
     let rooms = section("const IV_MAX_VOLUMES:", "fn iv_eval(");
     let eval = section("fn rdi_light_eligible(", "fn rdi_initial_random(");
     let reuse = function(&trace, "rdi_split_reuse");
@@ -275,7 +275,7 @@ fn direct_storey_cutoff_matches_clustered_and_rejects_stale_history_gpu() {
     let flags = ShaderFeatures { restir_di: true, ..ShaderFeatures::NONE };
     let trace = with_shader_features(flags, super::shader_source);
     let city = crate::wgsl!("../sky_light.wgsl");
-    let functions = ["lk_di_support", "rdi_history_domain", "rdi_light_eligible",
+    let functions = ["lk_di_support", "rt_local_lobe", "rdi_history_domain", "rdi_light_eligible",
         "rdi_eval_irradiance", "rdi_eval_p_hat"]
         .map(|name| function(&trace, name)).join("\n");
     let beams = crate::lamp_beams::splice_for("// car-beam-fns\n".into(), true);
@@ -434,7 +434,7 @@ fn direct_road_angles_follow_frame_cinematic_optics_and_dusk_gpu() {
     direct_window_grid(true, true);
 }
 
-fn direct_window_grid(sky: bool, night: bool) {
+fn direct_window_prelude(sky: bool, night: bool) -> String {
     let flags = ShaderFeatures {
         source_lighting: true,
         restir_di: true,
@@ -451,11 +451,11 @@ fn direct_window_grid(sky: bool, night: bool) {
         String::new()
     };
     let functions = [
-        "lk_di_support", "sky_bay_factor", "sky_bay_response", "rdi_light_eligible",
+        "lk_di_support", "rt_local_lobe", "sky_bay_factor", "sky_bay_response", "rdi_light_eligible",
         "rdi_eval_irradiance", "rdi_eval_p_hat",
     ].map(|name| function(&trace, name)).join("\n");
     let beams = crate::lamp_beams::splice("// car-beam-fns\n".into());
-    let probe = format!(r#"
+    format!(r#"
 struct RtLocalLight {{
     pos: vec3f, intensity: f32, color: vec3f, range: f32, dir: vec3f, cos_outer: f32,
     cos_inner: f32, kind: u32, size: f32, pad: f32,
@@ -483,6 +483,69 @@ fn lk_luma(rgb: vec3f) -> f32 {{ return rgb.x; }}
 {beams}
 {functions}
 @group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+"#)
+}
+
+#[test]
+#[ignore = "requires a native GPU"]
+fn direct_point_omni_and_vehicle_cones_gpu() {
+    use eo_sky::lights::{LampKind, LampLight};
+    let point = crate::sky::GpuLight::from_lamp(&LampLight {
+        kind: LampKind::Point, dir: [0., -1., 0.], ..Default::default()
+    });
+    let prelude = direct_window_prelude(false, false);
+    let raster = crate::wgsl!("sky_light.wgsl");
+    let raster = raster.split_once("} else if (li.kind >= 2u) {").unwrap().1
+        .split_once("if (li.kind == 3u)").unwrap().0;
+    let probe = format!(r#"{prelude}
+fn clustered(li: RtLocalLight, ca: f32) -> f32 {{
+    var shape = 0.;
+    {raster}
+    return shape;
+}}
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {{
+    let i = id.x;
+    let c = array(1., 0., -1., .5, .75, .3, .15, 1.)[i];
+    let l = vec3f(sqrt(1. - c*c), c, 0.);
+    let d = select(2., 4., i == 7u);
+    let p = RtLocalLight(d*l, 4., vec3f(1., .5, .25), 4., vec3f(0., -1., 0.),
+        {outer:?}, {inner:?}, {kind}u, 0., 0.);
+    var spot = p;
+    spot.kind = 3u;
+    spot.cos_outer = .5;
+    spot.cos_inner = 1.;
+    var signal = p;
+    signal.cos_outer = 0.;
+    signal.cos_inner = .6;
+    var roof = p;
+    roof.cos_outer = -2.;
+    roof.cos_inner = -1.5;
+    let w = vec3f(0.);
+    results[2u*i] = vec4f(rdi_eval_irradiance(w, l, p).x, rdi_eval_p_hat(w, l, .5, p),
+        clustered(p, c), rdi_eval_irradiance(w, l, spot).x);
+    results[2u*i+1u] = vec4f(rdi_eval_p_hat(w, l, .5, spot), clustered(spot, c),
+        rdi_eval_irradiance(w, l, signal).x, rdi_eval_irradiance(w, l, roof).x);
+}}
+"#, outer = point.cos_outer, inner = point.cos_inner, kind = point.kind);
+    let rows = crate::metal_energy_tests::read_grid(probe, 8, 1).expect("GPU readback required");
+    assert_eq!(rows.len(), 8);
+    // Below, beside, above, spot cutoff and midpoint, signal and roof midpoints, range cutoff.
+    let ramp = |x: f32| { let t = x.clamp(0., 1.); t*t*(3.-2.*t) };
+    for (i, c) in [1., 0., -1., 0.5, 0.75, 0.3, 0.15, 1.].into_iter().enumerate() {
+        let e = if i == 7 { 0. } else { 225. / 256. };
+        let s = ramp(2.*c - 1.);
+        let expected = [e, 0.5*e, 1., s*e, 0.5*s*e, s, e*ramp(c/0.6), e*ramp(c + 0.35)];
+        for (j, want) in expected.into_iter().enumerate() {
+            let got = rows[i][j];
+            assert!((got - want).abs() < 0.00002, "lane {i} channel {j}: got {got}, expected {want}");
+        }
+    }
+}
+
+fn direct_window_grid(sky: bool, night: bool) {
+    let prelude = direct_window_prelude(sky, night);
+    let probe = format!(r#"{prelude}
 @compute @workgroup_size(1)
 fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     let i = id.x;
@@ -596,7 +659,7 @@ fn direct_road_floor_focus_matches_clustered_irradiance_gpu() {
         let raster = &city[city.find("var e = li.intensity * shape * w2").unwrap()..];
         let raster = &raster[..raster.find("if (LS_SHADER").unwrap()];
         let functions = [
-            "lk_di_support", "lk_road_floor_irradiance", "rdi_light_eligible",
+            "lk_di_support", "rt_local_lobe", "lk_road_floor_irradiance", "rdi_light_eligible",
             "rdi_eval_irradiance", "rdi_eval_p_hat",
         ].map(|name| function(&trace, name)).join("\n");
         let probe = format!(r#"
