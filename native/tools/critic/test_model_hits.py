@@ -74,9 +74,153 @@ class ModelHits(unittest.TestCase):
         self.doc = clip(self.on, True)
         self.control = clip(self.off, False)
 
+    def tracked_pair(self):
+        key = hashlib.sha256(b"placement-A").digest()[:8][::-1].hex()
+        track = dict(id="house", group=2, record="placement-A", source="facade.glb",
+                     revision="d"*64, state="Resident", ready=True, near_selected=True,
+                     detailed=True, near_fade=False)
+        for folder, doc in ((self.on, self.doc), (self.off, self.control)):
+            plan = folder / "capture/clip.json"
+            spec, = json.loads(plan.read_bytes())
+            save(plan, [dict(spec, track_models=["house"])])
+            info = json.loads((folder / "inputs.json").read_bytes())
+            info["camera"]["sha256"] = hashlib.sha256(plan.read_bytes()).hexdigest()
+            save(folder / "inputs.json", info)
+            for row in doc["frames"]:
+                row["tracked_models"] = dict(models=[dict(track)])
+                if folder == self.off:
+                    ray = dict(resident_models=0, resident_triangles=0, published=0, retired=0,
+                               pending=0, unsupported=0, disabled=1, cancelled=0)
+                    off = dict(ray_models=ray, model_pages_enabled=False, camera=False, active=[])
+                    row["cluster_geometry"] = dict(roster=off, nanite_pages=dict(coverage=off))
+                    continue
+                c = row["cluster_geometry"]
+                # The second active part is registered but not present in the camera sample.
+                for report, field in ((c["roster"], "model_cook"), (c["nanite_pages"]["coverage"], None)):
+                    parts = report["active"]
+                    parts.append(dict(deepcopy(parts[0]), bank=1, object=23))
+                    a, b = [p[field]["asset"] if field else p["asset"] for p in parts]
+                    a["object"] = b["object"] = key
+                    b.update(part=3, original_material=18, resolved_material=102)
+                    if field:
+                        b.update(scene_id=23, first_index=1005, upload_sha256="e"*64)
+                if c["bank_sources"]:
+                    c["bank_sources"].append(dict(c["bank_sources"][0], bank=1, object=23))
+            save(folder / "road.json", doc)
+
+    def test_joint_registration_for_two_parts_without_claiming_pixel_coverage(self):
+        self.tracked_pair()
+        result = check.verify(self.on, self.off)
+        self.assertEqual(result["registration_state"], "observed")
+        house = result["clips"]["road"]["tracked_models"]["house"]
+        self.assertEqual(house["paired_frames"], 3)
+        first, second = house["parts"]
+        self.assertEqual([first["part"], second["part"]], [2, 3])
+        self.assertEqual((second["original_material"], second["resolved_material"]), (18, 102))
+        self.assertEqual(first["camera_sample"]["scene_id"], 22)
+        self.assertIsNone(second["camera_sample"])
+
+    def test_unpaired_ordinary_selection_cannot_certify_parts_despite_a_ray_match(self):
+        self.tracked_pair()
+        for reason in ("missing", "requested", "far", "no_roster"):
+            control = deepcopy(self.control)
+            for row in control["frames"]:
+                m = row["tracked_models"]["models"][0]
+                if reason == "missing":
+                    row.pop("tracked_models")
+                elif reason == "requested":
+                    m.update(state="Requested", ready=False, near_selected=False)
+                elif reason == "far":
+                    m.update(detailed=False, near_selected=False)
+                else:
+                    row.pop("cluster_geometry")
+            save(self.off / "road.json", control)
+            with self.subTest(reason=reason):
+                result = check.verify(self.on, self.off)
+                self.assertEqual(result["ray_state"], "observed")
+                self.assertEqual(result["registration_state"], "incomplete")
+                self.assertEqual(result["state"], "incomplete")
+                self.assertEqual(result["clips"]["road"]["tracked_models"]["house"]["parts"], [])
+
+    def test_one_part_repeated_across_frames_is_not_a_multipart_model(self):
+        self.tracked_pair()
+        for row in self.doc["frames"]:
+            c = row["cluster_geometry"]
+            c["roster"]["active"].pop()
+            c["nanite_pages"]["coverage"]["active"].pop()
+            if c["bank_sources"]:
+                c["bank_sources"].pop()
+        save(self.on / "road.json", self.doc)
+        self.assertEqual(check.verify(self.on, self.off)["registration_state"], "incomplete")
+
+    def test_mismatched_placement_or_bindings_are_invalid(self):
+        self.tracked_pair()
+        for edit in (dict(id="other"), dict(revision="c"*64), dict(record="placement-B"),
+                     dict(source="other.glb"), dict(group=3), dict(near_selected=False)):
+            other = deepcopy(self.control)
+            other["frames"][1]["tracked_models"]["models"][0].update(edit)
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                check.compare(self.doc, other, ["house"])
+        for edit in (dict(source="different.glb"), dict(revision="c"*64),
+                     dict(original_material=17), dict(original_material=16), dict(first_index=1003),
+                     dict(object="f"*16)):
+            doc = deepcopy(self.doc)
+            for row in doc["frames"]:
+                c = row["cluster_geometry"]
+                c["roster"]["active"][1]["model_cook"]["asset"].update(edit)
+                part = c["nanite_pages"]["coverage"]["active"][1]["asset"]
+                part.update({k: v for k, v in edit.items() if k in part})
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                check.compare(doc, self.control, ["house"])
+
+    def test_another_placement_of_the_same_source_needs_its_own_parts(self):
+        self.tracked_pair()
+        for doc in (self.doc, self.control):
+            for row in doc["frames"]:
+                tracks = row["tracked_models"]["models"]
+                tracks.append(dict(tracks[0], id="next", record="placement-B", group=3))
+        tracked = check.compare(self.doc, self.control, ["house", "next"])["tracked_models"]
+        self.assertFalse(tracked["house"]["gaps"])
+        self.assertTrue(tracked["next"]["gaps"])
+        self.assertEqual(tracked["next"]["parts"], [])
+        with self.assertRaisesRegex(ValueError, "invalid tracked model plan"):
+            check.compare(self.doc, self.control, ["house", "house"])
+
+    def test_unregistered_or_stale_ordinary_camera_cannot_substitute_for_a_match(self):
+        self.tracked_pair()
+        c = self.control["frames"][0]["cluster_geometry"]
+        for info in (c["roster"], c["nanite_pages"]["coverage"]):
+            info["camera"] = True
+        with self.assertRaisesRegex(ValueError, "disabled control"):
+            check.compare(self.doc, self.control, ["house"])
+        for info in (c["roster"], c["nanite_pages"]["coverage"]):
+            info["camera"] = False
+        for row in self.doc["frames"]:
+            c = row["cluster_geometry"]
+            c["roster"]["active"][1]["model_cook"]["asset"] = None
+            c["nanite_pages"]["coverage"]["active"][1].update(registered=False, asset=None)
+        tracked = check.compare(self.doc, self.control, ["house"])["tracked_models"]
+        self.assertTrue(tracked["house"]["gaps"])
+        self.assertEqual(len(tracked["house"]["parts"]), 1)
+
+    def test_revisited_clip_keeps_uploaded_geometry_and_materials(self):
+        self.tracked_pair()
+        catalog = {}
+        check.compare(self.doc, self.control, ["house"], catalog)
+        for change in (dict(upload_sha256="a"*64), dict(resolved_material=42)):
+            doc = deepcopy(self.doc)
+            for row in doc["frames"]:
+                c = row["cluster_geometry"]
+                c["roster"]["active"][0]["model_cook"]["asset"].update(change)
+                if "resolved_material" in change:
+                    c["nanite_pages"]["coverage"]["active"][0]["asset"].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "binding changed"):
+                check.compare(doc, self.control, ["house"], catalog)
+
     def test_same_part_and_page_survive_changing_tlas_slot(self):
         out = check.verify(self.on, self.off)
         self.assertEqual(out["state"], "observed")
+        self.assertEqual(out["registration_state"], "unrequested")
         event, = out["clips"]["road"]["examples"]
         self.assertFalse(event["before"]["resident"])
         self.assertTrue(event["after"]["resident"])

@@ -1,10 +1,12 @@
 """Check sampled model ray lookups across a camera page transition, offline.
 
 From native run python3 -B tools/critic/model_hits.py MODELS MODELS_PARALLAX.
-Exit 0 for a retained matched sample, 1 for contradictory data, 2 for incomplete evidence.
+When track_models is present, also check registered parts against the ordinary control.
+Exit 0 for observed requests, 1 for contradictory data, 2 for incomplete evidence.
 """
 import argparse
 from collections import Counter
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -96,7 +98,7 @@ def registration(c, enabled):
             and r["model_pages_enabled"] is cover["model_pages_enabled"]
             and r["camera"] is cover["camera"], "camera route mismatch")
     if not enabled:
-        require(not r["model_pages_enabled"] and not ray["published"] and not ray["pending"]
+        require(not r["camera"] and not r["model_pages_enabled"] and not ray["published"] and not ray["pending"]
                 and not any(a["source"] == "Model" for a in (*r["active"], *cover["active"])),
                 "disabled control retained streamed model ownership")
     return ray
@@ -191,7 +193,121 @@ def selections(doc, row, owners, history):
     return pages
 
 
-def compare(doc, control):
+class TrackedParts:
+    """Join placement records, ordinary selection and the current camera banks."""
+
+    def __init__(self, names, catalog):
+        require(isinstance(names, list) and len(names) <= 16
+                and all(isinstance(n, str) and n.strip() for n in names)
+                and len(set(names)) == len(names), "invalid tracked model plan")
+        self.names = names
+        self.catalog = catalog  # Stable across bank assignments and clips in this pair.
+        self.parts = {n: {} for n in names}
+        self.paired = Counter()
+        self.missing = Counter()
+
+    def read(self, row, side):
+        receipt = row.get("tracked_models")
+        if receipt is None:
+            self.missing[side] += 1
+            return {}
+        models = receipt["models"]
+        require([m["id"] for m in models] == self.names, "wrong tracked model list")
+        seen = {}
+        for m in models:
+            name = m["id"]
+            require(all(isinstance(m[k], str) and m[k].strip() for k in ("source", "record"))
+                    and re.fullmatch("[0-9a-f]{64}", m["revision"]) and count(m["group"])
+                    and m["state"] in ("Absent", "Requested", "Queued", "Resident", "Failed")
+                    and all(type(m[k]) is bool for k in ("ready", "detailed", "near_fade", "near_selected"))
+                    and m["near_selected"] == ((m["ready"] and m["detailed"]) or m["near_fade"]),
+                    "invalid tracked model selection")
+            # authored::model_primitive hashes the placement record, not the GLB URL.
+            digest = hashlib.sha256(m["record"].encode()).digest()
+            key = f"{int.from_bytes(digest[:8], 'little'):016x}"
+            identity = dict(object=key, **{k: m[k] for k in ("source", "record", "revision", "group")})
+            require(self.catalog.setdefault(name, identity) == identity
+                    and self.catalog.setdefault(("record", key), name) == name
+                    and self.catalog.setdefault(("group", m["group"]), name) == name,
+                    "tracked source, revision or group changed")
+            seen[key] = m
+        return seen
+
+    def observe(self, row, other, owners):
+        if not self.names:
+            return
+        current = self.read(row, "enabled")
+        ordinary = self.read(other, "ordinary")
+        paired = set()
+        for key in current.keys() & ordinary.keys():
+            if other.get("cluster_geometry") and all(
+                    m["state"] == "Resident" and m["ready"] and m["near_selected"]
+                    for m in (current[key], ordinary[key])):
+                paired.add(key)
+                self.paired[current[key]["id"]] += 1
+
+        # A registered bank can have no sampled draw. A split only selects children.
+        sampled = {s["object"] for s in (row.get("cluster_geometry") or {}).get("visible_samples", ())
+                   if s["level"] != "split"}
+        tiles, placements, ranges = {}, {}, {}
+        for a in owners.values():
+            b = a.get("binding")
+            if not b:
+                continue
+            key = b["object"]
+            require(tiles.setdefault(a["tile"], key) == key and placements.setdefault(key, a["tile"]) == a["tile"],
+                    "mixed placement or duplicate model upload")
+            target = current.get(key) or ordinary.get(key)
+            if target is None:
+                continue
+            require(b["source"] == target["source"] and b["revision"] == target["revision"],
+                    "registered part has the wrong tracked source")
+            # Addresses can change on relocation. Materials and uploaded content cannot.
+            path = a["model_cook"]["path"]
+            require(path in ("exact_replay", "pinned_exact", "paged") and (path == "paged") == bool(a["pages"]),
+                    "wrong tracked part page route")
+            part = b["part"]
+            ranges.setdefault(key, []).append((part, b["first_index"], b["index_count"]))
+            binding = {k: b[k] for k in ("original_material", "resolved_material", "index_count", "upload_sha256")}
+            # eo_assets::glb groups each used material into a single ordered part.
+            material = (key, "material", b["original_material"])
+            require(self.catalog.setdefault((key, part), binding) == binding
+                    and self.catalog.setdefault(material, part) == part,
+                    "tracked part or material binding changed")
+            if key not in paired:
+                continue
+            evidence = self.parts[target["id"]].setdefault(part, dict(
+                **binding, tick=row["sim_frame"], serial=row["cluster_geometry"]["submitted_serial"],
+                bank=a["bank"], first_serial=a["first_serial"], scene_id=b["scene_id"],
+                first_index=b["first_index"], path=path, camera_sample=None))
+            if b["scene_id"] in sampled and evidence["camera_sample"] is None:
+                evidence["camera_sample"] = dict(tick=row["sim_frame"], scene_id=b["scene_id"], bank=a["bank"])
+
+        for key, spans in ranges.items():
+            spans.sort()
+            for (i, start, length), (j, after, _) in zip(spans, spans[1:]):
+                require(start + length <= after and
+                        self.catalog[key, i]["original_material"] < self.catalog[key, j]["original_material"],
+                        "overlapping or unordered model parts")
+
+    def report(self):
+        result = {}
+        for name, parts in self.parts.items():
+            gaps = []
+            if self.missing:
+                gaps.append("missing tracked model receipt")
+            if not self.paired[name]:
+                gaps.append("no matched resident near selection")
+            if len(parts) < 2:
+                gaps.append("fewer than two registered parts on matched selections")
+            result[name] = dict(identity=self.catalog.get(name), paired_frames=self.paired[name],
+                                missing_receipts=dict(self.missing),
+                                parts=[dict(part=i, **parts[i]) for i in sorted(parts)], gaps=gaps)
+        return result
+
+
+def compare(doc, control, tracks=None, catalog=None):
+    tracked = TrackedParts([] if tracks is None else tracks, {} if catalog is None else catalog)
     stats = Counter()
     banks, bindings, identities, previous = {}, {}, {}, {}
     prior_serial = last_published = last_retired = 0
@@ -212,6 +328,7 @@ def compare(doc, control):
         ray = registration(c, True) if c else None
         if ray is None or not c["roster"]["model_pages_enabled"]:
             require(not hit or not hit["hits"], "model hit without active ray registration")
+            tracked.observe(row, other, {})
             stats["no_model_camera"] += 1
             prior_serial = 0
             previous.clear()
@@ -224,6 +341,7 @@ def compare(doc, control):
                 and ray["retired"] >= last_retired, "replayed camera draw or ray catalog")
         last_published, last_retired = ray["published"], ray["retired"]
         pages = selections(doc, row, owners, banks)
+        tracked.observe(row, other, owners)
         live = {}
         for bank, a in owners.items():
             if a["source"] != "Model":
@@ -288,20 +406,28 @@ def compare(doc, control):
                     examples.append(dict(before=before, after=state, base=w["base"], scene_id=obj,
                                          bank=bank, first_serial=a["first_serial"], local_page=page,
                                          ray_triangles=a["ray_model_triangles"], asset=asset))
-    return dict(counts=dict(stats), examples=examples)
+    return dict(counts=dict(stats), examples=examples, tracked_models=tracked.report())
 
 
 def verify(enabled, disabled):
     signature = plan(enabled, True)
     require(signature == plan(disabled, False), "unmatched inputs, camera or revision")
     specs, _, _ = cards.light.clip_plan(enabled)
-    results = {}
+    results, catalog = {}, {}
     for spec in specs:
         name = spec["name"]
-        results[name] = compare(*(json.loads((folder / (name + ".json")).read_bytes())
-                                  for folder in (enabled, disabled)))
+        tracks = spec.get("track_models", [])
+        require(isinstance(tracks, list), "invalid tracked model list")
+        pair = (json.loads((folder / (name + ".json")).read_bytes()) for folder in (enabled, disabled))
+        results[name] = compare(*pair, tracks=tracks, catalog=catalog)
     matched = any(r["examples"] for r in results.values())
-    return dict(commit=signature[0]["commits"], state="observed" if matched else "incomplete",
+    tracked = [m for r in results.values() for m in r["tracked_models"].values()]
+    gaps = any(m["gaps"] for m in tracked)
+    return dict(commit=signature[0]["commits"], state="observed" if matched and not gaps else "incomplete",
+                ray_state="observed" if matched else "incomplete",
+                registration_state=("incomplete" if gaps else "observed") if tracked else "unrequested",
+                registration_scope="Enabled source and material registration on paired resident near selections. "
+                "Ordinary selections do not record per-part draws or material bindings. Camera samples exclude splits.",
                 clips=results, scope="One selected streamed model lookup per draw, including cache updates. "
                 "Requires a registered part and the same camera page observed missing and resident, "
                 "with stable ray publication, geometry and hit-table address. No final pixel, "
