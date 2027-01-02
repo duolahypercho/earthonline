@@ -34,6 +34,121 @@ def tap(row):
     return row["card_probes"]["samples"][0]
 
 
+def reveal_clips():
+    on, off = clips()
+    for rows in (on, off):
+        for i, row in enumerate(rows):
+            row["view"]["time_of_day"] = 16
+            probes = row["card_probes"]
+            t = tap(row)
+            t["source"]["custom"] = 84
+            t.update(projection=[0, 0, 0, 1, 1065353216, 1065353216, 1065353216, 6],
+                     direct=[1.]*3, changes=2 if i == 4 else 0,
+                     history=("capture_changed" if i == 4 else "retained") if rows is on else "uncached",
+                     indirect=[0.2 if rows is on and i == 4 else 1.]*3)
+            probes.update(rejected=[], frame=20+i)
+            if i in (2, 3):
+                hit = {k: t[k] for k in ("page", "face", "projection", "source")}
+                hit.update(reason="other_owner", hit_slot=8, hit_custom=92,
+                           hit_depth=0.2 if i == 2 else 0.3, changes=2 if i == 2 else 0)
+                probes.update(samples=[], rejected=[hit])
+    return on, off
+
+
+def blocker(row):
+    return row["card_probes"]["rejected"][0]
+
+
+def events(on, off):
+    return rr.compare({"name": "visibility"}, on, off)["card_reveals"]
+
+
+class CardReveal(unittest.TestCase):
+    def test_first_clear_and_recovery_use_control_in_card_space(self):
+        a, b = reveal_clips()
+        event, = events(a, b)
+        self.assertEqual((event["last_visible_tick"], event["blocked_ticks"], event["clear_tick"]), (1, 2, 4))
+        self.assertEqual((event["on_ticks"], event["off_ticks"], event["extra_ticks"]), (1, 0, 1))
+        self.assertAlmostEqual(event["first_on"], .2)
+        self.assertAlmostEqual(event["first_off"], 1.)
+        self.assertAlmostEqual(event["first_error"], -.8)
+        self.assertLess(event["farthest_blocker"], event["target_depth"])
+        self.assertEqual(event["target_slot"], 6)
+        self.assertEqual(event["blockers"], [dict(tick=2, slot=8, custom=92, depth=.2),
+                                             dict(tick=3, slot=8, custom=92, depth=.3)])
+
+    def test_rejects_unproven_or_more_distant_blockers(self):
+        for change in (dict(reason="backface"), dict(reason="miss"), dict(reason="unidentified"),
+                       dict(reason="outside"), dict(reason="unsupported"), dict(hit_depth=.5),
+                       dict(hit_depth=.7), dict(hit_depth=-.1), dict(hit_depth=None),
+                       dict(hit_depth=float("nan")), dict(hit_slot=6), dict(hit_slot=None),
+                       dict(projection=None), dict(changes=0)):
+            with self.subTest(change=change):
+                a, b = reveal_clips()
+                for row in a[2], b[2]:
+                    blocker(row).update(change)
+                self.assertFalse(events(a, b))
+
+    def test_no_reveal_across_camera_only_return_or_unpaired_gaps(self):
+        for change in (dict(hit_custom=21), dict(hit_slot=10), dict(hit_depth=.3), dict(page=2)):
+            a, b = reveal_clips()
+            blocker(a[2]).update(change)
+            self.assertFalse(events(a, b))
+        a, b = reveal_clips()
+        for row in a[2], b[2], a[3], b[3]:
+            row["view"]["camera"] = [1]*5
+            row["card_probes"]["rejected"] = []
+        self.assertFalse(events(a, b))
+
+    def test_invalidated_discontinuous_or_changed_target_does_not_match(self):
+        for alter in (lambda r: r[2]["card_probes"].update(atlas=7),
+                      lambda r: r[3]["card_probes"].update(frame=21),
+                      lambda r: r[2]["view"].update(time_of_day=14),
+                      lambda r: blocker(r[2])["projection"].__setitem__(0, 1065353216),
+                      lambda r: tap(r[1])["source"]["source"].update(rt_key="Tile(11)"),
+                      lambda r: tap(r[4]).update(primitive=2),
+                      lambda r: tap(r[4]).update(integrated=False),
+                      lambda r: tap(r[4]).update(changes=0),
+                      lambda r: tap(r[4]).update(direct=[0.]*3),
+                      lambda r: tap(r[4]).update(projection=None)):
+            a, b = reveal_clips()
+            alter(a)
+            alter(b)
+            self.assertFalse(events(a, b))
+        a, b = reveal_clips()
+        for history in ("retained", "ray_changed"):
+            tap(a[4]).update(history=history)
+            self.assertFalse(events(a, b))
+
+    def test_ambiguous_or_corrupt_projection(self):
+        a, b = reveal_clips()
+        duplicate = deepcopy(blocker(a[3]))
+        duplicate["page"] = 9
+        a[3]["card_probes"]["rejected"].append(duplicate)
+        self.assertFalse(events(a, b))
+        duplicate["page"] = 1
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            events(a, b)
+        for i, value in [(3, 5), (7, 8), (2, 2**32), (4, 0), (0, 2139095040)]:
+            a, b = reveal_clips()
+            blocker(a[2])["projection"][i] = value
+            with self.assertRaisesRegex(ValueError, "projection|bounds"):
+                events(a, b)
+
+    def test_unobserved_recovery_is_not_zero_lag(self):
+        a, b = reveal_clips()
+        for rows in (a, b):
+            for row in rows[4:]:
+                tap(row)["indirect"] = [0.]*3
+        event, = events(a, b)
+        self.assertEqual(event["first_error"], 0.)
+        self.assertIsNone(event["extra_ticks"])
+        a, b = reveal_clips()
+        event, = events(a[:5], b[:5])
+        self.assertEqual(event["observed_through_ticks"], 0)
+        self.assertIsNone(event["extra_ticks"])
+
+
 class Response(unittest.TestCase):
     def test_rising_and_falling_response_and_steady_noise_are_distinct(self):
         for direction in (-1, 1):

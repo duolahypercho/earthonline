@@ -1,7 +1,7 @@
 """Measure native card light during holds and a recorded sun step.
 
 From native run python3 -m tools.earth_perf.radiosity_response ON --against OFF
-Use --require static for the static subset. The default requires all three cases.
+Use --require static or --require disoccluded for one class. The default requires all three.
 Exit 1 for missing measurements and 2 for invalid inputs. No task state changes.
 """
 import argparse
@@ -9,6 +9,7 @@ import json
 import math
 from pathlib import Path
 import statistics
+import struct
 import sys
 
 from . import light_receipts as light, lumen_receipts as lumen, radiosity_receipts as radio, sun_reuse
@@ -53,6 +54,8 @@ def series(folder, spec, vsm, commit, flags, grid, enabled, identity):
             probes = out["card_probes"]
             check(count(probes["atlas"]) and probes["atlas"] == cache["lifecycle"]["atlas"]
                   and count(probes["frame"]), "Stale probe atlas")
+            check(all(count(t["page"]) and t["page"] < cache["cards"] for t in probes.get("rejected", [])),
+                  "Rejected probe outside its atlas")
             previous = frames[-1].get("card_probes") if frames else None
             if previous and previous["atlas"] == probes["atlas"]:
                 check(probes["frame"] == previous["frame"] + 1, "Missing card draw")
@@ -79,6 +82,123 @@ def step_tick(spec, frames):
     return edge
 
 
+def projection(t):
+    """The native eight-word orthographic card transform, including owner slot."""
+    words = t.get("projection")
+    if words is None:
+        return None
+    check(isinstance(words, list) and len(words) == 8 and all(count(w) and w < 2**32 for w in words)
+          and count(t["face"]) and t["face"] < 6 and words[3] == t["face"]
+          and count(t["source"]["slot"]) and words[7] == t["source"]["slot"], "Wrong card projection")
+    center = struct.unpack("<3f", struct.pack("<3I", *words[:3]))
+    extent = struct.unpack("<3f", struct.pack("<3I", *words[4:7]))
+    check(all(map(math.isfinite, center + extent)) and min(extent) > 0, "Invalid card bounds")
+    return tuple(words)
+
+
+def indexed(row):
+    """A missing or duplicated projection supplies no evidence, even on a different page."""
+    probes = row.get("card_probes", {})
+    if row["state"] != "recorded" or "rejected" not in probes:
+        return {}
+    pages, items = set(), {}
+    check(all("reason" not in t for t in probes["samples"])
+          and all("reason" in t and "integrated" not in t for t in probes["rejected"]),
+          "Ambiguous accepted and rejected card probes")
+    for t in probes["samples"] + probes["rejected"]:
+        check(count(t["page"]) and t["page"] not in pages, "Conflicting card page")
+        pages.add(t["page"])
+        transform = projection(t)
+        if not transform or "rt_key" not in t["source"]["source"]:
+            continue
+        key = (json.dumps(t["source"], sort_keys=True), transform)
+        items[key] = t if key not in items else None
+    return {k: v for k, v in items.items() if v is not None}
+
+
+def visibility(a, b, taps):
+    """Only native rejected hits can establish obstruction in card space."""
+    left, right = indexed(a), indexed(b)
+    clear, blocked = {}, {}
+    for key, t in taps.items():
+        # The full paired identity includes the target primitive, depth and position.
+        ray = t["ray"]
+        if ray in left and ray in right:
+            clear[ray] = (key, t)
+    for ray in left.keys() & right.keys():
+        x, y = left[ray], right[ray]
+        if x.get("reason") != "other_owner" or y.get("reason") != "other_owner":
+            continue
+        fields = ("hit_slot", "hit_custom", "hit_depth")
+        if any(x[k] != y[k] for k in fields):
+            continue
+        if not all(count(t["hit_slot"]) and t["hit_slot"] < 2**32 and t["hit_slot"] != ray[1][7]
+                   and count(t["hit_custom"]) and t["hit_custom"] < 2**32
+                   and number(t["hit_depth"]) and 0 <= t["hit_depth"] <= 1
+                   and count(t["changes"]) for t in (x, y)):
+            continue
+        blocked[ray] = (x, y)
+    return clear, blocked
+
+
+def reveals(series, reference, frames):
+    """Clear, one or more observed closer blockers, then the same clear receiver."""
+    tracks = [visibility(a, b, taps) for a, b, taps in zip(series, reference, frames)]
+    events = []
+    for i, (clear, _) in enumerate(tracks):
+        if i < 2:
+            continue
+        for ray in sorted(clear.keys() & tracks[i-1][1].keys()):
+            key, now = clear[ray]
+            j = i - 1
+            while j > 0 and ray in tracks[j][1]:
+                j -= 1
+            old_key, old = tracks[j][0].get(ray, (None, None))
+            if (old_key != key or old["direct"] != now["direct"] or now["retained"]
+                    or not now["recaptured"] or not 0 <= now["depth"] <= 1):
+                continue
+            hour = series[i]["view"]["time_of_day"]
+            if any(r["view"]["time_of_day"] != hour for r in series[j:i+1]):
+                continue
+            hits = [tracks[n][1][ray] for n in range(j+1, i)]
+            if (not all(t["changes"] & 2 for t in hits[0])
+                    or any(a["hit_depth"] >= now["depth"] for a, _ in hits)):
+                continue
+            # Each command must draw every intermediate tick in the same atlas.
+            if any((x["page"], y["page"]) != now["pages"] for x, y in hits):
+                continue
+            if any(r[n]["card_probes"]["frame"] != r[j]["card_probes"]["frame"] + n - j
+                   or r[n]["card_probes"]["atlas"] != r[j]["card_probes"]["atlas"]
+                   for r in (series, reference) for n in range(j+1, i+1)):
+                continue
+            after = []
+            for n in range(i, len(tracks)):
+                target, t = tracks[n][0].get(ray, (None, None))
+                if (target != key or t["direct"] != now["direct"] or series[n]["view"]["time_of_day"] != hour
+                        or (n > i and not t["unchanged"])):
+                    break
+                after.append(t)
+            # No radiance is inferred while hidden. Timing is relative to
+            # the observed unfiltered clear level, from the first clear tick.
+            level = statistics.median(t["off"] for t in after[:HOLD]) if len(after) >= HOLD else None
+            event = dict(owner=now["owner"], page=now["page"], control_page=now["pages"][1],
+                         face=now["face"], target_slot=ray[1][7], projection=ray[1],
+                         primitive=now["primitive"], target_depth=now["depth"],
+                         last_visible_tick=j, blocked_ticks=len(hits), clear_tick=i,
+                         blockers=[dict(tick=j+1+n, slot=x["hit_slot"], custom=x["hit_custom"],
+                                        depth=x["hit_depth"]) for n, (x, _) in enumerate(hits)],
+                         farthest_blocker=max(x["hit_depth"] for x, _ in hits),
+                         first_on=now["on"], first_off=now["off"], first_error=now["on"] - now["off"],
+                         control_level=level, observed_through_ticks=len(after)-1)
+            for mode in ("on", "off"):
+                event[mode + "_ticks"] = (first_half([t[mode] for t in after], 0, level)
+                                         if level is not None and level > 0 else None)
+            on, off = event["on_ticks"], event["off_ticks"]
+            event["extra_ticks"] = on - off if None not in (on, off) else None
+            events.append(event)
+    return events
+
+
 def pair(a, b):
     """Same surface, primitive, position, pose and light. Never key solely by a physical page."""
     check(a["frame"] == b["frame"] and a["view"] == b["view"], "Unmatched views")
@@ -100,8 +220,15 @@ def pair(a, b):
               and count(x["changes"]) and count(y["changes"]) and y["history"] == "uncached",
               "Invalid static probe or disabled history")
         # A new allocation cuts the sequence even if it happens to have the same bytes.
-        identity = key + (a["card_probes"]["atlas"], b["card_probes"]["atlas"], x["page"], y["page"])
+        transform = projection(x)
+        if transform != projection(y):
+            continue
+        pages = (x["page"], y["page"])
+        identity = (key, a["card_probes"]["atlas"], b["card_probes"]["atlas"], pages, transform)
         taps[identity] = dict(owner=owner, page=x["page"], face=x["face"], direct=x["direct"],
+                              ray=(json.dumps(x["source"], sort_keys=True), transform), pages=pages, depth=x["depth"],
+                              primitive=x["primitive"], recaptured=bool(x["changes"] & y["changes"] & 2)
+                              and x["history"] in ("uncached", "capture_changed"),
                               on=radio.luma(x["indirect"]), off=radio.luma(y["indirect"]),
                               retained=x["history"] == "retained", unchanged=x["changes"] == y["changes"] == 0)
     return taps, dynamic
@@ -179,7 +306,8 @@ def compare(spec, series, reference):
                 changes.append(event)
     steady.sort(key=lambda w: (w["start"], w["page"]))
     return dict(name=spec["name"], draws=len(frames), unavailable=unavailable, step_tick=edge,
-                nonstatic_pairs=dynamic, stationary_windows=steady, light_steps=changes)
+                nonstatic_pairs=dynamic, stationary_windows=steady, light_steps=changes,
+                card_reveals=reveals(series, reference, frames))
 
 
 def verify(on, off):
@@ -196,10 +324,17 @@ def verify(on, off):
     measured = sum(e["extra_ticks"] is not None for e in steps)
     static = dict(state="measured" if holds and measured else "incomplete", steady_windows=holds,
                   measured_steps=measured, censored_steps=len(steps)-measured)
+    events = [e for c in clips for e in c["card_reveals"]]
+    timed = sum(e["extra_ticks"] is not None for e in events)
+    disoccluded = dict(state="measured" if timed else "incomplete" if events else "unavailable",
+                       paired_reveals=len(events), timed=timed,
+                       scope="Card projection only. A nearer hit on another owner blocks a fixed probe. "
+                       "Recovery starts on the first clear draw at half the unfiltered three-draw median. "
+                       "No screen-space visibility or lighting change is inferred.")
     return dict(commit=commit, executable=identity["exe_sha256"],
-                state="partial" if holds or steps else "unavailable", static=static,
+                state="partial" if holds or steps or events else "unavailable", static=static,
                 moving=dict(state="unavailable", reason="No persistent actor and surface identity across poses"),
-                disoccluded=dict(state="unavailable", reason="No preceding blocked probe and occluder identity"),
+                disoccluded=disoccluded,
                 clips=clips, scope="Outgoing card luminance before gathering. Variance covers retained holds of "
                 "at least three ticks, excluding any step response. It can include scene variation. "
                 "Lag is the first of two consecutive "
@@ -211,12 +346,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("on", type=Path)
     parser.add_argument("--against", required=True, type=Path)
-    parser.add_argument("--require", choices=("static", "all"), default="all")
+    parser.add_argument("--require", choices=("static", "disoccluded", "all"), default="all")
     args = parser.parse_args(argv)
     try:
         report = verify(args.on, args.against)
         print(json.dumps(report, indent=2, allow_nan=False))
-        classes = ("static",) if args.require == "static" else ("static", "moving", "disoccluded")
+        classes = ("static", "moving", "disoccluded") if args.require == "all" else (args.require,)
         return int(any(report[name]["state"] != "measured" for name in classes))
     except (ValueError, KeyError, TypeError, OSError, IndexError, OverflowError, AttributeError) as exc:
         print(f"Invalid paired radiosity clips: {exc}", file=sys.stderr)
