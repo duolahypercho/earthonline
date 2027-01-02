@@ -457,31 +457,31 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn lumen_surface_cache_gpu_relights_reused_texels_and_retraces_edits() {
-    exercise_capture(false, false, false, false);
+    exercise_capture(CaptureCase::Relight);
 }
 
 #[cfg(test)]
 #[test]
 fn lumen_surface_cache_gpu_idle_refits_keep_pages_but_vertex_edits_revoke_them() {
     crate::rt_scene::local::with(true, || {
-        crate::rt_scene::moved::with(true, || exercise_capture(false, false, false, false))
+        crate::rt_scene::moved::with(true, || exercise_capture(CaptureCase::Relight))
     });
 }
 
 #[cfg(test)]
 #[test]
 fn lumen_surface_cache_gpu_tracks_moving_offscreen_lamps() {
-    exercise_capture(true, false, false, false);
+    exercise_capture(CaptureCase::Lamps);
 }
 
 #[test]
 fn lumen_surface_cache_gpu_shares_card_tile_lists_and_falls_back_across_grid_edges() {
-    exercise_capture(true, false, true, false);
+    exercise_capture(CaptureCase::Binned);
 }
 
 #[test]
 fn lumen_surface_cache_gpu_reuses_static_pages_around_moving_vehicles() {
-    exercise_capture(false, true, false, false);
+    exercise_capture(CaptureCase::Traffic);
 }
 
 #[test]
@@ -530,11 +530,139 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 #[cfg(test)]
 #[test]
 fn lumen_surface_cache_gpu_keeps_opaque_pages_and_retraces_edited_cutouts() {
-    exercise_capture(false, false, false, true);
+    exercise_capture(CaptureCase::Masked);
 }
 
 #[cfg(test)]
-fn exercise_capture(lamps: bool, traffic: bool, binned: bool, masked: bool) {
+#[test]
+fn lumen_surface_cache_gpu_recycled_slot_restarts_light_history() {
+    exercise_capture(CaptureCase::Recycle);
+}
+
+#[cfg(test)]
+enum CaptureCase {
+    Relight,
+    Lamps,
+    Binned,
+    Traffic,
+    Masked,
+    Recycle,
+}
+
+// Drive the same scene update and card writer as play. Nothing in the test
+// injects a change bit, a page assignment or a previous lighting sample.
+#[cfg(test)]
+fn recycle_slot(
+    scene: &crate::rt_scene::RtScene,
+    add: impl Fn(RtKey, u32),
+    light: impl Fn(&[f32]),
+    lit: &[f32],
+    capture: impl Fn(u32) -> (Vec<[u32; 16]>, serde_json::Value),
+) {
+    let first = RtKey::Cell(0, 0);
+    let frame = |key: RtKey, reused: bool| {
+        let (data, report) = capture(if reused { super::SIDES } else { 0 });
+        let source = &report["selected"][0];
+        assert_eq!(source["slot"], 0);
+        assert_eq!(source["source"]["rt_key"], format!("{key:?}"));
+        let hits = &report["counters"]["visibility"];
+        assert_eq!(hits["reused_texels"].as_u64().unwrap() > 0, reused);
+        let counts = &report["radiosity"]["counts"];
+        assert!(counts["rays"].as_u64().unwrap() > 0);
+        assert!(counts["integrated"].as_u64().unwrap() > 0);
+        assert_eq!(counts["ownership_changed"], !reused);
+        if !reused {
+            assert_eq!(counts["prior_valid"], false);
+            assert_eq!(counts["temporal"]["retained"], 0);
+        }
+        (data, report)
+    };
+    let (cold, start) = frame(first, false);
+    let (warm, stable) = frame(first, true);
+    let counts = &stable["radiosity"]["counts"];
+    assert_eq!(counts["prior_valid"], true);
+    assert!(counts["temporal"]["retained"].as_u64().unwrap() > 0);
+    assert!(warm.iter().zip(&cold).all(|(a, b)| a[..4] == b[..4]));
+    assert!(
+        warm.iter()
+            .any(|t| f32::from_bits(t[0]) > 0. && f32::from_bits(t[12]) > 0.)
+    );
+
+    // Change the two light sources separately without touching visibility.
+    let mut dark = lit.to_vec();
+    dark[4..7].fill(0.);
+    light(&dark);
+    let (sky, direct) = frame(first, true);
+    let counts = &direct["radiosity"]["counts"];
+    assert_eq!(counts["capture_changed"], true);
+    assert_eq!(counts["prior_valid"], false);
+    assert!(counts["temporal"]["capture_changed"].as_u64().unwrap() > 0);
+    assert!(
+        sky.iter()
+            .all(|t| t[..3].iter().all(|&x| f32::from_bits(x) == 0.))
+    );
+    assert!(sky.iter().any(|t| f32::from_bits(t[12]) > 0.));
+    dark[16..24].fill(0.);
+    light(&dark);
+    let (black, bounce) = frame(first, true);
+    let counts = &bounce["radiosity"]["counts"];
+    assert_eq!(counts["ray_source_changed"], true);
+    assert_eq!(counts["prior_valid"], false);
+    assert!(counts["temporal"]["ray_changed"].as_u64().unwrap() > 0);
+    assert!(
+        black
+            .iter()
+            .all(|t| t[12..15].iter().all(|&x| f32::from_bits(x) == 0.))
+    );
+
+    // Repopulate both banks. Replace just the geometry, retaining the same
+    // key, slot, bounds and projection, then check both banks after the edit.
+    light(lit);
+    let (restored, _) = frame(first, true);
+    assert!(restored.iter().any(|t| f32::from_bits(t[12]) > 0.));
+    let (before, _) = frame(first, true);
+    add(first, 3);
+    assert_eq!(scene.lumen_surface_cache_stats()["ready"], false);
+    let (changed, edit) = frame(first, false);
+    assert_eq!(edit["lifecycle"]["atlas"], start["lifecycle"]["atlas"]);
+    assert_ne!(edit["generation"], start["generation"]);
+    assert!(
+        before
+            .iter()
+            .zip(&changed)
+            .any(|(a, b)| { f32::from_bits(a[12]) > 0. && f32::from_bits(b[3]) < 0. })
+    );
+    let (next, stable) = frame(first, true);
+    assert_eq!(stable["radiosity"]["counts"]["prior_valid"], true);
+    for data in [&changed, &next] {
+        for t in data.iter().filter(|t| f32::from_bits(t[3]) < 0.) {
+            assert_eq!(t[12..], [0; 4], "uncovered texel retained a bounce");
+        }
+    }
+    scene.invalidate_lumen_surface_cache();
+    let (fresh, _) = frame(first, false);
+    assert!(
+        changed == fresh,
+        "recycled lighting differs from a cold capture"
+    );
+
+    // A different owner must start cold even with pixel-identical input.
+    let second = RtKey::Cell(1, 0);
+    scene.remove(first);
+    assert_eq!(scene.lumen_surface_cache_stats()["ready"], false);
+    add(second, 3);
+    let (new, replaced) = frame(second, false);
+    assert_eq!(replaced["lifecycle"]["atlas"], start["lifecycle"]["atlas"]);
+    assert!(
+        new.iter()
+            .zip(&fresh)
+            .all(|(a, b)| a[..4] == b[..4] && a[12..] == b[12..])
+    );
+    eprintln!("verified RtScene card relighting and both history banks across slot reuse");
+}
+
+#[cfg(test)]
+fn exercise_capture(case: CaptureCase) {
     use crate::look::{self, ShaderFeatures};
     use crate::rt_gi::lumen::speed::gpu::waves::read_buffer;
     use crate::rt_scene::{RtGeom, RtKey, RtScene, RtSceneInit};
@@ -545,6 +673,11 @@ fn exercise_capture(lamps: bool, traffic: bool, binned: bool, masked: bool) {
     let Some(ctx) = crate::rt_scene::test_context() else {
         return;
     };
+    let lamps = matches!(case, CaptureCase::Lamps | CaptureCase::Binned);
+    let binned = matches!(case, CaptureCase::Binned);
+    let traffic = matches!(case, CaptureCase::Traffic);
+    let masked = matches!(case, CaptureCase::Masked);
+    let recycle = matches!(case, CaptureCase::Recycle);
     let features = ShaderFeatures {
         rt_gi: true,
         surface_lighting: true,
@@ -555,7 +688,7 @@ fn exercise_capture(lamps: bool, traffic: bool, binned: bool, masked: bool) {
     };
     look::with_shader_features(features, || {
         super::with_lumen_surface_cache(true, || {
-            super::radiosity::with_lumen_radiosity(false, || {
+            super::radiosity::with_lumen_radiosity(recycle, || {
                 assert!(supported());
                 let (d, q) = (&ctx.device, &ctx.queue);
                 let upload = |contents: &[u8], usage| {
@@ -572,6 +705,11 @@ fn exercise_capture(lamps: bool, traffic: bool, binned: bool, masked: bool) {
                     uniform[20 * 4 + 2] = -1.; // camera looks down -Z
                 }
                 uniform[4..8].copy_from_slice(&[1., 1.5, 2., 1.]);
+                if recycle {
+                    // A lit hemisphere gives the unoccluded bounce nonzero energy.
+                    uniform[16..19].fill(1.);
+                    uniform[20..23].fill(1.);
+                }
                 let lighting = upload(bytemuck::cast_slice(&uniform), B::UNIFORM | B::COPY_DST);
                 let mut vertices = [
                     [-2., -2., -2.],
@@ -586,6 +724,13 @@ fn exercise_capture(lamps: bool, traffic: bool, binned: bool, masked: bool) {
                     normal: 0x7f0000,
                     color: 0xffffff,
                 });
+                if recycle {
+                    // Keep the projection bounds while uncovering previously lit texels.
+                    for v in &mut vertices[3..] {
+                        v.pos[0] *= 0.5;
+                        v.pos[1] *= 0.5;
+                    }
+                }
                 if masked {
                     for v in &mut vertices[3..] {
                         v.pos[0] += 12.;
@@ -668,9 +813,9 @@ fn exercise_capture(lamps: bool, traffic: bool, binned: bool, masked: bool) {
                 } else if lamps {
                     scene.bind_local_lights(&lights, &count, true);
                 }
-                let register = |base_vertex| {
+                let add = |key, base_vertex| {
                     scene.add(
-                        RtKey::Cell(0, 0),
+                        key,
                         vec![RtGeom {
                             base_vertex,
                             first_index: 0,
@@ -686,6 +831,17 @@ fn exercise_capture(lamps: bool, traffic: bool, binned: bool, masked: bool) {
                     );
                 };
 
+                let register = |base_vertex| add(RtKey::Cell(0, 0), base_vertex);
+                // In the radiosity case use the last four words of the readback
+                // copy for the current indirect bank. Leave the scene untouched.
+                let indirect = if recycle {
+                    format!(
+                        "saved[id.x].face = bitcast<vec4u>(lc.indirect[lc.bank * {}u + id.x]);",
+                        PAGES * RES * RES
+                    )
+                } else {
+                    String::new()
+                };
                 // Read through the actual scene binding so the same test covers
                 // the production buffer layout and the visibility reset on edits.
                 let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -697,8 +853,9 @@ fn exercise_capture(lamps: bool, traffic: bool, binned: bool, masked: bool) {
 @compute @workgroup_size(64)
 fn read_cards(@builtin(global_invocation_id) id: vec3u) {
     saved[id.x] = lc.texels[id.x];
-}
-"#)
+"#
+                            + &indirect
+                            + "\n}\n")
                         .into(),
                     ),
                 });
@@ -879,10 +1036,24 @@ fn read_cards(@builtin(global_invocation_id) id: vec3u) {
                     }
                     return;
                 }
+                let counter_buffer = || {
+                    d.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("card history counters"),
+                        size: super::COUNTER_BYTES,
+                        usage: B::COPY_SRC | B::COPY_DST,
+                        mapped_at_creation: false,
+                    })
+                };
+                let counts = recycle.then(counter_buffer);
                 let run = |eye, reused, original: bool| {
                     let mut enc = d.create_command_encoder(&Default::default());
                     scene.update(&mut enc, eye);
-                    scene.refresh_lumen_surface_cache(&mut enc, None);
+                    if let Some(counts) = &counts {
+                        scene.observe_lumen_surface_cache(&mut enc);
+                        assert!(scene.lumen_surface_cache_counters(&mut enc, counts, 0));
+                    } else {
+                        scene.refresh_lumen_surface_cache(&mut enc, None);
+                    }
                     {
                         let mut pass = enc.begin_compute_pass(&Default::default());
                         if original {
@@ -909,17 +1080,27 @@ fn read_cards(@builtin(global_invocation_id) id: vec3u) {
                 };
                 let capture = |eye, reused| run(eye, reused, false);
                 register(0);
+                if let Some(counts) = &counts {
+                    recycle_slot(
+                        &scene,
+                        add,
+                        |light| q.write_buffer(&lighting, 0, bytemuck::cast_slice(light)),
+                        &uniform,
+                        |pages| {
+                            let words = capture(Vec3::ZERO, pages);
+                            let report =
+                                scene.lumen_surface_cache_report(Some(&read_buffer(&ctx, counts)));
+                            (words, report)
+                        },
+                    );
+                    return;
+                }
                 let cold = capture(Vec3::ZERO, 0);
                 let moved = Vec3::X * 0.2;
                 assert_eq!(cold, capture(moved, super::SIDES));
                 if lamps {
                     let mut previous = cold.clone();
-                    let counts = d.create_buffer(&wgpu::BufferDescriptor {
-                        label: None,
-                        size: super::COUNTER_BYTES,
-                        usage: B::COPY_SRC | B::COPY_DST,
-                        mapped_at_creation: false,
-                    });
+                    let counts = counter_buffer();
                     for (x, n) in [(-1., 1u32), (1., 1), (18., 1), (64., 1), (0., 1), (0., 0)] {
                         q.write_buffer(&lights, 0, bytemuck::cast_slice(&lamp(x)));
                         let n = n * sources.len() as u32;
