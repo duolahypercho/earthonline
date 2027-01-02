@@ -7143,6 +7143,9 @@ fn cabin_test_lamp(kind: u32, fraction: f32) -> vec3f {{
                 ..ShaderFeatures::NONE
             };
             let mut src = super::with_seated_light(seated, || super::with_car_look(true, false, || with_shader_features(f, || {
+                let targets = crate::rt_composite::receiver_targets();
+                let b = targets[2].as_ref().unwrap().format;
+                assert_eq!(b, if compact { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba16Float });
                 let mut cars = super::physical_materials_test_source();
                 if early {
                     cars = cars.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
@@ -7160,6 +7163,8 @@ fn panel_test(seat_day: f32, floor_light: f32, shadow: f32) -> vec3f {{
     let car_on = true;
     var car: AgCar;
     car.cg = 0.6;
+    // The interpreter reuses private storage across fragment calls.
+    ag_dg_sun = 0.0;
     ag_dg_in = 0.5;
     ag_dg_vis = 0.2;
     ag_trace_diffuse = true;
@@ -7190,7 +7195,8 @@ fn panel_test(seat_day: f32, floor_light: f32, shadow: f32) -> vec3f {{
             let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap());
             let get = |name| s.load(&s.global(name)).floats();
             for day in [0., 0.5, 1.] {
-                let fallback = day > 0. && (seated || compact || cap);
+                let sky = s.named("AG_CG_SEAT_SKY").f();
+                let fallback = day > 0. && ((seated && sky > 0.) || compact || cap);
                 let lift = 1. + day * (s.named("AG_CG_SEAT_LIFT").f() - 1.);
                 let traced = if fallback { 0. } else { 0.5 * lift };
                 let near = |got: f32, want: f32| assert!((got - want).abs() < 1e-6,
@@ -7198,8 +7204,9 @@ fn panel_test(seat_day: f32, floor_light: f32, shadow: f32) -> vec3f {{
                 for (lamp, floor) in [(1., 0.), (0., 0.), (1., if seated { 2. } else { 0. })] {
                     let lit = s.call("panel_test", vec![V::F(day), V::F(floor), V::F(lamp)]).unwrap().floats();
                     let (a, b) = (get("rtg_a"), get("rtg_b"));
-                    near(lit[0] + lamp * b[0], (0.6 * lift * lamp).max(floor * day));
-                    near(lit[0], ((0.6 * lift - traced) * lamp).max(floor * day));
+                    let minimum = floor * sky * day;
+                    near(lit[0] + lamp * b[0], (0.6 * lift * lamp).max(minimum));
+                    near(lit[0], ((0.6 * lift - traced) * lamp).max(minimum));
                     near(lit[1] - a[1] + b[1] * 0.25, 0.6 * lift * 0.25);
                     near(lit[2], 0.125);
                     near(a[1], 0.25 * traced);
