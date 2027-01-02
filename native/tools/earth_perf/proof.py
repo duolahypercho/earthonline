@@ -446,12 +446,85 @@ def regional_trip(live, report, actor, record):
             raise ValueError("No regional boundary crossing and return")
 
 
+def projection_scale(gpu):
+    """Vertical projection scale after removing temporal jitter along clip W."""
+    sampled = gpu["sampled_camera"]
+    m = sampled["view_proj"]
+    if len(m) != 16 or not all(map(math.isfinite, m)):
+        raise ValueError("Invalid regional camera matrix")
+    return math.hypot(*(m[i+1] - sampled["jitter"][1]*m[i+3] for i in (0, 4, 8)))
+
+
+def check_flight_lens(frames, angle):
+    from .editor_proof import presented
+    base, edit, restored = frames
+    if (len({presented(f) for f in frames}) != 3
+            or not base["presented_frame"] < edit["presented_frame"] < restored["presented_frame"]):
+        raise ValueError("Regional lens was not presented in order")
+    original = base["camera"]
+    initial = original["fov_y_deg"]
+    if abs(initial - angle) < 1:
+        raise ValueError("No regional lens contrast")
+    scales = []
+    for frame, expected in zip(frames, (initial, angle, initial)):
+        camera = frame["camera"]
+        gpu = frame["rendering"]["regional_clusters_gpu"]
+        if (gpu["camera"] != camera or gpu["viewport"] != base["viewport"]
+                or gpu["presented_frame"] != frame["presented_frame"]
+                or gpu["presented_revision"] != frame["revision"]
+                or any(frame["planet"][key] != base["planet"][key]
+                       for key in ("cell", "package_revision", "eye_llh"))
+                or any(math.dist(camera[k], original[k]) > 1e-5 for k in ("eye_m", "forward"))
+                or not math.isclose(camera["fov_y_deg"], expected, abs_tol=1e-4)):
+            raise ValueError("Regional lens changed the pose, surface or wrong frame")
+        scale = projection_scale(gpu)
+        if not math.isclose(scale, 1 / math.tan(math.radians(expected) / 2), rel_tol=1e-5):
+            raise ValueError("Regional GPU projection missed the lens edit")
+        scales.append(scale)
+    return scales
+
+
+def flight_lens(live, report, actor, record):
+    from .editor_proof import presented
+    base = release.load_json(report / "region-return.json", {})
+    state = flight_stop(live, actor)
+    rev = presented(base)
+    presented(state, rev)
+    angle = 62 if abs(base["camera"]["fov_y_deg"] - 62) >= 1 else 52
+    edited = game.request(live, actor, "earth_apply", dict(
+        revision=rev, request=uuid.uuid4().hex, changes={"fov": angle}), timeout=25)
+    revision = presented(edited)
+    try:
+        if edited["actor"] != actor or edited["applied"] != {"fov": angle}:
+            raise ValueError("Regional edit touched a different field or session")
+        record("lens-edited", revision)
+    finally:
+        undo = game.request(live, actor, "earth_undo", dict(
+            revision=revision, request=uuid.uuid4().hex, id=edited["change"]), timeout=25)
+    if undo["actor"] != actor:
+        raise ValueError("Wrong regional editor session")
+    record("lens-restored", presented(undo))
+    frames = [base]
+    for name, action in (("lens-edited", edited), ("lens-restored", undo)):
+        frame = release.load_json(report / (name + ".json"), {})
+        presented(frame, action["revision"])
+        if frame["presented_frame"] < action["presented_frame"]:
+            raise ValueError("Regional lens image predates edit")
+        frames.append(frame)
+    release.save_json(report / "lens.json", dict(
+        edit=edited, undo=undo, vertical_scale=check_flight_lens(frames, angle),
+        frames=[f["presented_frame"] for f in frames]))
+
+
 def inspect_region(live, report, travel=False):
     import base64
     actor = uuid.uuid4().hex
 
-    def record(name):
-        frame = game.request(live, actor, "earth_frame", {"native_frame": True}, timeout=30)
+    def record(name, revision=None):
+        args = {"native_frame": True}
+        if revision is not None:
+            args["revision"] = revision
+        frame = game.request(live, actor, "earth_frame", args, timeout=30)
         png = base64.b64decode(frame.pop("image")["data"], validate=True)
         release.save_json(report / f"{name}.json", frame)
         (report / f"{name}.png").write_bytes(png)
@@ -465,6 +538,7 @@ def inspect_region(live, report, travel=False):
         record("region")
         if travel:
             regional_trip(live, report, actor, record)
+            flight_lens(live, report, actor, record)
     finally:
         if travel:
             (live / "editor.finished").touch()

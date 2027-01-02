@@ -393,6 +393,46 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "private editable host"):
             travel([dict(a, offscreen=False)], [])
 
+    def test_regional_lens_requires_matching_pose_and_an_actual_projection_change(self):
+        import math
+        def frame(n, angle):
+            camera = dict(eye_m=[0, 2, 0], forward=[0, 0, -1], fov_y_deg=angle)
+            matrix = [0.] * 16
+            matrix[5] = 1 / math.tan(math.radians(angle) / 2)
+            matrix[9], matrix[11] = -.02, -1
+            sample = dict(jitter=[0, .02], view_proj=matrix)
+            gpu = dict(presented_revision=f"game-{n}", presented_frame=n, sampled_camera=sample,
+                       viewport=[100, 100], camera=dict(camera))
+            return dict(camera=camera, revision=f"game-{n}", presented_revision=f"game-{n}", presented_frame=n,
+                        planet=dict(eye_llh=[0, 0, 2], cell="a", package_revision="pkg"), viewport=gpu["viewport"],
+                        rendering=dict(regional_clusters_gpu=gpu))
+        frames = [frame(1, 52), frame(2, 62), frame(3, 52)]
+        a, b, c = proof.check_flight_lens(frames, 62)
+        self.assertEqual(a, c)
+        self.assertLess(b, a)
+        for key in ("sampled_camera", "presented_revision", "camera"):
+            current = frames[1]["rendering"]["regional_clusters_gpu"]
+            with patch.dict(current, {key: frames[0]["rendering"]["regional_clusters_gpu"][key]}):
+                with self.assertRaises(ValueError):
+                    proof.check_flight_lens(frames, 62)
+        frames[2]["planet"]["eye_llh"][1] = .001
+        with self.assertRaisesRegex(ValueError, "pose"):
+            proof.check_flight_lens(frames, 62)
+
+    def test_regional_lens_undo_survives_failed_image(self):
+        state = dict(revision="game-1", presented_revision="game-1", presented_frame=1,
+                     camera=dict(fov_y_deg=52))
+        edit = dict(state, actor="actor", change=12, revision="game-2", presented_revision="game-2",
+                    presented_frame=2, applied={"fov": 62})
+        release.save_json(self.root / "region-return.json", state)
+        with patch.object(proof, "flight_stop", return_value=state), \
+                patch.object(proof.game, "request", side_effect=[edit, {}]) as request:
+            with self.assertRaisesRegex(ValueError, "missing image"):
+                proof.flight_lens(self.root, self.root, "actor", Mock(side_effect=ValueError("missing image")))
+        self.assertEqual(request.call_args.args[2], "earth_undo")
+        self.assertEqual(request.call_args.args[3]["id"], 12)
+        self.assertEqual(request.call_args.args[3]["revision"], "game-2")
+
     def test_region_draw_checks_submitted_geometry_and_disabled_fallback(self):
         import struct
         header = [0] * 28
