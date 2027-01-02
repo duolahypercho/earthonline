@@ -116,7 +116,13 @@ pub(super) fn instrument(mut source: String, class: u32) -> String {
     source
 }
 
-pub(super) fn decode(out: &mut Value, row: &[u32]) -> Result<&'static str> {
+pub(super) fn decode(out: &mut Value, row: &[u32], winner: &[u32]) -> Result<&'static str> {
+    let response = [4, 5, 6, 7].map(|k| f32::from_bits(winner[k]));
+    ensure!(
+        response.iter().all(|v| v.is_finite()),
+        "invalid sun material response"
+    );
+    out["response"] = json!(response);
     let depth = f32::from_bits(row[0]);
     ensure!(
         matches!(row[1], 1 | 2)
@@ -315,6 +321,7 @@ mod tests {
         saved[..3].copy_from_slice(&[1, 42, 0]);
         let winner = &mut saved[receiver_counts::SAMPLES..][..11];
         winner[..4].copy_from_slice(&[2, 44, candidate[0], 72]);
+        winner[4] = 1f32.to_bits();
         winner[8] = 0x3c00;
         data
     }
@@ -338,6 +345,7 @@ mod tests {
         assert_eq!(v["fine_slot"], 3);
         assert_eq!(v["coarse_slot"], 0);
         assert_eq!(v["visibility"], 0.25);
+        assert_eq!(v["response"], json!([1.0, 0.0, 0.0, 0.0]));
         let start = 6 + WORDS;
         data[start + 13] = 8;
         data[start + 14] = 8;

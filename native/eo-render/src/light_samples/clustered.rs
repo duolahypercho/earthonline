@@ -269,7 +269,7 @@ fn decode_as(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2], sun_taps
             1 if first.is_none() => "unsupported_people",
             _ if first.is_none() => "no_matching_fragment",
             _ if candidates.next().is_some() => "ambiguous_fragment",
-            _ if sun_taps => sun::decode(&mut sample, first.unwrap())?,
+            _ if sun_taps => sun::decode(&mut sample, first.unwrap(), winner)?,
             _ => {
                 let row = first.unwrap();
                 let class = match row[1] {
