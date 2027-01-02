@@ -52,25 +52,42 @@ struct ReplayVertex {
 @vertex fn replay_vs(@builtin(vertex_index) i: u32, @builtin(instance_index) slot: u32) -> ReplayVertex {
     return ReplayVertex(vec4f(f32(i & 1u) * 4. - 1., f32(i >> 1u) * 4. - 1., 0., 1.), slot);
 }
+@vertex fn replay_depth_vs(@builtin(vertex_index) i: u32, @builtin(instance_index) slot: u32) -> ReplayVertex {
+    return ReplayVertex(vec4f(f32(i & 1u) * 4. - 1., f32(i >> 1u) * 4. - 1., 1., 1.), slot);
+}
 @fragment fn replay_fs(in: ReplayVertex) -> @location(0) vec4f {
     return texel(in.slot);
+}
+@fragment fn replay_discard_fs(in: ReplayVertex) -> @location(0) vec4f {
+    let src = texel(in.slot);
+    if (src.a >= 0.99 || src.a <= 0.) { discard; }
+    return src;
 }
 "#
 }
 
-// Model the three ways to contract the source-over dot product. Compare
-// all RGB words after each list, including the channels that already match.
-fn check_rounding(bad: &[usize], raw: &[u32], under: &[u8], reference: &[u8], actual: &[u8]) {
-    let mut checked = 0;
-    let mut ordered = [0usize; 3];
-    let mut tiled = [0usize; 3];
+// Destination FMA, source FMA, separate products. Match cut() in stacks.wgsl.
+fn blend_models(s: f32, a: f32, dst: [f32; 3]) -> [f32; 3] {
     let cut = |v: f32| {
-        if v < 1.0 / 16384.0 {
+        if v.abs() < 1.0 / 16384.0 {
             (v * 16777216.0).trunc() / 16777216.0
         } else {
             f32::from_bits(v.to_bits() & 0xffffe000)
         }
     };
+    let weight = 1.0 - a;
+    [
+        cut(dst[0].mul_add(weight, s * a)),
+        cut(s.mul_add(a, dst[1] * weight)),
+        cut(dst[2] * weight + s * a),
+    ]
+}
+
+// Compare all RGB words after each list, including the channels that already match.
+fn check_rounding(bad: &[usize], raw: &[u32], under: &[u8], reference: &[u8], actual: &[u8]) {
+    let mut checked = 0;
+    let mut ordered = [0usize; 3];
+    let mut tiled = [0usize; 3];
     for (&p, r) in bad
         .iter()
         .zip(raw.chunks_exact((HEADER + MAX * STRIDE) as usize))
@@ -90,12 +107,7 @@ fn check_rounding(bad: &[usize], raw: &[u32], under: &[u8], reference: &[u8], ac
             {
                 let a = f32::from_bits(row[7]);
                 let s = f32::from_bits(row[4 + c]);
-                let weight = 1.0 - a;
-                dst = [
-                    cut(dst[0].mul_add(weight, s * a)),
-                    cut(s.mul_add(a, dst[1] * weight)),
-                    cut(dst[2] * weight + s * a),
-                ];
+                dst = blend_models(s, a, dst);
             }
             for (i, v) in dst.into_iter().enumerate() {
                 ordered[i] += usize::from(f32_to_f16_bits(v) != channel(reference));
@@ -107,6 +119,90 @@ fn check_rounding(bad: &[usize], raw: &[u32], under: &[u8], reference: &[u8], ac
         "scalp rounding {checked}/{} pixels, differing RGB channels [destination FMA, source FMA, separate] ordered={ordered:?} tiled={tiled:?}",
         bad.len()
     );
+}
+
+type Pixel = [u16; 4];
+
+struct BlendCase {
+    rank: usize,
+    seed: Pixel,
+    expected: [Pixel; 3],
+}
+
+fn predict(row: &[u32], seed: Pixel) -> [Pixel; 3] {
+    // The ordered pipeline writes RGB only. Predict all four stored lanes.
+    let mut expected = [seed; 3];
+    for c in 0..3 {
+        let d = crate::scene_light::f16_to_f32(seed[c]);
+        let values = blend_models(f32::from_bits(row[4 + c]), f32::from_bits(row[7]), [d; 3]);
+        for (out, value) in expected.iter_mut().zip(values) {
+            out[c] = f32_to_f16_bits(value);
+        }
+    }
+    expected
+}
+
+fn cases(rank: usize, row: &[u32], prior: Pixel) -> Vec<BlendCase> {
+    let mut cases = Vec::new();
+    let alpha = f32::from_bits(row[7]);
+    if !(alpha > 0. && alpha < 0.99) || row[4..7].iter().any(|&v| !f32::from_bits(v).is_finite()) {
+        return cases;
+    }
+    // Start with the actual ordered prefix. RGB blends independently, so
+    // one sweep of positive normal half words covers all three channels.
+    // Any disagreement separates at least two model pairs, leaving at
+    // most one more useful seed. Never spend a draw on a three-way tie.
+    let mut seen = [false; 3];
+    for seed in std::iter::once(prior).chain((0x0400..=0x7bff).map(|v| [v, v, v, prior[3]])) {
+        let expected = predict(row, seed);
+        let [d, s, p] = expected;
+        let differs = [d != s, d != p, s != p];
+        if (0..3).any(|i| differs[i] && !seen[i]) {
+            cases.push(BlendCase {
+                rank,
+                seed,
+                expected,
+            });
+            for i in 0..3 {
+                seen[i] |= differs[i];
+            }
+            if seen == [true; 3] {
+                break;
+            }
+        }
+    }
+    cases
+}
+
+#[test]
+fn scalp_replay_blend_discriminators() {
+    // Captured rank 3 and its ordered prefix. Only blue separates the
+    // destination FMA from the two other models for this source.
+    let mut row = [0, 0, 0, 0, 0x3d440200, 0x3d6825b7, 0x3d767060, 0x3dcd13c0];
+    let prior = [0x2c58, 0x2855, 0x4d5c, 0x530e];
+    let actual = cases(3, &row, prior);
+    let d = [0x2c37, 0x289f, 0x4cd2, prior[3]];
+    let s = [0x2c37, 0x289f, 0x4cd3, prior[3]];
+    assert_eq!(actual.len(), 1);
+    assert_eq!(actual[0].seed, prior);
+    assert_eq!(actual[0].expected, [d, s, s]);
+
+    // A different red channel also separates the two other models.
+    row[4] = 0.1f32.to_bits();
+    let synthetic = cases(0, &row, prior);
+    assert_eq!(synthetic.len(), 2);
+    assert_eq!(synthetic[1].seed, [0x2199, 0x2199, 0x2199, prior[3]]);
+    assert_eq!(
+        synthetic[1].expected.map(|p| p[0]),
+        [0x2514, 0x2514, 0x2515]
+    );
+    row[7] = 0.99f32.to_bits();
+    assert!(cases(0, &row, prior).is_empty());
+    assert!(cases(0, &[0; 8], prior).is_empty());
+    // An active black fragment with an exact half weight separates no models.
+    let mut tie = [0; 8];
+    tie[7] = 0.5f32.to_bits();
+    assert!(cases(0, &tie, prior).is_empty());
 }
 
 pub(super) fn first_pixel(
@@ -255,31 +351,48 @@ pub(super) fn first_pixel(
 
     // One hardware source-over per slot. Compare each prefix against the original
     // ordered pipeline drawing only that slot's triangle, in the original viewport.
-    let hardware = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: None,
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("replay_vs"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("replay_fs"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: rig.color.format(),
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::COLOR,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
+    let texture_pipeline = |depth: bool, discard: bool| {
+        d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some(if depth {
+                    "replay_depth_vs"
+                } else {
+                    "replay_vs"
+                }),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: depth.then_some(wgpu::DepthStencilState {
+                format: rig.depth.format(),
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some(if discard {
+                    "replay_discard_fs"
+                } else {
+                    "replay_fs"
+                }),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: rig.color.format(),
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::COLOR,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let hardware = texture_pipeline(false, false);
     let (_, ordered) = rig.strands.ordered.as_ref().unwrap();
     let draw_bg = rig.strands.catalog.lock().unwrap().draw_bg.clone();
     let color = rig.color.create_view(&Default::default());
@@ -293,64 +406,71 @@ pub(super) fn first_pixel(
         height: 1,
         depth_or_array_layers: 1,
     };
-    let [geometry, shaded] = [true, false].map(|draw_geometry| {
-        q.write_texture(pixel_copy(), background, Default::default(), size);
-        // Keep each 8-byte snapshot in its own pitched row, including the
-        // untouched background. Adjacent one-pixel copies with an implicit
-        // pitch on Metal gave an impossible blend for the first triangle.
-        let pitch = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let result = stage(d, (n + 1) as u64 * u64::from(pitch));
-        let snapshot = |enc: &mut wgpu::CommandEncoder, rank: usize| {
-            enc.copy_texture_to_buffer(
-                pixel_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &result,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: rank as u64 * u64::from(pitch),
-                        bytes_per_row: Some(pitch),
-                        rows_per_image: Some(1),
-                    },
+    // Keep each 8-byte snapshot in its own pitched row, including the
+    // untouched background. Adjacent one-pixel copies with an implicit
+    // pitch on Metal gave an impossible blend for the first triangle.
+    let pitch = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let snapshot = |enc: &mut wgpu::CommandEncoder, result: &wgpu::Buffer, rank: usize| {
+        enc.copy_texture_to_buffer(
+            pixel_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: result,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: rank as u64 * u64::from(pitch),
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: Some(1),
                 },
-                size,
-            );
-        };
+            },
+            size,
+        );
+    };
+
+    // None uses the original ordered pipeline, vertex stream and triangle.
+    let draw = |enc: &mut wgpu::CommandEncoder,
+                i: usize,
+                texture: Option<(&wgpu::RenderPipeline, bool)>| {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("scalp replay prefix"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: texture.is_none_or(|(_, depth)| depth).then_some(
+                wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: None,
+                    stencil_ops: None,
+                },
+            ),
+            ..Default::default()
+        });
+        pass.set_scissor_rect(x, y, 1, 1);
+
+        if let Some((pipeline, _)) = texture {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &order_bg, &[]);
+            pass.set_bind_group(1, &bg, &[]);
+            let slot = first + i as u32;
+            pass.draw(0..3, slot..slot + 1);
+        } else {
+            pass.set_pipeline(ordered);
+            draw_triangle(rig, &mut pass, &draw_bg, rows[i][1]);
+        }
+    };
+    let [geometry, shaded] = [None, Some((&hardware, false))].map(|texture| {
+        q.write_texture(pixel_copy(), background, Default::default(), size);
+        let result = stage(d, (n + 1) as u64 * u64::from(pitch));
+
         let mut enc = d.create_command_encoder(&Default::default());
-        snapshot(&mut enc, 0);
-        for (i, row) in rows.iter().enumerate() {
-            {
-                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("scalp replay prefix"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &color,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: draw_geometry.then_some(
-                        wgpu::RenderPassDepthStencilAttachment {
-                            view: &depth,
-                            depth_ops: None,
-                            stencil_ops: None,
-                        },
-                    ),
-                    ..Default::default()
-                });
-                pass.set_scissor_rect(x, y, 1, 1);
-                if draw_geometry {
-                    pass.set_pipeline(ordered);
-                    draw_triangle(rig, &mut pass, &draw_bg, row[1]);
-                } else {
-                    pass.set_pipeline(&hardware);
-                    pass.set_bind_group(0, &order_bg, &[]);
-                    pass.set_bind_group(1, &bg, &[]);
-                    let slot = first + i as u32;
-                    pass.draw(0..3, slot..slot + 1);
-                }
-            }
-            snapshot(&mut enc, i + 1);
+        snapshot(&mut enc, &result, 0);
+        for i in 0..rows.len() {
+            draw(&mut enc, i, texture);
+            snapshot(&mut enc, &result, i + 1);
         }
         q.submit([enc.finish()]);
         read_mapped(&rig.ctx, &result)
@@ -403,6 +523,111 @@ pub(super) fn first_pixel(
         shaded[n - 1],
         &rows[n - 1][2..4],
         full(actual)
+    );
+
+    // Probe one triangle at a time over exactly the same underlay as
+    // each texture control. Up to eight ranks, two seeds per rank and five
+    // draws per seed, all at the original sample position and scissor.
+    let ranks = n.min(8);
+    let probes: Vec<_> = (0..ranks)
+        .flat_map(|i| {
+            let prior = if i == 0 { seed } else { geometry[i - 1] };
+            cases(i, rows[i], bytemuck::cast(prior))
+        })
+        .collect();
+    if probes.is_empty() {
+        eprintln!("scalp blend inconclusive: no discriminating seed for first {ranks} ranks");
+        return;
+    }
+    let with_depth = texture_pipeline(true, false);
+    let with_discard = texture_pipeline(false, true);
+    let with_both = texture_pipeline(true, true);
+    let modes = [
+        None,
+        Some((&hardware, false)),
+        Some((&with_depth, true)),
+        Some((&with_discard, false)),
+        Some((&with_both, true)),
+    ];
+    let mut bytes = vec![0u8; probes.len() * pitch as usize];
+    for (probe, line) in probes.iter().zip(bytes.chunks_exact_mut(pitch as usize)) {
+        line[..8].copy_from_slice(bytemuck::bytes_of(&probe.seed));
+    }
+    let seeds = words(
+        d,
+        "scalp blend seeds",
+        bytes.len() as u32 / 4,
+        U::COPY_DST | U::COPY_SRC,
+    );
+    q.write_buffer(&seeds, 0, &bytes);
+    let out = stage(d, (2 * bytes.len() * modes.len()) as u64);
+    let mut enc = d.create_command_encoder(&Default::default());
+    for (i, probe) in probes.iter().enumerate() {
+        for (j, mode) in modes.iter().enumerate() {
+            enc.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &seeds,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: i as u64 * u64::from(pitch),
+                        bytes_per_row: Some(pitch),
+                        rows_per_image: Some(1),
+                    },
+                },
+                pixel_copy(),
+                size,
+            );
+            let start = 2 * (i * modes.len() + j);
+            snapshot(&mut enc, &out, start);
+            draw(&mut enc, probe.rank, *mode);
+            snapshot(&mut enc, &out, start + 1);
+        }
+    }
+    q.submit([enc.finish()]);
+    let samples = read_mapped(&rig.ctx, &out).unwrap();
+    report_blends(&probes, &rows, &samples, pitch as usize);
+}
+
+fn report_blends(probes: &[BlendCase], rows: &[&[u32]], samples: &[u8], pitch: usize) {
+    let modes = [
+        "geometry",
+        "texel",
+        "texel+depth",
+        "texel+discard",
+        "texel+depth+discard",
+    ];
+    let mut mismatches = [[0usize; 3]; 5];
+    let read = |i: usize| bytemuck::pod_read_unaligned::<Pixel>(&samples[i * pitch..i * pitch + 8]);
+    for (i, probe) in probes.iter().enumerate() {
+        let row = rows[probe.rank];
+        let mut results = [[0; 4]; 5];
+        for (j, mode) in modes.iter().enumerate() {
+            let start = 2 * (i * modes.len() + j);
+            let seed = read(start);
+            let result = read(start + 1);
+            if seed != probe.seed || result[3] != seed[3] {
+                eprintln!(
+                    "scalp blend invalid seed/alpha rank={} mode={mode} expected={:04x?} initial={seed:04x?} result={result:04x?}",
+                    probe.rank, probe.seed
+                );
+                return;
+            }
+            results[j] = result;
+            for (count, predicted) in mismatches[j].iter_mut().zip(probe.expected) {
+                *count += (0..4).filter(|&c| result[c] != predicted[c]).count();
+            }
+        }
+        eprintln!(
+            "scalp blend rank={} place={} src_rgba32={:08x?} seed={:04x?} [destFMA,srcFMA,separate]={:04x?} {modes:?}={results:04x?}",
+            probe.rank,
+            row[1],
+            &row[4..8],
+            probe.seed,
+            probe.expected
+        );
+    }
+    eprintln!(
+        "scalp blend {} isolated seeds, mismatched RGBA16 channels [destFMA,srcFMA,separate] {modes:?}={mismatches:?}. Zero indicates consistency assuming the saved source. Multiple zeros are inconclusive. This cannot establish geometry shader output equality or the GPU instruction used.",
+        probes.len()
     );
 }
 
