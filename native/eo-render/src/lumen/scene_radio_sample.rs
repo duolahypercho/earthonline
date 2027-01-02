@@ -191,7 +191,8 @@ fn probe_rows(state: &super::Resident, atlas: u64, data: &[u8]) -> Result<Value>
             "Invalid visible card sample"
         );
         ensure!(
-            decision != 104 || (changes == 0 && state.controls.strength() > 0.),
+            decision != 104 || (matches!(item.owner, super::Owner::Static(_))
+                && changes == 0 && state.controls.strength() > 0.),
             "Invalid retained probe"
         );
         rows.push(json!({
@@ -207,6 +208,70 @@ fn probe_rows(state: &super::Resident, atlas: u64, data: &[u8]) -> Result<Value>
         json!({"frame":state.frames,"atlas":atlas,"probe":[2,2],"samples":rows,"rejected":rejected,
         "scope":"One fixed orthographic tap per active card. A different first hit alone cannot establish occlusion. Indirect is outgoing linear radiance before screen-space gathering."}),
     )
+}
+
+#[cfg(test)]
+fn empty_card_probes() -> [[u32; 20]; 6] {
+    let mut data = [[0u32; 20]; 6];
+    for (face, words) in data.iter_mut().enumerate() {
+        words[0] = (face as u32) << 16;
+        words[4] = 1;
+        words[11] = (-1f32).to_bits();
+        words[15] = 1f32.to_bits();
+    }
+    data
+}
+
+#[test]
+fn lumen_card_actor_tracks_the_published_owner_without_changing_gpu_words() {
+    use super::{Instance, Owner, Resident};
+    use crate::agents::CardActor::{Vehicle, Walker};
+    use glam::Vec3;
+
+    let observe = |owner| {
+        let mut state = Resident::default();
+        state.candidates.push(Instance {
+            slot: 0,
+            custom: crate::rt_scene::encode_dyn_custom_data(0),
+            min: -Vec3::ONE,
+            max: Vec3::ONE,
+            owner,
+        });
+        state.visibility.sync(&state.candidates, 1, true);
+        let words = state.directory(Vec3::ZERO);
+        let mut data = empty_card_probes();
+        data[0][2] = 105;
+        data[0][11] = 0.25f32.to_bits();
+        let frame = probe_rows(&state, 42, bytemuck::cast_slice(&data)).unwrap();
+        let sample = &frame["samples"][0];
+        assert_eq!(sample["source"], frame["rejected"][0]["source"]);
+        assert!(sample["projection"].is_null());
+        data[0][2] = 104;
+        assert!(probe_rows(&state, 42, bytemuck::cast_slice(&data)).is_err());
+        (words, sample["source"].clone())
+    };
+    let transform = crate::rt_scene::agent_transform_3x4([0.; 3], [0., 1., 0., 0.], 2.);
+    let car = |id| Owner::Rigid {
+        kind: crate::rt_scene::RT_DYN_KIND_VEHICLE,
+        model: 9,
+        card_actor: Some(Vehicle(id)),
+        rigid_transform: Some(transform),
+    };
+    let (words, first) = observe(car(0));
+    let (same_words, next) = observe(car(u64::MAX));
+    assert_eq!(words, same_words);
+    assert_eq!(first["actor"], json!({"kind":"vehicle","id":0}));
+    assert_eq!(next["actor"], json!({"kind":"vehicle","id":u64::MAX}));
+    assert_eq!(next["rigid_transform"], json!(transform));
+
+    let skin = |card_actor| Owner::Skinned { model: 9, actor: 3, card_actor };
+    let (words, missing) = observe(skin(None));
+    let (same_words, tracked) = observe(skin(Some(Walker(7))));
+    assert_eq!(words, same_words);
+    assert_eq!(missing.get("actor"), Some(&Value::Null));
+    assert_eq!(tracked["source"]["skinned_actor"], 3);
+    assert_eq!(tracked["actor"], json!({"kind":"walker","id":7}));
+    assert_eq!(tracked.get("rigid_transform"), Some(&Value::Null));
 }
 
 #[test]
@@ -225,13 +290,7 @@ fn lumen_card_probe_reports_the_rejected_hit_without_reusing_radiance() {
     state.visibility.sync(&state.candidates, 1, true);
     state.directory(Vec3::ZERO);
     assert_eq!(state.pages, 6);
-    let mut data = [[0u32; 20]; 6];
-    for (face, words) in data.iter_mut().enumerate() {
-        words[0] = (face as u32) << 16;
-        words[4] = 1;
-        words[11] = (-1f32).to_bits();
-        words[15] = 1f32.to_bits();
-    }
+    let mut data = empty_card_probes();
     let read = |d: &[[u32; 20]; 6]| probe_rows(&state, 42, bytemuck::cast_slice(d));
     let hit = &mut data[2];
     hit[4..8].copy_from_slice(&[3, 5, 19, 0.125f32.to_bits()]);
@@ -259,6 +318,8 @@ fn lumen_card_probe_reports_the_rejected_hit_without_reusing_radiance() {
     let clear = read(&data).unwrap();
     assert_eq!(clear["samples"][0]["projection"], blocked["projection"]);
     assert_eq!(clear["samples"][0]["source"], blocked["source"]);
+    assert_eq!(blocked["source"].get("actor"), Some(&Value::Null));
+    assert_eq!(blocked["source"].get("rigid_transform"), Some(&Value::Null));
     assert_eq!(clear["rejected"].as_array().unwrap().len(), 5);
     data[2][0] = 0;
     assert!(

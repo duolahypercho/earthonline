@@ -201,6 +201,7 @@ mod tests {
         sources.radius.push(1.);
         sources.creature.push(false);
         let c = SkinCand {
+            card_actor: None,
             player_center: None,
             agent: 14,
             model: 0,
@@ -234,6 +235,8 @@ mod tests {
         Geometry {
             skin,
             placed: vec![DynPlaced {
+                card_actor: None,
+                dent_requested: false,
                 model_key: (1, 3),
                 transform: super::super::prop_transform_3x4(p.pos, p.yaw, p.scale),
                 color_flags: [1.; 4],
@@ -260,6 +263,21 @@ mod tests {
     }
 
     #[test]
+    fn lumen_card_actor_skin_handoff_invalidates_the_throttled_skip_set() {
+        use super::super::skin_owners_changed;
+        use crate::agents::CardActor::Walker;
+        let mut prev = geometry().skin;
+        prev[0].card_actor = Some(Walker(1));
+        let mut next = prev.clone();
+        next[0].pos[2] += 0.1;
+        assert!(!skin_owners_changed(&prev, &next));
+        next[0].card_actor = Some(Walker(2));
+        assert!(skin_owners_changed(&prev, &next));
+        next[0].card_actor = None;
+        assert!(skin_owners_changed(&prev, &next));
+    }
+
+    #[test]
     fn path_reference_fixed_pose_preserves_only_the_held_run() {
         let (mut seq, guard) = Sequence::begin();
         let pose = PoseInputs::default();
@@ -278,6 +296,8 @@ mod tests {
         let pose = PoseInputs::default();
         let changes: &[fn(&mut Geometry)] = &[
             |g| g.skin[0].agent += 1,
+            |g| g.skin[0].card_actor = Some(crate::agents::CardActor::Walker(14)),
+            |g| g.placed[0].card_actor = Some(crate::agents::CardActor::Vehicle(3)),
             |g| g.skin[0].slot += 1,
             |g| g.skin[0].key.first_index += 3,
             |g| g.skin[0].lod += 1,

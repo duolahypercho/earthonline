@@ -199,8 +199,19 @@ pub(crate) fn requested(features: crate::look::ShaderFeatures) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Owner {
     Static(crate::rt_scene::RtKey),
-    Rigid { kind: u32, model: u32 },
-    Skinned { model: u32, actor: u32 },
+    Rigid {
+        kind: u32,
+        model: u32,
+        card_actor: Option<crate::agents::CardActor>,
+        /// CPU evidence only. Three row-major rows mapping local xyz1 to world xyz.
+        rigid_transform: Option<[f32; 12]>,
+    },
+    Skinned {
+        model: u32,
+        /// Per-upload index for pose lookup, never a stable actor identity.
+        actor: u32,
+        card_actor: Option<crate::agents::CardActor>,
+    },
     Blades { rows: [u32; 2], generation: u64 },
 }
 
@@ -234,13 +245,22 @@ impl Instance {
     }
 
     fn identity(&self) -> Value {
-        let source = match self.owner {
-            Owner::Static(key) => json!({"rt_key":format!("{key:?}")}),
-            Owner::Rigid { kind, model } => json!({"rigid_kind":kind,"model":model}),
-            Owner::Skinned { model, actor } => json!({"skinned_actor":actor,"model":model}),
-            Owner::Blades { rows, generation } => json!({"grove_rows":rows,"source_generation":generation}),
+        use crate::agents::CardActor;
+        let (source, actor, transform) = match self.owner {
+            Owner::Static(key) => (json!({"rt_key":format!("{key:?}")}), None, None),
+            Owner::Rigid { kind, model, card_actor, rigid_transform } =>
+                (json!({"rigid_kind":kind,"model":model}), card_actor, rigid_transform),
+            Owner::Skinned { model, actor, card_actor } =>
+                (json!({"skinned_actor":actor,"model":model}), card_actor, None),
+            Owner::Blades { rows, generation } =>
+                (json!({"grove_rows":rows,"source_generation":generation}), None, None),
         };
+        let actor = actor.map(|actor| match actor {
+            CardActor::Vehicle(id) => json!({"kind":"vehicle","id":id}),
+            CardActor::Walker(id) => json!({"kind":"walker","id":id}),
+        });
         json!({"slot":self.slot,"custom":self.custom,"source":source,
+            "actor":actor,"rigid_transform":transform,
             "bounds_m":[self.min.to_array(),self.max.to_array()]})
     }
 }
@@ -456,7 +476,7 @@ fn directory(meshes: &[Instance], generation: u32) -> Vec<u32> {
         data[at + 4..at + 7].copy_from_slice(&extent.to_array().map(f32::to_bits));
         let (kind, model) = match m.owner {
             Owner::Static(_) => (0, 0),
-            Owner::Rigid { kind, model } => (kind, model),
+            Owner::Rigid { kind, model, .. } => (kind, model),
             Owner::Skinned { model, .. } => (crate::rt_scene::RT_DYN_KIND_PERSON, model),
             // LC_GROVE_BLADES is moving and restricted to tagged blades, even
             // when the same scene BLAS also contains the trunk.
@@ -1007,8 +1027,8 @@ impl SurfaceCache {
                 .iter()
                 .map(|x| match x.owner {
                     Owner::Static(key) => json!([x.slot, format!("{key:?}")]),
-                    Owner::Rigid { kind, model } => json!([x.slot, kind, model]),
-                    Owner::Skinned { model, actor } => json!([x.slot, "skinned", model, actor]),
+                    Owner::Rigid { kind, model, .. } => json!([x.slot, kind, model]),
+                    Owner::Skinned { model, actor, .. } => json!([x.slot, "skinned", model, actor]),
                     Owner::Blades { rows, generation } => json!([x.slot, "blades", rows, generation]),
                 })
                 .collect();
@@ -1370,6 +1390,8 @@ mod tests {
         person.owner = Owner::Rigid {
             kind: crate::rt_scene::RT_DYN_KIND_PERSON,
             model: 7,
+            card_actor: None,
+            rigid_transform: None,
         };
         assert!(!person.supported());
         let mut stale = tile(2, 0.);
@@ -1422,7 +1444,7 @@ mod tests {
             ..Default::default()
         };
         let rigid = |slot, kind, x| Instance {
-            owner: Owner::Rigid { kind, model: 12 },
+            owner: Owner::Rigid { kind, model: 12, card_actor: None, rigid_transform: None },
             ..tile(slot, x)
         };
         r.register_candidates((0..MESHES).map(|i| tile(i, i as f32)).chain([

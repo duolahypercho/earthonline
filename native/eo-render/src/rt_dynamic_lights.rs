@@ -306,6 +306,7 @@ impl Default for RtDynamicLightsExtractor {
 impl RtDynamicLightsExtractor {
     pub fn new() -> Self {
         let zero_agent = RtAgentInstance {
+            card_actor: None,
             pos: [0.0; 3],
             rot: [0.0, 0.0, 0.0, 1.0],
             scale: 0.0,
@@ -751,6 +752,7 @@ mod tests {
 
     fn vehicle(x: f32, z: f32, flags: u32, model: u32, color: u32) -> RtAgentInstance {
         RtAgentInstance {
+            card_actor: None,
             pos: [x, 0.0, z],
             rot: [0.0, 0.0, 0.0, 1.0],
             scale: 1.0,

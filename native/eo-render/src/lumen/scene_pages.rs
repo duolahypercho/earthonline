@@ -459,9 +459,24 @@ mod tests {
         }
         s.visibility.sync(&objects, objects.len() + 1, true);
         assert_eq!(s.visibility.capture(all), 0, "unrepresented occluder");
-        objects[1].owner = Owner::Rigid { kind: 1, model: 1 };
+        objects[1].owner = Owner::Rigid {
+            kind: 1,
+            model: 1,
+            card_actor: None,
+            rigid_transform: None,
+        };
         assert_eq!(capture(&mut s, &objects), (0, all));
         assert_eq!(capture(&mut s, &objects), (0, all));
+        // A stable actor can identify a sample, but cannot validate the next ray.
+        for id in [7, 7, 9] {
+            objects[1].owner = Owner::Rigid {
+                kind: crate::rt_scene::RT_DYN_KIND_VEHICLE,
+                model: 1,
+                card_actor: Some(crate::agents::CardActor::Vehicle(id)),
+                rigid_transform: None,
+            };
+            assert_eq!(capture(&mut s, &objects), (0, all));
+        }
     }
 }
 

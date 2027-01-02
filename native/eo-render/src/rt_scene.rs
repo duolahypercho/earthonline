@@ -777,7 +777,7 @@ fn note_probe_change(boxes: &mut Vec<(Vec3, Vec3)>, min: Vec3, max: Vec3) {
     }
 }
 
-/// Whether a vehicle snapshot changed enough (count, model, paint, lamp/parked flags, move or rotation) to warrant a TLAS refresh.
+/// Whether a vehicle snapshot changed enough (count, actor, model, paint, lamp/parked flags, move or rotation) to warrant a TLAS refresh.
 pub fn agents_changed(prev: &[RtAgentInstance], next: &[RtAgentInstance]) -> bool {
     agents_changed_with(prev, next, DYN_AGENT_MOVE_M, DYN_AGENT_ROT_COS)
 }
@@ -789,7 +789,7 @@ fn agents_changed_with(prev: &[RtAgentInstance], next: &[RtAgentInstance], move_
     let move2 = move_m * move_m;
     let flag_mask = crate::agents::FLAG_BRAKING | crate::agents::FLAG_HEADLAMPS | crate::agents::FLAG_PARKED | eo_agents::AGENT_IN_BORE;
     for (a, b) in prev.iter().zip(next) {
-        if a.model != b.model || a.color != b.color || (a.flags & flag_mask) != (b.flags & flag_mask) || (a.scale - b.scale).abs() > 0.02 {
+        if a.card_actor != b.card_actor || a.model != b.model || a.color != b.color || (a.flags & flag_mask) != (b.flags & flag_mask) || (a.scale - b.scale).abs() > 0.02 {
             return true;
         }
         let d2 = (Vec3::from(a.pos) - Vec3::from(b.pos)).length_squared();
@@ -804,7 +804,14 @@ fn agents_changed_with(prev: &[RtAgentInstance], next: &[RtAgentInstance], move_
     false
 }
 
-/// Whether a pedestrian snapshot changed enough (count, model, pose, move or rotation) to warrant a TLAS refresh.
+/// Upload slots can be recycled while model and pose remain unchanged. Invalidate the
+/// pedestrian skip set before the normal snapshot throttle on any such handoff.
+fn skin_owners_changed(prev: &[crate::rt_match::SkinPick], next: &[crate::rt_match::SkinPick]) -> bool {
+    let owner = |p: &crate::rt_match::SkinPick| (p.agent, p.model, p.card_actor);
+    prev.iter().map(owner).ne(next.iter().map(owner))
+}
+
+/// Whether a pedestrian snapshot changed enough (count, actor, model, pose, move or rotation) to warrant a TLAS refresh.
 pub fn people_changed(prev: &[RtPersonInstance], next: &[RtPersonInstance]) -> bool {
     people_changed_with(prev, next, DYN_AGENT_MOVE_M, DYN_AGENT_ROT_COS)
 }
@@ -815,7 +822,7 @@ fn people_changed_with(prev: &[RtPersonInstance], next: &[RtPersonInstance], mov
     }
     let move2 = move_m * move_m;
     for (a, b) in prev.iter().zip(next) {
-        if a.model != b.model || a.pose != b.pose || (a.scale - b.scale).abs() > 0.02 || a.color_flags != b.color_flags {
+        if a.card_actor != b.card_actor || a.model != b.model || a.pose != b.pose || (a.scale - b.scale).abs() > 0.02 || a.color_flags != b.color_flags {
             return true;
         }
         if (Vec3::from(a.pos) - Vec3::from(b.pos)).length_squared() > move2 {
@@ -905,6 +912,8 @@ pub struct RtPropInstance {
 /// One nearby moving or parked vehicle instance streamed to `RtScene::sync_agents`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RtAgentInstance {
+    /// Optional stable simulation identity, independent of upload and TLAS order.
+    pub card_actor: Option<crate::agents::CardActor>,
     pub pos: [f32; 3],
     pub rot: [f32; 4],
     pub scale: f32,
@@ -918,6 +927,8 @@ pub struct RtAgentInstance {
 /// One nearby pedestrian instance streamed to `RtScene::sync_people`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RtPersonInstance {
+    /// Optional stable simulation identity, independent of upload and TLAS order.
+    pub card_actor: Option<crate::agents::CardActor>,
     pub pos: [f32; 3],
     pub rot: [f32; 4],
     pub scale: f32,
@@ -945,12 +956,28 @@ const _: () = assert!(std::mem::size_of::<RtDynInstGpu>() == DYN_INST_WORDS * 4)
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct DynPlaced {
+    card_actor: Option<crate::agents::CardActor>,
+    dent_requested: bool,
     model_key: (u32, u32), // (kind: RT_DYN_KIND_*, model_id)
     transform: [f32; 12],
     color_flags: [f32; 4],
     extra_flags: u32,
     pos: [f32; 3],
     scale_max: f32,
+}
+
+impl DynPlaced {
+    /// Only the original rigid mesh has a stable local surface. A pending dent can still
+    /// resolve to the whole model or to a previous copy in the published ray scene.
+    fn card_transform(&self) -> Option<[f32; 12]> {
+        (matches!(self.card_actor, Some(crate::agents::CardActor::Vehicle(_)))
+            && self.model_key.0 == RT_DYN_KIND_VEHICLE
+            && self.model_key.1 < crate::agents_dents_rays::FIRST_ID
+            && !self.dent_requested
+            && self.scale_max > 0.
+            && self.transform.iter().all(|x| x.is_finite()))
+            .then_some(self.transform)
+    }
 }
 
 struct DynModelEntry {
@@ -3576,7 +3603,7 @@ impl RtScene {
         {
             let mut st = self.state.lock().unwrap();
             if (!agents.enabled() && !st.people.is_empty())
-                || st.skin_active.iter().map(|p| (p.agent, p.model)).ne(picks.iter().map(|p| (p.agent, p.model)))
+                || skin_owners_changed(&st.skin_active, &picks)
             {
                 // Agent indices are local to this upload. Never reuse the
                 // old skip set, or movement thresholds, across a handoff.
@@ -4690,6 +4717,8 @@ impl RtScene {
                 let smax = p.scale[0].abs().max(p.scale[1].abs()).max(p.scale[2].abs());
                 placed.push(DynPlaced {
                     model_key: mk,
+                    card_actor: None,
+                    dent_requested: false,
                     transform: prop_transform_3x4(p.pos, p.yaw, p.scale),
                     color_flags: [p.color[0], p.color[1], p.color[2], 0.0],
                     extra_flags: p.variant,
@@ -4720,6 +4749,8 @@ impl RtScene {
                     | (u32::from(braking) * RT_VEH_BRAKING);
                 placed.push(DynPlaced {
                     model_key: mk,
+                    card_actor: a.card_actor,
+                    dent_requested: a.model >= crate::agents_dents_rays::FIRST_ID,
                     transform: agent_transform_3x4(a.pos, a.rot, a.scale),
                     color_flags: [rgb[0], rgb[1], rgb[2], if braking { 1.0 } else { 0.0 }],
                     extra_flags,
@@ -4749,6 +4780,8 @@ impl RtScene {
                 };
                 placed.push(DynPlaced {
                     model_key: mk,
+                    card_actor: pe.card_actor,
+                    dent_requested: false,
                     transform: agent_transform_3x4(pe.pos, pe.rot, pe.scale),
                     color_flags: pe.color_flags,
                     extra_flags: pe.pose,
@@ -5077,13 +5110,18 @@ impl RtScene {
                         slot: slot as u32, custom: built.table_at, min, max, owner: Owner::Static(*key),
                     }, veto))
                 });
+                // Snapshot the identity with the exact submitted transform. A throttled
+                // publication retains both, even if the next agent upload reuses a slot.
                 let rigid = placed.iter().enumerate().map(|(i, p)| {
                     let half = Vec3::splat(p.scale_max * st.dyn_models[&p.model_key].radius);
                     let center = Vec3::from_array(p.pos);
                     Instance {
                         slot: (inst.len() + i) as u32, custom: encode_dyn_custom_data(i as u32),
                         min: center - half, max: center + half,
-                        owner: Owner::Rigid { kind: p.model_key.0, model: p.model_key.1 },
+                        owner: Owner::Rigid {
+                            kind: p.model_key.0, model: p.model_key.1,
+                            card_actor: p.card_actor, rigid_transform: p.card_transform(),
+                        },
                     }
                 });
                 // Live skin is published after the rigid prefix on every pose
@@ -5097,7 +5135,7 @@ impl RtScene {
                     Instance {
                         slot: (inst.len() + di) as u32, custom: encode_dyn_custom_data(di as u32),
                         min: root - half, max: root + half + Vec3::Y * p.radius,
-                        owner: Owner::Skinned { model: p.model, actor: p.agent },
+                        owner: Owner::Skinned { model: p.model, actor: p.agent, card_actor: p.card_actor },
                     }
                 });
                 // Only the sorted static prefix may own persistent intersections.
@@ -6140,8 +6178,56 @@ const RT_PASS_GI: bool = false;
     }
 
     #[test]
+    fn lumen_card_actor_refreshes_even_if_the_upload_slot_and_geometry_match() {
+        use crate::agents::CardActor::{Vehicle, Walker};
+        let vehicle = RtAgentInstance {
+            pos: [0.; 3], rot: [0., 0., 0., 1.], scale: 1., model: 2,
+            color: 0, flags: 0, card_actor: Some(Vehicle(1)),
+        };
+        let walker = RtPersonInstance {
+            pos: vehicle.pos, rot: vehicle.rot, scale: 1., model: 3,
+            pose: RT_PERSON_POSE_IDLE, color_flags: [0.; 4], flags: 0,
+            agent: 5, card_actor: Some(Walker(1)),
+        };
+        for id in [Some(1), Some(1 + (1 << 32)), None] {
+            let car = RtAgentInstance { card_actor: id.map(Vehicle), ..vehicle };
+            let person = RtPersonInstance { card_actor: id.map(Walker), ..walker };
+            let changed = id != Some(1);
+            assert_eq!(agents_changed(&[vehicle], &[car]), changed);
+            assert_eq!(agents_changed(&[car], &[vehicle]), changed);
+            assert_eq!(people_changed(&[walker], &[person]), changed);
+            assert_eq!(people_changed(&[person], &[walker]), changed);
+        }
+        // A new upload slot for the same actor does not move a rigid pedestrian.
+        assert!(!people_changed(&[walker], &[RtPersonInstance { agent: 9, ..walker }]));
+    }
+
+    #[test]
+    fn lumen_card_actor_rigid_transform_excludes_pending_and_published_dents() {
+        let pos = [3., 7., 2.];
+        let q = Quat::from_rotation_y(0.9);
+        let transform = agent_transform_3x4(pos, q.to_array(), 1.5);
+        let car = DynPlaced {
+            model_key: (RT_DYN_KIND_VEHICLE, 3), transform, color_flags: [0.; 4],
+            extra_flags: 0, pos, scale_max: 1.5,
+            card_actor: Some(crate::agents::CardActor::Vehicle(11)), dent_requested: false,
+        };
+        assert_eq!(car.card_transform(), Some(transform));
+        let copy = (RT_DYN_KIND_VEHICLE, crate::agents_dents_rays::FIRST_ID);
+        for excluded in [
+            DynPlaced { dent_requested: true, ..car },
+            DynPlaced { model_key: copy, ..car },
+            DynPlaced { card_actor: None, ..car },
+            DynPlaced { scale_max: 0., ..car },
+            DynPlaced { transform: [f32::NAN; 12], ..car },
+        ] {
+            assert!(excluded.card_transform().is_none());
+        }
+    }
+
+    #[test]
     fn agents_and_props_changed_respect_motion_thresholds() {
-        let a0 = RtAgentInstance { pos: [10.0, 1.0, 20.0], rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, model: 3, color: 0xff223344, flags: 0 };
+        let a0 = RtAgentInstance { pos: [10.0, 1.0, 20.0], rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, model: 3, color: 0xff223344, flags: 0, card_actor: None };
         let a_tiny = RtAgentInstance { pos: [10.05, 1.0, 20.05], rot: [0.0, 0.01, 0.0, 0.99995], ..a0 };
         let a_moved = RtAgentInstance { pos: [10.30, 1.0, 20.0], ..a0 };
         let q_turn = Quat::from_rotation_y(0.12);
@@ -6160,7 +6246,7 @@ const RT_PASS_GI: bool = false;
         assert!(!props_changed(&[p0], &[p_tiny]));
         assert!(props_changed(&[p0], &[p_moved]));
 
-        let pe0 = RtPersonInstance { pos: [2.0, 0.0, 4.0], rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, model: 12, pose: RT_PERSON_POSE_IDLE, color_flags: [1., 1., 1., 0.], flags: 0, agent: 0 };
+        let pe0 = RtPersonInstance { pos: [2.0, 0.0, 4.0], rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, model: 12, pose: RT_PERSON_POSE_IDLE, color_flags: [1., 1., 1., 0.], flags: 0, agent: 0, card_actor: None };
         let changed_dye = RtPersonInstance { color_flags: [1., 1., 1., 0xefffff as f32], ..pe0 };
         assert!(people_changed(&[pe0], &[changed_dye]), "wardrobe-only updates must reach the instance buffer");
         let pe_tiny = RtPersonInstance { pos: [2.05, 0.0, 4.05], ..pe0 };
