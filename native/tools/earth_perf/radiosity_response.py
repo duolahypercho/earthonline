@@ -295,8 +295,13 @@ def vehicle_samples(frame):
 
 def moving_windows(series, reference, edge):
     """Three recorded draws per hold. Compare residuals on the same translating panel."""
-    active, windows, events = {}, [], []
+    active, windows, events, crossed = {}, [], [], []
+    prior_view = None
     for tick, (a, b) in enumerate(zip(series, reference)):
+        view = a["view"]["camera"], a["view"]["lens"]
+        if view != prior_view:
+            active.clear()
+        prior_view = view
         left, right = vehicle_samples(a), vehicle_samples(b)
         current = {}
         for key in sorted(left.keys() & right.keys()):
@@ -314,7 +319,9 @@ def moving_windows(series, reference, edge):
                      a["card_probes"]["atlas"], b["card_probes"]["atlas"])
             run = active.get(key, [])
             if run and (basis != run[0]["basis"] or math.dist(local, run[0]["local"]) > tolerance
-                        or math.dist(center, run[-1]["center"]) <= tolerance):
+                        or math.dist(center, run[-1]["center"]) <= tolerance
+                        or (tick != edge and (x["direct"] != run[-1]["direct"]
+                                              or a["view"]["time_of_day"] != run[-1]["hour"]))):
                 run = []
             run.append(dict(tick=tick, center=center, local=local, basis=basis,
                             owner=key[0], page=x["page"], face=x["face"], direct=x["direct"],
@@ -334,10 +341,14 @@ def moving_windows(series, reference, edge):
                                     off_variance=statistics.pvariance(t["off"] for t in sample),
                                     residual_variance=statistics.pvariance(t["on"]-t["off"] for t in sample)))
             if edge is not None and tick == edge + HOLD - 1 and len(run) >= HOLD * 2:
-                change = response(run[-HOLD*2:], edge, moving=True)
-                if change:
-                    events.append({**change, **surface})
+                # Keep this list by reference. It grows only while the same
+                # contiguous trajectory, camera and direct light persist.
+                crossed.append((run, len(run) - HOLD*2, surface))
         active = current
+    for run, start, surface in crossed:
+        change = response(run[start:], edge, moving=True)
+        if change:
+            events.append({**change, **surface})
     return dict(steady_windows=windows, light_steps=events)
 
 

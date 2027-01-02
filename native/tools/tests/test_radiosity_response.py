@@ -170,11 +170,30 @@ class VehicleResponse(unittest.TestCase):
         row, = result["moving"]["steady_windows"]
         self.assertEqual((row["actor"], row["travel_m"], row["residual_variance"]), (0, .5, 0.))
         change, = result["moving"]["light_steps"]
-        self.assertEqual((change["on_ticks"], change["off_ticks"], change["extra_ticks"]), (None, 0, None))
+        self.assertEqual((change["on_ticks"], change["off_ticks"], change["extra_ticks"]), (2, 0, 2))
+        self.assertEqual(change["observed_through_ticks"], 5)
         a, b = vehicles()
         tap(a[4])["indirect"] = [2.] * 3
         change, = rr.compare(STEP, a, b)["moving"]["light_steps"]
         self.assertEqual(change["extra_ticks"], 1)
+
+    def test_held_response_stops_at_a_gap_and_never_bridges_camera_or_lens_motion(self):
+        for field, changed in (("camera", [1]*5), ("lens", {"focus_m": 5.})):
+            a, b = vehicles()
+            for rows in (a, b):
+                rows[1]["view"][field] = changed
+            self.assertEqual(rr.compare(STEP, a, b)["moving"], dict(steady_windows=[], light_steps=[]))
+            a, b = vehicles()
+            for rows in (a, b):
+                rows[6]["view"][field] = changed
+            event, = rr.compare(STEP, a, b)["moving"]["light_steps"]
+            self.assertIsNone(event["extra_ticks"])
+            self.assertEqual(event["observed_through_ticks"], 2)
+        a, b = vehicles()
+        for rows in (a, b):
+            tap(rows[6])["direct"][0] = 0.
+        event, = rr.compare(STEP, a, b)["moving"]["light_steps"]
+        self.assertIsNone(event["extra_ticks"])
 
     def test_same_numeric_slot_or_model_does_not_establish_a_moving_surface(self):
         for alter in (lambda t: t["source"]["actor"].update(id=3),
