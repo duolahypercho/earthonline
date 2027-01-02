@@ -120,44 +120,177 @@ fn ray_coverage(scene: &Value, out: &mut Vec<PhotoRow>) {
     }
 }
 
+fn detail(row: &mut PhotoRow, text: String) {
+    row.note = Some(match row.note.take() {
+        Some(reason) => format!("{reason} · {text}"),
+        None => text,
+    });
+}
+
+// The page layout, camera bank eligibility and asynchronous raster sample
+// describe different stages. Ordinary camera draws can use the page layout.
+fn camera_rows(n: &Value, out: &mut Vec<PhotoRow>) {
+    let coverage = &n["coverage"];
+    if coverage["parked"] == true {
+        out.push(PhotoRow::new("Camera banks", "Parked".into(), None));
+        return;
+    }
+    if coverage.is_object() {
+        let mut row = state("Camera banks", &coverage["camera"], &coverage["camera_fallback"]);
+        if let Some(enabled) = coverage["camera"].as_bool() {
+            row.value = if enabled { "Ready" } else { "Ordinary" }.into();
+        }
+        out.push(row);
+    }
+    let rt = &n["runtime"];
+    let feedback = &rt["feedback"];
+    let Some(status) = feedback["state"].as_str() else { return };
+    let mut row = PhotoRow::new("Camera feedback", status.replace('_', " "), None);
+    if status == "measured" {
+        if !matching_revision(feedback) {
+            row.value = "Unverified".into();
+            row = row.note("Different or missing scene revision");
+        } else if let Some(frame) = feedback["source_frame"].as_u64() {
+            if feedback["source_shading_active"] == true && let Some(path) = rt["raster_path"].as_str() {
+                row.value = path.replace('_', " ");
+            }
+            let revision = feedback["source_revision"].as_str().unwrap_or_default();
+            let version = revision.rsplit_once('-').map_or(revision, |(_, version)| version);
+            detail(&mut row, format!("Frame {frame} · r{version}"));
+        } else {
+            row.value = "Unknown frame".into();
+        }
+    }
+    if let Some(age) = feedback["age_frames"].as_u64() {
+        detail(&mut row, format!("Lag {age} frames"));
+    }
+    out.push(row);
+}
+
+fn matching_revision(feedback: &Value) -> bool {
+    feedback["source_revision"].as_str().is_some_and(|r| !r.is_empty())
+        && feedback["source_revision"] == feedback["submitted_revision"]
+}
+
+fn virtual_shadows(s: &Value) -> PhotoRow {
+    let mut row = state("Virtual shadows", &s["active"], &s["fallback_reason"]);
+    for (part, total, unit) in [
+        ("mapped", "requested", "pages"),
+        ("covered", "receivers", "receiver votes"),
+    ] {
+        if let Some((a, b)) = s[part].as_u64().zip(s[total].as_u64()) {
+            if s["active"] == true && a < b {
+                row.value = "Partial".into();
+            }
+            detail(&mut row, format!("{a}/{b} {unit}"));
+        }
+    }
+    if let Some(age) = s["feedback_age"].as_u64() {
+        detail(&mut row, format!("Lag {age} frames"));
+    }
+    row
+}
+
+// The pass may be configured while clustered or path-traced lighting owns
+// all diffuse receivers. Only the receiver report describes the encoded view.
+fn direct_lighting(local: &Value) -> PhotoRow {
+    let mut row = state("MegaLights DI", &local["active"], &local["fallback_reason"]);
+    if let Some(path) = local["path"].as_str() {
+        detail(&mut row, path.replace('_', " "));
+    }
+    if local["active"] == true {
+        if let Some(frame) = local["dispatch"].as_u64() {
+            detail(&mut row, format!("Dispatch #{frame}"));
+        } else {
+            detail(&mut row, "Dispatch frame unavailable".into());
+        }
+        if let Some(bits) = local["eligible_diffuse_routes"]["stochastic"].as_u64() {
+            detail(&mut row, format!("{} diffuse classes", bits.count_ones()));
+        }
+    }
+    row
+}
+
+fn ray_pass(label: &str, configured: &Value, live: &Value) -> PhotoRow {
+    let mut row = state(label, configured, &Value::Null);
+    if configured.as_bool() == Some(true) {
+        let (status, note) = match live.as_bool() {
+            Some(true) => ("Ready", "Pass available with a live ray scene"),
+            Some(false) => ("Unavailable", "No live ray scene"),
+            None => ("Unknown", "Ray scene status unavailable"),
+        };
+        row.value = status.into();
+        row = row.note(note);
+    }
+    row
+}
+
+fn lumen_pass(label: &str, info: &Value, scope: &str) -> PhotoRow {
+    let mut row = state(label, &info["active"], &info["reason"]);
+    if info["active"] == true {
+        row.value = "Ready".into();
+        match info["submitted_frames"].as_u64() {
+            Some(0) => {
+                row.note = Some(format!("0 submissions · {scope}"));
+            }
+            Some(count) => {
+                row.value = format!("{count} frames");
+                detail(&mut row, format!("Submitted · {scope}"));
+            }
+            None => detail(&mut row, "Submission count unavailable".into()),
+        }
+    }
+    row
+}
+
 fn features(v: &Value) -> Vec<PhotoRow> {
     let n = &v["nanite_pages"];
-    let shadows = &v["virtual_shadow_maps"];
     let masks = &v["sun_cutout_shadows"];
     let mut cutouts = state("Sun cutout shadows", &masks["active"], &masks["fallback"]);
     if let Some(count) = masks["layers"].as_u64() {
         let noun = if count == 1 { "layer" } else { "layers" };
-        let mut detail = format!("{count} {noun}");
-        if let Some(source) = masks["source"].as_str() {
-            detail.push_str(" · ");
-            detail.push_str(source);
+        let mut source = format!("{count} {noun}");
+        if let Some(name) = masks["source"].as_str() {
+            source.push_str(" · ");
+            source.push_str(name);
         }
-        cutouts.note = Some(match cutouts.note {
-            Some(reason) => format!("{reason} · {detail}"),
-            None => detail,
-        });
+        detail(&mut cutouts, source);
     }
     let passes = &v["gpu_passes"];
     let local = &passes["restir_receivers"];
     let mut out = vec![
         if n.is_object() {
-            state("Nanite pages", &n["applied"], &n["fallback"])
+            let mut row = state("Nanite pages", &n["applied"], &n["fallback"]);
+            if n["applied"] == true {
+                row.value = "Applied".into();
+                detail(&mut row, "Page layout".into());
+            }
+            row
         } else {
             PhotoRow::new("Nanite pages", "Unavailable".into(), None)
-                .note("No cluster renderer for this view")
+                .note("No city page layout for this view")
         },
-        state(
-            "Virtual shadows",
-            &shadows["active"],
-            &shadows["fallback_reason"],
-        ),
+        virtual_shadows(&v["virtual_shadow_maps"]),
         cutouts,
-        state(
-            "MegaLights DI",
-            local.get("active").unwrap_or(&passes["restir_di"]),
-            &local["fallback_reason"],
-        ),
+        direct_lighting(local),
     ];
+    camera_rows(n, &mut out);
+    let regional = &v["planet"]["clusters"];
+    if regional.is_object() {
+        let mut row = state("Regional clusters", &regional["active"], &Value::Null);
+        if let Some(route) = regional["route"].as_str() {
+            detail(&mut row, route.replace('_', " "));
+        }
+        out.push(row);
+    }
+    if local["active"] == true && local["dispatch"].as_u64().is_some() {
+        for (key, label) in [
+            ("ordered", "DI ordered proposals"),
+            ("final_visibility", "DI final visibility"),
+        ] {
+            out.push(state(label, &local[key], &Value::Null));
+        }
+    }
     let voxels = &v["nanite_foliage"]["groves"]["voxels"];
     if voxels.is_object() {
         let count = |name: &str| voxels[name].as_u64().map(|n| n.to_string()).unwrap_or_else(|| "—".into());
@@ -178,7 +311,7 @@ fn features(v: &Value) -> Vec<PhotoRow> {
         }
         out.push(PhotoRow::new("Grove voxels", shown, None).note(&note));
     }
-    if let Some(mode) = local["history_validation"].as_str() {
+    if local["active"] == true && let Some(mode) = local["history_validation"].as_str() {
         out.push(
             PhotoRow::new("DI history", mode.replace('_', " "), None)
                 .note("Checks the current emitter before accepting a previous light sample"),
@@ -274,9 +407,7 @@ fn features(v: &Value) -> Vec<PhotoRow> {
     if let Some(route) = relief["state"].as_str() {
         let rt = &n["runtime"];
         let feedback = &rt["feedback"];
-        let measured = feedback["state"] == "measured"
-            && feedback["source_revision"].as_str().is_some()
-            && feedback["source_revision"] == feedback["submitted_revision"];
+        let measured = feedback["state"] == "measured" && matching_revision(feedback);
         let counts = rt["tessellated_patches"].as_u64()
             .zip(rt["tessellated_triangles"].as_u64())
             .zip(feedback["source_frame"].as_u64())
@@ -322,26 +453,25 @@ fn features(v: &Value) -> Vec<PhotoRow> {
             ("ReSTIR gather", &gather["restir"]),
         ] {
             if info["active"].is_boolean() {
-                out.push(state(label, &info["active"], &info["reason"]));
+                out.push(lumen_pass(label, info, "renderer lifetime"));
             }
         }
     }
     if let Some(groups) = v["lumen"].as_object() {
+        let counters = v["lumen"]["counter_scope"].as_str().unwrap_or("scope unknown");
         for (name, info) in groups {
-            if info["active"].is_boolean() {
-                let mut row = state(
-                    &format!("Lumen {}", name.replace('_', " ")),
-                    &info["active"],
-                    &info["reason"],
-                );
-                if info["active"] == true {
-                    match info["submitted_frames"].as_u64() {
-                        Some(0) => row.value = "Ready".into(),
-                        Some(count) => row = row.note(&format!("{count} submitted frames")),
-                        None => row = row.note("Submission count unavailable"),
-                    }
-                }
-                out.push(row);
+            // Screen traces can run on two paths in the same frame. Keep
+            // their counts separate instead of inventing a combined total.
+            if name == "screen_trace" && info["gi"].is_object() && info["reflections"].is_object() {
+                out.push(lumen_pass("GI screen trace", &info["gi"], counters));
+                out.push(lumen_pass("Reflection screen trace", &info["reflections"], counters));
+            } else if info["active"].is_boolean() {
+                let scope = match name.as_str() {
+                    "gi_contact" => "GI pass lifetime",
+                    "reference" => "consecutive compatible dispatches",
+                    _ => counters,
+                };
+                out.push(lumen_pass(&format!("Lumen {}", name.replace('_', " ")), info, scope));
             }
         }
     }
@@ -369,8 +499,21 @@ fn features(v: &Value) -> Vec<PhotoRow> {
     }
     if let Some(group) = passes.as_object() {
         for (name, flag) in group {
-            if flag.is_boolean() && name != "restir_di" && !name.starts_with("lumen_") {
-                out.push(state(&name.replace('_', " "), flag, &Value::Null));
+            if !flag.is_boolean() || name.starts_with("restir_") || name.starts_with("lumen_") {
+                continue;
+            }
+            let label = name.replace('_', " ");
+            match name.as_str() {
+                "traced_scene" => {
+                    let available = if flag.as_bool() == Some(true) { "Supported" } else { "Unavailable" };
+                    out.push(PhotoRow::new("Ray view", available.into(), None));
+                }
+                "tlas_live" => out.push(state("Live ray scene", flag, &Value::Null)),
+                "rt_gi" => out.push(ray_pass("RT GI", flag, &passes["tlas_live"])),
+                "rt_reflect" | "rt_shadow" | "rt_contact" | "radiance_cache" | "sharc" | "path_trace" => {
+                    out.push(ray_pass(&label, flag, &passes["tlas_live"]));
+                }
+                _ => out.push(state(&label, flag, &Value::Null)),
             }
         }
     }
@@ -461,6 +604,14 @@ impl Diagnostics {
         }
     }
 
+    fn invalidate_features(&mut self, inspect: bool, revision: u64) {
+        if !inspect || self.feature_source.is_some_and(|(_, old)| old != revision) {
+            // Preserve the survey cadence during a drag. Show Pending until
+            // the next survey instead of attributing the old frame to the edit.
+            self.feature_source = None;
+        }
+    }
+
     pub(super) fn presented(
         &mut self,
         stats: &Value,
@@ -470,6 +621,7 @@ impl Diagnostics {
         revision: u64,
     ) {
         self.observe(stats);
+        self.invalidate_features(inspect, revision);
         if inspect
             && self
                 .last_features
@@ -552,6 +704,103 @@ impl Diagnostics {
         rows.extend(self.fields.iter().cloned());
         rows
     }
+}
+
+#[test]
+fn engine_dock_distinguishes_page_layout_camera_and_previous_feedback() {
+    let mut v = json!({"nanite_pages":{
+        "applied":true,
+        "coverage":{"camera":false,"camera_fallback":"shared_binding_unavailable"},
+        "runtime":{"raster_path":"hardware_only","feedback":{"state":"measured",
+            "source_revision":"ab-21","submitted_revision":"ab-21","age_frames":2,
+            "source_frame":125,"source_shading_active":true}}
+    }});
+    let read = |v: &Value, label: &str| features(v).into_iter().find(|r| r.label == label).unwrap();
+    assert_eq!(read(&v, "Nanite pages").value, "Applied");
+    let bank = read(&v, "Camera banks");
+    assert_eq!(bank.value, "Ordinary");
+    assert_eq!(bank.note.as_deref(), Some("shared binding unavailable"));
+    let frame = read(&v, "Camera feedback");
+    assert_eq!(frame.value, "hardware only");
+    assert_eq!(frame.note.as_deref(), Some("Frame 125 · r21 · Lag 2 frames"));
+    v["nanite_pages"]["runtime"]["feedback"]["submitted_revision"] = json!("aa-21");
+    assert_eq!(read(&v, "Camera feedback").value, "Unverified");
+    v["nanite_pages"]["runtime"]["feedback"]["state"] = json!("skipped");
+    assert_eq!(read(&v, "Camera feedback").value, "skipped");
+    let regional = json!({"planet":{"clusters":{"active":true, "route":"indirect"}}});
+    assert_eq!(read(&regional, "Regional clusters").value, "Active");
+    assert_eq!(read(&regional, "Nanite pages").value, "Unavailable");
+}
+
+#[test]
+fn engine_dock_reports_partial_page_or_receiver_coverage_with_source_age() {
+    let mut data = json!({"active":true,"mapped":8,"requested":16,"feedback_age":2,
+        "covered":31006,"receivers":35620,"fallback_reason":"projected_c0_overlap"});
+    let row = virtual_shadows(&data);
+    assert_eq!(row.value, "Partial");
+    let note = row.note.unwrap();
+    for text in ["8/16 pages","31006/35620 receiver votes","Lag 2 frames","projected c0 overlap"] {
+        assert!(note.contains(text));
+    }
+    data["mapped"] = json!(16);
+    assert_eq!(virtual_shadows(&data).value, "Partial");
+    data["covered"] = json!(35620);
+    data["fallback_reason"] = Value::Null;
+    assert_eq!(virtual_shadows(&data).value, "Active");
+    assert_eq!(virtual_shadows(&Value::Null).value, "Unknown");
+}
+
+#[test]
+fn engine_dock_distinguishes_configured_lights_from_encoded_receivers() {
+    let mut v = json!({"gpu_passes":{
+        "restir_di":true,"restir_split_direct":true,"restir_ordered_proposals":true,
+        "restir_final_visibility":true, "rt_gi":true, "tlas_live":false,
+    }});
+    let read = |v: &Value, label: &str| features(v).into_iter().find(|r| r.label == label).unwrap();
+    assert_eq!(read(&v, "RT GI").value, "Unavailable");
+    assert_eq!(read(&v, "MegaLights DI").value, "Unknown");
+    v["gpu_passes"]["restir_receivers"] = json!({"active":false,"fallback_reason":"no_live_scene",
+        "dispatch":null,"path":"clustered","ordered":false,"final_visibility":false});
+    let di = read(&v, "MegaLights DI");
+    assert_eq!(di.value, "Off");
+    assert_eq!(di.note.as_deref(), Some("no live scene · clustered"));
+    assert!(!features(&v).iter().any(|r| r.label.starts_with("restir ") || r.label.starts_with("DI ")));
+    v["gpu_passes"]["tlas_live"] = json!(true);
+    v["gpu_passes"]["restir_receivers"] = json!({"active":true,"dispatch":42,"path":"stochastic",
+        "ordered":false,"final_visibility":true,"eligible_diffuse_routes":{"stochastic":9}});
+    assert_eq!(read(&v, "RT GI").value, "Ready");
+    assert_eq!(read(&v, "DI ordered proposals").value, "Off");
+    assert_eq!(read(&v, "DI final visibility").value, "Active");
+    let di = read(&v, "MegaLights DI");
+    assert_eq!(di.value, "Active");
+    assert_eq!(di.note.as_deref(), Some("stochastic · Dispatch #42 · 2 diffuse classes"));
+}
+
+#[test]
+fn engine_dock_keeps_lifetime_counts_separate_and_invalidates_stale_surveys() {
+    let mut d = Diagnostics::default();
+    d.fields = features(&json!({"lumen":{
+        "counter_scope":"resident regional cut",
+        "screen_trace":{"active":true,
+            "gi":{"active":true,"submitted_frames":12},
+            "reflections":{"active":true,"submitted_frames":0}},
+        "final_gather":{"owner":"screen probes","restir":{"active":true,"submitted_frames":19}}
+    }}));
+    d.feature_source = Some((20,8));
+    d.last_features = Some(Instant::now());
+    d.invalidate_features(true, 8);
+    let rows = d.features();
+    let find = |label: &str| rows.iter().find(|r| r.label == label).unwrap();
+    assert_eq!(find("GI screen trace").value, "12 frames");
+    assert!(find("GI screen trace").note.as_deref().unwrap().contains("resident regional cut"));
+    assert_eq!(find("Reflection screen trace").value, "Ready");
+    assert!(find("ReSTIR gather").note.as_deref().unwrap().contains("renderer lifetime"));
+    d.invalidate_features(true, 9);
+    assert_eq!(d.features().len(), 1);
+    assert_eq!(d.features()[0].value, "Pending");
+    d.feature_source = Some((21,9));
+    d.invalidate_features(false, 9);
+    assert_eq!(d.features()[0].value, "Pending");
 }
 
 #[test]
