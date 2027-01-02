@@ -2963,12 +2963,18 @@ mod window {
                     String::new()
                 };
                 g.window.set_title(&format!(
-                    "Earth Online native - online - {:.0} fps - {}{range} - ping {:.0} ms - net {:.3} ms max - F: car, L: lounge, P: photo mode, Esc: mouse{radio_hint}",
-                    self.fps_frames as f64 / el,
-                    st.phase.label(),
-                    st.rtt_ms,
-                    self.net_ms_max
+                    "Earth Online - online - {}{range} - F: car, L: lounge, P: photo mode, Esc: mouse{radio_hint}",
+                    st.phase.label()
                 ));
+                if eo_render::devlog::channel_on(eo_render::devlog::Channel::Net) {
+                    eo_render::devlog::debug(
+                        eo_render::devlog::Channel::Net,
+                        &format!(
+                            "fps={:.1} ping_ms={:.0} net_ms_max={:.3}",
+                            self.fps_frames as f64 / el, st.rtt_ms, self.net_ms_max
+                        ),
+                    );
+                }
                 self.fps_frames = 0;
                 self.net_ms_max = 0.0;
                 self.fps_t = Instant::now();
