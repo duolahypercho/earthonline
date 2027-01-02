@@ -1,4 +1,4 @@
-//! Sparse forward diffuse samples for a fixed --light-reference still.
+//! Sparse forward diffuse samples for a fixed light check or its reference.
 //! The ordinary opaque draw exports candidates. Only the existing composite
 //! knows which fragment won. Join the two in the existing sample readback.
 use super::lamp_receivers;
@@ -22,7 +22,7 @@ pub(super) const READBACK: u64 = BYTES + receiver_counts::BYTES;
 pub(super) fn requested() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        sun::requested() || std::env::var("EO_RESTIR_EVIDENCE").as_deref() == Ok("0")
+        sun::requested() || retained() || std::env::var("EO_RESTIR_EVIDENCE").as_deref() == Ok("0")
             && std::env::var_os("EO_SHOT_FRAMES").is_some()
             && !lamp_receivers::requested()
             && [
@@ -34,6 +34,30 @@ pub(super) fn requested() -> bool {
             .iter()
             .all(|key| std::env::args().any(|arg| arg == *key))
     })
+}
+
+/// On active fixed shots the DI recorder owns the one composite winner
+/// and the existing map. Do not arm a second composite or reuse its slots.
+pub(crate) fn retained() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::restir_di::evidence::enabled()
+            && std::env::var_os("EO_SHOT_FRAMES").is_some()
+            && !lamp_receivers::requested()
+            && ["--shots", "--restir-di", "--light-samples", "--scene-light-capture"]
+                .iter()
+                .all(|key| std::env::args().any(|arg| arg == *key))
+    })
+}
+
+pub(crate) fn retained_buffer(renderer: &crate::Renderer) -> Option<&wgpu::Buffer> {
+    let composite = renderer.rt_composite.as_ref()?;
+    if !retained() || !supported_view() || !composite.restir_di || composite.pt_restir_di
+        || !composite.gi || composite.compact_ab || composite.receiver_counts.is_none()
+    {
+        return None;
+    }
+    renderer.look.lamp_receivers.as_ref()
 }
 
 // Set while allocating the shared look bindings, before composing shaders.
@@ -174,6 +198,15 @@ impl crate::Renderer {
         let Some(samples) = self.light_samples.get() else {
             return;
         };
+        if retained() {
+            if let Some(buffer) = retained_buffer(self)
+                && let Some(frame) = crate::scene_light::recorded_frame().and_then(|n| n.checked_add(1))
+            {
+                let words = controls(&samples.uv, size, frame);
+                ctx.queue.write_buffer(buffer, 0, bytemuck::cast_slice(&words));
+            }
+            return;
+        }
         let Some(issue) = &samples.clustered_issue else {
             return;
         };
@@ -211,15 +244,32 @@ impl crate::Renderer {
     }
 }
 
+/// Convert the DI composite's own saved surface into the same join key
+/// as a reference draw. The original counters are also used to validate
+/// contributions, so change only the local copy of the packet.
+pub(crate) fn decode_retained(
+    bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2],
+) -> Result<Value> {
+    let mut result = decode_packet(bytes, frame, uv, size, false, true)?;
+    result["role"] = "retained".into();
+    Ok(result)
+}
+
 pub(super) fn decode(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2]) -> Result<Value> {
     decode_as(bytes, frame, uv, size, sun::requested())
 }
 
 fn decode_as(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2], sun_taps: bool) -> Result<Value> {
+    decode_packet(bytes, frame, uv, size, sun_taps, false)
+}
+
+fn decode_packet(
+    bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2], sun_taps: bool, retained: bool,
+) -> Result<Value> {
     let stride = if sun_taps { sun::WORDS } else { 10 };
     let capacity = (TAP - 3) / stride;
     ensure!(
-        bytes.len() == READBACK as usize && size.iter().all(|&n| n > 0),
+        bytes.len() == READBACK as usize && uv.len() <= 32 && size.iter().all(|&n| n > 0),
         "clustered sample extent"
     );
     let words = bytemuck::pod_collect_to_vec::<_, u32>(bytes);
@@ -240,7 +290,29 @@ fn decode_as(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2], sun_taps
     let mut samples = Vec::new();
     for (i, &coord) in uv.iter().enumerate() {
         let tap = &draw[3 + i * TAP..][..TAP];
-        let winner = &saved[receiver_counts::SAMPLES + 11 * i..][..11];
+        let mut key = [0u32; 11];
+        key.copy_from_slice(&saved[receiver_counts::SAMPLES + 11 * i..][..11]);
+        let mut tagged = None;
+        if retained && key[0] != 0 {
+            // The DI class and acceptance bucket share a code. Keep the
+            // exact class when the G-buffer supplied a tag.
+            if saved[0] == 2 {
+                tagged = Some(1 + (key[0] - 1) / 10);
+            }
+            key[0] = match key[0] {
+                1..=5 | 11..=15 | 21..=25 => 2,
+                31..=35 => 1,
+                41 => 3,
+                _ => anyhow::bail!("invalid retained DI class"),
+            };
+            let surface = &saved[receiver_counts::SURFACES + 6 * i..][..6];
+            key[2..8].copy_from_slice(surface);
+            let pack = |bits| u32::from(crate::ambient_bake::f16_bits(f32::from_bits(bits)));
+            for j in 0..2 {
+                key[8 + j] = pack(surface[2 + 2 * j]) | (pack(surface[3 + 2 * j]) << 16);
+            }
+        }
+        let winner = &key[..];
         let xy = probe_xy(coord, size);
         ensure!(tap[..2] == xy, "wrong clustered tap");
         let seen = tap[2] as usize;
@@ -252,7 +324,8 @@ fn decode_as(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2], sun_taps
             );
         }
         let mut candidates = tap[3..].chunks_exact(stride).take(seen).filter(|row| {
-            (row[1] == 4) == (winner[0] == 1)
+            tagged.is_none_or(|class| class == row[1])
+                && (row[1] == 4) == (winner[0] == 1)
                 && row[0] == winner[2]
                 && row[7] == winner[3]
                 && row[8..10] == winner[8..10]
@@ -383,6 +456,49 @@ mod tests {
 
     fn read(values: &[u32]) -> Result<Value> {
         decode(bytemuck::cast_slice(values), 72, &[[0.5, 0.5]], [10, 10])
+    }
+
+    #[test]
+    fn clustered_retained_joins_the_active_surface_without_overwriting_the_di_addition() {
+        let mut values = packet();
+        let base = BYTES as usize / 4;
+        let at = base + receiver_counts::SAMPLES;
+        let surface = base + receiver_counts::SURFACES;
+        let read = |words: &[u32]| {
+            decode_retained(bytemuck::cast_slice(words), 72, &[[0.5, 0.5]], [10, 10])
+        };
+        values[at] = 15; // tagged prop, positive DI contribution
+        values[at+2..at+11].fill(9f32.to_bits());
+        values[surface..surface+6].copy_from_slice(&[0.6f32.to_bits(), 77, 1f32.to_bits(), 0, 0, 0]);
+        let result = read(&values).unwrap();
+        assert_eq!(result["role"], "retained");
+        let sample = &result["samples"][0];
+        assert_eq!(sample["class"], "props");
+        assert_eq!(sample["contribution_rgb"], json!([1., 0., 0.]));
+        assert_eq!(values[at+2], 9f32.to_bits());
+        // The eligible lamp was reached but its diffuse term was zeroed.
+        values[20] = 0;
+        assert_eq!(read(&values).unwrap()["samples"][0]["state"], "accepted_dark");
+        values[18] = 0;
+        assert_eq!(read(&values).unwrap()["samples"][0]["state"], "no_supported_term");
+        values[18] = 1;
+        values[surface+2] = 0.5f32.to_bits();
+        assert_eq!(read(&values).unwrap()["samples"][0]["state"], "no_matching_fragment");
+        values[surface+2] = 1f32.to_bits();
+        values[at] = 25;
+        assert_eq!(read(&values).unwrap()["samples"][0]["state"], "no_matching_fragment");
+        values[at] = 35;
+        assert_eq!(read(&values).unwrap()["samples"][0]["state"], "unsupported_people");
+        values[at] = 41;
+        assert_eq!(read(&values).unwrap()["samples"][0]["state"], "glass_excluded");
+        values[at] = 0;
+        assert_eq!(read(&values).unwrap()["samples"][0]["state"], "no_composite_sample");
+        values[at] = 6;
+        assert!(read(&values).is_err());
+        values[at] = 15;
+        values[base+1] -= 1;
+        assert!(read(&values).is_err());
+        assert!(read(&values[1..]).is_err());
     }
 
     #[test]
@@ -557,13 +673,22 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 
     #[test]
     fn clustered_reference_validates_the_real_receiver_variants() {
+        validate_receivers(false);
+    }
+
+    #[test]
+    fn clustered_retained_validates_the_real_receiver_variants() {
+        validate_receivers(true);
+    }
+
+    fn validate_receivers(restir_di: bool) {
         use crate::{agents, look, props};
         for base in [look::ShaderFeatures::NONE, look::ShaderFeatures::ALL] {
             let features = look::ShaderFeatures {
                 rt_gi: true,
                 rt_reflect: true,
                 rt_shadows: true,
-                restir_di: false,
+                restir_di,
                 path_trace: false,
                 pt_restir_di: false,
                 ..base

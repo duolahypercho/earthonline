@@ -13,7 +13,7 @@ const SUMS: usize = 4 + 4 * 10 + 2;
 const SCALE: f64 = (1u32 << 24) as f64;
 const INPUT: usize = SUMS + 4 * 2;
 pub(crate) const SAMPLES: usize = INPUT + 65;
-const SURFACES: usize = SAMPLES + 32 * 11;
+pub(crate) const SURFACES: usize = SAMPLES + 32 * 11;
 const EDGES: usize = SURFACES + 32 * 6;
 pub(crate) const BYTES: u64 = (EDGES + 4 * 6) as u64 * 4;
 

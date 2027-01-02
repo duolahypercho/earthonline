@@ -297,7 +297,7 @@ impl Samples {
         let clip_base = motion::enabled().then_some(base.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64));
         let end = clip_base.map_or(base, |offset| offset + motion::bytes(uv.len()));
         let lamp_base = (clip_base.is_some() && lamp_receivers::requested()).then_some(end);
-        let reference = clip_base.is_none() && clustered::requested();
+        let reference = clip_base.is_none() && clustered::requested() && !clustered::retained();
         let end = if reference { end + clustered::READBACK }
             else { lamp_base.map_or(end, |offset| offset + lamp_receivers::BYTES) };
         let contact_base = (!reference && receiver_counts::contact::requested()).then_some(end);

@@ -2,6 +2,7 @@
 //! A single shot-end map returns each active prefix and the final receiver counts.
 use super::{DiReservoir, RestirUniform, Targets, penumbra::Mode};
 use crate::rt_composite::receiver_counts;
+use crate::light_samples::clustered;
 use crate::{GpuContext, RestirState, Renderer, rt_scene::RtScene, sky::{FRAME_LIGHT_CAP, GpuLight}};
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
@@ -94,6 +95,7 @@ impl View {
 type Source = (Buffer, Buffer, Buffer, bool);
 pub(super) struct Recorder {
     dst: Buffer,
+    retained: bool,
     source: Option<Source>,
     order: Option<Buffer>,
     mode: Mode,
@@ -238,18 +240,20 @@ impl<'a> Shot<'a> {
         ensure!(!mode.fresh || (order.is_some() && locked.pass.split_direct), "DI fresh route requires ranked split");
         let bytes = frames * stride(order.is_some()) + (frames - tap_first(frames)) * tap_bytes(mode) * uv.len();
         let counts = renderer.rt_composite.as_ref().and_then(|c| c.receiver_counts.as_ref());
+        let retained = clustered::retained_buffer(renderer).cloned();
         let dst = locked.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shot-di-inputs"),
-            size: (bytes + source::bytes(uv.len())) as u64 + counts.map_or(0, |_| receiver_counts::BYTES),
+            size: (bytes + source::bytes(uv.len())) as u64 + counts.map_or(0, |_| receiver_counts::BYTES)
+                + retained.as_ref().map_or(0, Buffer::size),
             usage: U::COPY_DST | U::MAP_READ,
             mapped_at_creation: false,
         });
         if let Some(c) = counts {
-            c.arm(before + frames as u64, &dst, &uv);
+            c.arm_with_clustered(before + frames as u64, &dst, &uv, retained.clone());
         }
         let seed = locked.frame_idx;
         locked.pass.recorder = Some(Box::new(Recorder {
-            dst, source: None, order, mode, before, seed, frames, next: 0,
+            dst, retained: retained.is_some(), source: None, order, mode, before, seed, frames, next: 0,
             views: Vec::with_capacity(frames), size: [0; 4], uv, error: None,
             interior: renderer.look.compiled_features().rt_interior_emitters_active(),
         }));
@@ -266,8 +270,19 @@ impl<'a> Shot<'a> {
             && locked.frame_idx == r.seed.wrapping_add(saved as u32), "DI capture not the saved shot");
         let merged = r.source.as_ref().ok_or_else(|| anyhow!("DI input owner missing"))?.3;
         let mut data = crate::read_mapped(ctx, &r.dst)?;
+        let retained = if r.retained {
+            let start = data.len() - clustered::READBACK as usize;
+            let record = clustered::decode_retained(&data[start..], last, &r.uv, [r.size[2], r.size[3]])?;
+            Some(record)
+        } else if clustered::retained() {
+            let reason = self.1.look.lamp_receivers_unavailable.unwrap_or(
+                if !clustered::supported_view() { "unsupported_clustered_view" }
+                else { "unsupported_composite_layout" });
+            Some(json!({"role":"retained", "state":"unavailable", "reason":reason, "scene_frame":last}))
+        } else { None };
         let counters = self.1.rt_composite.as_ref().and_then(|c| c.receiver_counts.as_ref())
             .map(|_| data.split_off(data.len() - receiver_counts::BYTES as usize));
+        if r.retained { data.truncate(data.len() - clustered::BYTES as usize); }
         ensure!(r.order.as_ref() == locked.pass.ordered_indices(), "DI rank owner");
         let ordered = r.order.is_some();
         // This is the actual DI input, including an optional dynamic merge.
@@ -291,6 +306,7 @@ impl<'a> Shot<'a> {
             "records":"LE RestirUniform[192 bytes], RtWaterParams.lights[16 bytes], raw_count u32, min(raw_count,1024) GpuLight[64 bytes]. Trailing sampled frames then UV order: initial + temporal DiReservoir[32 bytes each].",
             "scope":"Encoded inputs and temporal outputs. No stable emitter ID, spatial winner or visibility result."
         });
+        if let Some(record) = retained { meta["clustered_receivers"] = record; }
         meta["source_probes"] = source_report;
         meta["final_list"] = final_list;
         meta["ordered_proposals"] = json!(ordered);
