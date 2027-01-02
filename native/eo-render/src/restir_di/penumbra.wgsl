@@ -238,7 +238,8 @@ fn restir_shade_ratio(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let sampled = textureLoad(rdi_support, hp, 0).a >= 2.;
                 // A residual drawn from several lamps estimates brightness.
                 // Its colour cannot stand in for the untraced contributors.
-                let spectrum = select(got, max(free - lighting.blocked, vec3f(0.)), sampled);
+                let spectrum = select(got, max(free - lighting.blocked, vec3f(0.)),
+                                      sampled || all(lighting.blocked == vec3f(0.)));
                 let limit = clamp(lk_luma(spectrum) / max(lk_luma(free), 1e-6), 0., 1.);
                 textureStore(rdi_history_out, hp, vec4f(rdi_stored_free(spectrum), limit));
             }
