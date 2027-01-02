@@ -719,18 +719,30 @@ def path_trace_plan(task, args, frames, fixed_lighting):
 
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False,
             editor_check=False, light_check=False, light_reference=False, pt_frames=None, atlas_check=False, region_crossing=False,
-            breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None):
+            breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None, sun_receivers=False):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     with ExitStack() as lifetime:
         return _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
                         wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing,
-                        breakaway_check, lights_out, clip_light_grid, lamp_series, mask_pair)
+                        breakaway_check, lights_out, clip_light_grid, lamp_series, mask_pair, sun_receivers)
 
 
 def _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
              wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing=False,
-             breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None):
+             breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None, sun_receivers=False):
     task = mode(args)
+    if sun_receivers:
+        # Release strips inherited EO_* toggles. Only a frozen two-level
+        # raster comparison or its ordinary cascade control may arm these taps.
+        on = ("rt-gi", "scene-light-capture", "light-samples")
+        off = ("restir-di", "rt-shadows", "dynamic-res", "sun-clipmap", "vsm-compact-receivers")
+        if (task != "--clip" or clip_light_grid not in (False, True) or lamp_series is not None
+                or any("--"+k not in args or "--no-"+k in args for k in on)
+                or any("--no-"+k not in args or "--"+k in args for k in off)
+                or args.count("--virtual-shadow-maps") + args.count("--no-virtual-shadow-maps") != 1
+                or "--gi-contact" in args or "--no-gi-contact" in args):
+            raise ValueError("--sun-receivers needs the raster shadow clip controls and a uniform grid")
+        clip_light_grid = True
     if lights_out and (task != "--shots" or not {"--true-sources", "--scene-light-capture"} <= set(args)
                        or {"--no-true-sources", "--no-scene-light-capture"}.intersection(args)
                        or light_check or light_reference or pt_frames is not None):
@@ -843,6 +855,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
         release.save_json(points, grid)
         grid_hash = hashlib.sha256(points.read_bytes()).hexdigest()
         inputs["clip_light_grid"] = dict(path=str(points.relative_to(report)), sha256=grid_hash)
+        if sun_receivers:
+            inputs["sun_receivers"] = True
         if contact_source:
             inputs["clip_light_grid"]["contact_source"] = contact_source
     if light_check or light_reference:
@@ -908,6 +922,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                 env["EO_RT_PLAYER_WITNESS"] = "1"
             if inputs.get("lumen_clip_evidence"):
                 env["EO_LUMEN_EVIDENCE"] = "1"
+                if sun_receivers:
+                    env["EO_VSM_RECEIVER_EVIDENCE"] = "1"
                 if clip_light_grid:
                     env["EO_LIGHT_SAMPLES"] = str(points.resolve())
             if pt:
@@ -1017,6 +1033,8 @@ def run(argv):
                           help="capture the same fixed frame count with --no-restir-di and linear scene light")
     lighting.add_argument("--light-check", action="store_true",
                         help="verify fixed play-look --shots with --restir-di --light-samples --scene-light-capture")
+    parser.add_argument("--sun-receivers", action="store_true",
+                        help="record raster sun acceptance on the fixed clip light grid")
     parser.add_argument("--clip-light-grid", nargs="?", const=True, default=False, type=Path,
                         metavar="CONTACT_REPORT", help="sample 32 fixed clip positions or pin up to 32 "
                         "corrected corners from a prior Lumen clip report on both contact controls")
@@ -1038,6 +1056,7 @@ def run(argv):
                        light_check=opts.light_check, light_reference=opts.light_reference, pt_frames=opts.pt_frames,
                        atlas_check=opts.atlas_check, region_crossing=opts.region_crossing,
                        breakaway_check=opts.breakaway_check, lights_out=opts.lights_out,
-                       clip_light_grid=opts.clip_light_grid, lamp_series=opts.lamp_series, mask_pair=opts.mask_pair)
+                       clip_light_grid=opts.clip_light_grid, lamp_series=opts.lamp_series, mask_pair=opts.mask_pair,
+                       sun_receivers=opts.sun_receivers)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))

@@ -599,6 +599,35 @@ class Release(unittest.TestCase):
                 self.assertEqual(launch.call_args.kwargs["env"].get("EO_RT_PLAYER_WITNESS"),
                                  "1" if expected else None)
 
+    def test_sun_receivers_arm_only_explicit_raster_grid_controls(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        route = self.root / "route.json"
+        route.write_text("[]")
+        args = ["--clip", str(route), "--play-look", "--devlogs", "--scene-light-capture", "--light-samples",
+                "--rt-gi", "--no-restir-di", "--no-rt-shadows", "--no-dynamic-res",
+                "--no-sun-clipmap", "--no-vsm-compact-receivers"]
+        with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                patch.object(subprocess, "call", return_value=0) as launch:
+            for role in ("--virtual-shadow-maps", "--no-virtual-shadow-maps"):
+                folder = self.root / role
+                proof.execute(self.home, wrapper, self.repo, folder, args+[role], sun_receivers=True)
+                meta = json.loads((folder / "inputs.json").read_text())
+                env = launch.call_args.kwargs["env"]
+                self.assertTrue(meta["sun_receivers"])
+                self.assertEqual(env["EO_VSM_RECEIVER_EVIDENCE"], "1")
+                path = folder / meta["clip_light_grid"]["path"]
+                self.assertEqual(Path(env["EO_LIGHT_SAMPLES"]), path.resolve())
+                self.assertEqual(len(json.loads(path.read_bytes())), 32)
+            for i, extra in enumerate(([], ["--gi-contact"], ["--restir-di"], ["--sun-clipmap"],
+                                       ["--vsm-compact-receivers"], ["--no-virtual-shadow-maps"])):
+                bad = args + (["--virtual-shadow-maps"] + extra if extra else [])
+                with self.assertRaisesRegex(ValueError, "sun-receivers"):
+                    proof.execute(self.home, wrapper, self.repo, self.root / f"bad-sun-{i}", bad, sun_receivers=True)
+            self.assertEqual(launch.call_count, 2)
+
     def test_clip_light_grid_is_pinned_and_exclusive_to_diagnostic_clips(self):
         from earth_perf import lumen_receipts, light_receipts
         self.make_repo()
@@ -612,6 +641,7 @@ class Release(unittest.TestCase):
         with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
                 patch.object(subprocess, "call", return_value=0) as launch:
             self.assertEqual(proof.execute(self.home, wrapper, self.repo, folder, args, clip_light_grid=True), 0)
+        self.assertNotIn("EO_VSM_RECEIVER_EVIDENCE", launch.call_args.kwargs["env"])
         path = Path(launch.call_args.kwargs["env"]["EO_LIGHT_SAMPLES"])
         meta = json.loads((folder / "inputs.json").read_text())
         self.assertEqual(path, (folder / meta["clip_light_grid"]["path"]).resolve())
