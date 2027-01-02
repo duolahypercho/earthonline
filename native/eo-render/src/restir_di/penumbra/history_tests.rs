@@ -145,6 +145,13 @@ fn check_support(with_history: bool, three_lamps: bool) {
     // passes to its right. Swap the two colours while retaining support.
     let only_blue = [red, GpuLight { pos: [2., 4., 0.], ..blue }];
     let only_red = [GpuLight { pos: [2., 4., 0.], ..red }, blue];
+    // Top mode traces the three red lamps separately. Both residuals
+    // clear the blocker, but only one of them can win the draw.
+    let five = [
+        red, GpuLight { intensity: 112., ..red }, GpuLight { intensity: 96., ..red },
+        GpuLight { pos: [2., 4., 0.], intensity: 16., ..blue },
+        GpuLight { pos: [-2., 4., 0.], intensity: 16., color: [0., 1., 0.], ..red },
+    ];
     rows.extend([
         ("restored", &both[..], [0.; 2], 0, [1.; 2]),
         ("mixed", &both[..], [0., 5.], 0, [2., 0.]),
@@ -169,6 +176,8 @@ fn check_support(with_history: bool, three_lamps: bool) {
         ("red clear", &only_red, [0.; 2], 1, [1.; 2]),
         ("red clear", &only_red, [0.; 2], 1, [2.; 2]),
         ("blocked pair edge", &overlaps, [0., 3.], 1, [1.; 2]),
+        ("top residual", &five, [0.; 2], 1, [1.; 2]),
+        ("top residual", &five, [0.; 2], 1, [2.; 2]),
     ]);
     if !with_history {
         // In the fresh control use the same lamp, surface depth and normals.
@@ -241,7 +250,7 @@ fn check_support(with_history: bool, three_lamps: bool) {
             size: [WH.0, WH.1, 2 * WH.0, 2 * WH.1],
             params: [
                 i as u32,
-                M_INIT | u32::from(mode.top) << 16,
+                M_INIT | u32::from(mode.top || list.len() == 5) << 16,
                 MAX_TEMPORAL_M,
                 if mode.history { u32::from(i > 0) } else { SPATIAL_NEIGHBORS },
             ],
@@ -396,6 +405,21 @@ fn check_support(with_history: bool, three_lamps: bool) {
                 continue;
             }
             let age = expected[x % 2];
+            if name == "top residual" {
+                let tap = &audit["samples"][x % 2];
+                let lamps = tap["sources"].as_array().unwrap();
+                assert_eq!(lamps.len(), 5);
+                assert_eq!(lamps.iter().filter(|s| s["centre_visible"] == true).count(), 2);
+                assert_eq!(history[2], age, "{name} x={x}");
+                assert!(free[0] > 0. && free[1] > 0. && free[2] > 0.);
+                for c in 0..3 {
+                    let expected = tap["centre_visible_rgb"][c].as_f64().unwrap();
+                    assert_eq!(expected > 0., c != 0);
+                    assert!((f64::from(resolved[c]) - expected).abs() <= 1e-5 + 0.002 * expected,
+                        "{name} x={x} expected {expected} got {resolved:?}");
+                }
+                continue;
+            }
             if name == "blocked pair edge" {
                 let tap = &audit["samples"][x % 2];
                 let lamps = tap["sources"].as_array().unwrap();

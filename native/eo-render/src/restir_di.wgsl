@@ -586,20 +586,31 @@ fn rdi_split_reuse(here: DiReservoir, donor: DiReservoir, n: vec3f, other_n: vec
     return changed;
 }
 
-fn rdi_split_light(s: RdiSurface, r: DiReservoir) -> vec3f {
+// Only the explicitly traced leaders can be removed from the incident
+// spectrum. A residual draw stands for every remaining lamp, in luminance.
+struct RdiSplitLight {
+    visible: vec3f,
+    blocked_leaders: vec3f,
+}
+
+fn rdi_trace_leader(s: RdiSurface, light: RtLocalLight) -> RdiSplitLight {
+    let incident = rdi_eval_irradiance(s.world, s.n, light);
+    let lit = incident * rdi_visibility_ray(s.world, s.n, s.view_dist, light);
+    return RdiSplitLight(lit, incident - lit);
+}
+
+fn rdi_split_light(s: RdiSurface, r: DiReservoir) -> RdiSplitLight {
     let count = rdi_light_count();
-    if (r.m == 0u || u32(r.w) >= count) { return vec3f(0.); }
-    let lead = rdi_light_at(u32(r.w));
-    var rgb = rdi_eval_irradiance(s.world, s.n, lead)
-        * rdi_visibility_ray(s.world, s.n, s.view_dist, lead);
+    if (r.m == 0u || u32(r.w) >= count) { return RdiSplitLight(); }
+    var result = rdi_trace_leader(s, rdi_light_at(u32(r.w)));
     if (r.light_idx < count && r.p_hat > 0.) {
         let pick = rdi_light_at(r.light_idx);
         // Divide before scaling. The sampled chromaticity has unit Y,
         // so even a weak donor cannot exceed the receiver's total Y.
         let unit = rdi_eval_irradiance(s.world, s.n, pick) / r.p_hat;
-        rgb += (unit * r.weight_sum) * rdi_visibility_ray(s.world, s.n, s.view_dist, pick);
+        result.visible += (unit * r.weight_sum) * rdi_visibility_ray(s.world, s.n, s.view_dist, pick);
     }
-    return rgb;
+    return result;
 }
 
 
@@ -1063,7 +1074,7 @@ fn restir_spatial(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     if (RDI_SPLIT_DIRECT) {
-        let current = max(rdi_split_light(surf, split_center), vec3f(0.));
+        let current = max(rdi_split_light(surf, split_center).visible, vec3f(0.));
         // Fit finite HDR values to the common half-float target, retaining hue.
         let peak = max(current.r, max(current.g, current.b));
         let scale = 65504. / max(peak, 65504.);

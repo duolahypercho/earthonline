@@ -166,17 +166,19 @@ fn rdi_tube_head(li: RtLocalLight) -> vec3<f32> {
 
 // ---- the passes ----
 
-fn rdi_shaded(r: DiReservoir, surf: RdiSurface) -> vec3<f32> {
-    var rgb = rdi_split_light(surf, r);
+fn rdi_shaded(r: DiReservoir, surf: RdiSurface) -> RdiSplitLight {
+    var result = rdi_split_light(surf, r);
     if (rdi_top() && (r.m & RDI_TOP_MARK) != 0u) {
         for (var i = 0u; i < 2u; i++) {
             let at = (r.m >> (11u * i)) & RDI_NO_RANK;
             if (at >= rdi_light_count()) { continue; }
-            let li = rdi_light_at(at);
-            rgb += rdi_eval_irradiance(surf.world, surf.n, li) * rdi_visibility_ray(surf.world, surf.n, surf.view_dist, li);
+            let extra = rdi_trace_leader(surf, rdi_light_at(at));
+            result.visible += extra.visible;
+            result.blocked_leaders += extra.blocked_leaders;
         }
     }
-    return max(rgb, vec3<f32>(0.0));
+    result.visible = max(result.visible, vec3f(0.));
+    return result;
 }
 
 // The spatial pass with no neighbours: the pixel's own two lamps, traced.
@@ -191,7 +193,7 @@ fn restir_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         let surf = rdi_load_surface(hp);
         if (surf.valid) {
             rdi_begin_pixel(gid.xy);
-            rgb = rdi_shaded(r, surf);
+            rgb = rdi_shaded(r, surf).visible;
         }
     }
     let peak = max(rgb.r, max(rgb.g, rgb.b));
@@ -226,7 +228,8 @@ fn restir_shade_ratio(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (surf.valid) {
             rdi_begin_pixel(gid.xy);
             let free = vec3<f32>(r.light_pos_x, r.light_pos_y, r.light_pos_z);
-            let got = rdi_shaded(r, surf);
+            let lighting = rdi_shaded(r, surf);
+            let got = lighting.visible;
             let share = clamp(lk_luma(got) / max(lk_luma(free), 1e-6), 0.0, 1.0);
             out = vec4<f32>(rdi_stored_free(free), share + select(0.0, 2.0, rdi_hit_mover));
             // Free RGB remains the support key for the next frame. Preserve
@@ -235,9 +238,9 @@ fn restir_shade_ratio(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let sampled = textureLoad(rdi_support, hp, 0).a >= 2.;
                 // A residual drawn from several lamps estimates brightness.
                 // Its colour cannot stand in for the untraced contributors.
-                let visible = select(vec4f(rdi_stored_free(got), share),
-                                     vec4f(out.rgb, 1.), sampled || share >= 1.);
-                textureStore(rdi_history_out, hp, visible);
+                let spectrum = select(got, max(free - lighting.blocked_leaders, vec3f(0.)), sampled);
+                let limit = clamp(lk_luma(spectrum) / max(lk_luma(free), 1e-6), 0., 1.);
+                textureStore(rdi_history_out, hp, vec4f(rdi_stored_free(spectrum), limit));
             }
         }
     }
@@ -433,7 +436,7 @@ fn restir_history_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (lit.a == 0.) {
             rgb = vec3f(0.);
         } else if (lit.a < 1.) {
-            rgb = min(free, lit.rgb * (filtered / lit.a));
+            rgb = min(free, lit.rgb * min(1., filtered / lit.a));
         }
     }
     textureStore(rdi_rad_out, hp, vec4f(rgb, 1.));
