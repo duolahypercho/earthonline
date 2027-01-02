@@ -1008,7 +1008,9 @@ struct DrawBounds {
     trees: bounds::ListBound<bounds::ViewKey>,
     hlod: bounds::ListBound<bounds::ViewKey>,
     now: Option<FrameBounds>,
-    feedback: bounds::Feedback<(FrameBounds, Option<u64>)>,
+    // The encoded probe may belong to a count-emulated list. Keep its
+    // receipt out of the single probe's bound planner.
+    feedback: bounds::Feedback<(FrameBounds, Option<u64>, Option<probe::submitted::Submitted>)>,
     capture: SourceCapture,
     secondary: cluster_geometry::shared::views::Observed,
 }
@@ -5222,10 +5224,10 @@ impl Renderer {
         let secondary = &mut b.secondary;
         let capture = b.capture;
         b.feedback.collect(
-            |(m, _)| m.frame,
-            |(m, serial), w| {
+            |(m, _, _)| m.frame,
+            |(m, serial, submitted_probe), w| {
                 let word = |at: u64, k: usize| w.get((capture.offset(at) / 4) as usize + k).copied().unwrap_or(0);
-                secondary.record(m, serial, word);
+                secondary.record_submitted(m, serial, submitted_probe, word);
                 let late = if m.occlusion { word(FB_CITY, 10) } else { 0 };
                 opaque.sample(m.frame, m.view, Guard { count: word(FB_CITY, 0).max(late), wide: word(FB_CITY, 16), ring: word(FB_CITY, 18) }, m.city[0].min(if m.occlusion { m.city[1] } else { u32::MAX }));
                 blend.sample(m.frame, m.view, Guard { count: word(FB_CITY, 1), wide: word(FB_CITY, 17), ring: word(FB_CITY, 19) }, m.city[2]);
@@ -5615,7 +5617,7 @@ impl Renderer {
             }
         }
         // the scene probe's face for this frame (after the shadows it is lit with).
-        if self.planet.is_none() {
+        let submitted_probe = if self.planet.is_none() {
             let pbg = self.probe_draw_bg.lock().unwrap()[self.probe.front().0].clone();
             // a finished capture flips the front cube; the city pass below
             // takes that cube's bind group (made in advance), nothing is rebuilt.
@@ -5626,12 +5628,15 @@ impl Renderer {
             }
             // (the bounded draws: the face's planned bound, unless the list stays in the count emulation)
             let probe_bound = fb.filter(|_| !self.probe.in_count_emulation()).map(|m| m.probe.map(|p| p.2).unwrap_or(0));
-            let _flipped = self.probe.encode(enc, &self.vertex_buf, &self.index_buf, &pbg, &self.look, ts.map(|(q, b)| (q, b + Q_PROBE)), probe_bound);
-            self.probe_grid.encode(enc, self, lts);
+            let (_, single) = self.probe.encode_submitted(enc, &self.vertex_buf, &self.index_buf, &pbg, &self.look, ts.map(|(q, b)| (q, b + Q_PROBE)), probe_bound);
+            let grid = self.probe_grid.encode(enc, self, lts);
+            // Both routes share one counter buffer. Never attribute an ambiguous copy.
+            single.xor(grid)
         } else {
             lighting::empty_span(enc, ts, Q_PROBE, "city probe (regional view)");
             lighting::empty_span(enc, lts, lighting::Q_PROBE_GRID, "city probe grid (regional view)");
-        }
+            None
+        };
         // (`--npc-hero`) the hero probe's faces.
         if self.planet.is_none() && let (Some(hp), Some(hp_bgs)) = (&self.hero_probe, &self.hero_probe_draw_bgs) {
             let bgs = hp_bgs.lock().unwrap()[self.probe.front().0].clone();
@@ -7400,7 +7405,7 @@ impl Renderer {
             if let Some(h) = self.hlod.get() {
                 sources.push((h.counter_buffer(), 32, capture.offset(FB_HLOD)));
             }
-            bounds.feedback.record(enc, m.frame, &sources, (m, serial));
+            bounds.feedback.record(enc, m.frame, &sources, (m, serial, submitted_probe));
         }
     }
 

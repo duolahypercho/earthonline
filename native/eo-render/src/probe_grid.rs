@@ -1321,12 +1321,12 @@ impl ProbeGridGpu {
     /// This frame's face (cull + draw through the single probe's face pass)
     /// and, on a capture's sixth, the sky fill, levels and irradiance into its
     /// slot. Timed in `lighting::Q_PROBE_GRID` (an empty span without a face).
-    pub(crate) fn encode(&self, enc: &mut wgpu::CommandEncoder, r: &crate::Renderer, ts: Ts<'_>) {
+    pub(crate) fn encode(&self, enc: &mut wgpu::CommandEncoder, r: &crate::Renderer, ts: Ts<'_>) -> Option<crate::probe::submitted::Submitted> {
         let job = if self.active(&r.look) { self.state.lock().unwrap().grid.as_ref().and_then(|g| g.this_frame()) } else { None };
         let (Some(res), Some(job)) = (self.res.get(), job) else {
             let label = if r.look.options.lighting.probe_grid == 0 { "probe grid (off)" } else { "probe grid (idle)" };
             lighting::empty_span(enc, ts, lighting::Q_PROBE_GRID, label);
-            return;
+            return None;
         };
         let begin = ts.map(|(q, b)| (q, b + lighting::Q_PROBE_GRID));
         let last = job.face == 5;
@@ -1365,11 +1365,14 @@ impl ProbeGridGpu {
             pass.dispatch_workgroups(1, 1, 1);
         }
         crate::hitch::mark(crate::hitch::Mark::ProbeFace, 1);
-        if let Some(g) = self.state.lock().unwrap().grid.as_mut() {
-            if g.face_drawn().is_some() {
-                crate::hitch::mark(crate::hitch::Mark::ProbeCaptureDone, 1);
-            }
+        let mut state = self.state.lock().unwrap();
+        let g = state.grid.as_mut()?;
+        let observed = r.probe.submitted_face(|| crate::probe::submitted::Owner::grid(g, job),
+            job.started, job.face, job.pos, None);
+        if g.face_drawn().is_some() {
+            crate::hitch::mark(crate::hitch::Mark::ProbeCaptureDone, 1);
         }
+        observed
     }
 }
 

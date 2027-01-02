@@ -299,10 +299,31 @@ pub(crate) struct Observed {
     probe: Option<(u64, u32, u32, u32, bool)>,
     sun_sources: Option<Vec<serde_json::Value>>,
     probe_sources: Option<serde_json::Value>,
+    probe_owner: Option<crate::probe::submitted::Submitted>,
 }
 
 impl Observed {
-    pub(crate) fn record(
+    /// Only the diagnostic copy learns about count-emulated faces. The
+    /// original plan still controls sampling, clearing and bound recovery.
+    pub(crate) fn record_submitted(
+        &mut self,
+        mut m: crate::FrameBounds,
+        serial: Option<u64>,
+        submitted: Option<crate::probe::submitted::Submitted>,
+        word: impl Fn(u64, usize) -> u32,
+    ) {
+        let face = submitted.filter(|job| {
+            self.probe.is_none_or(|s| s.0 < m.frame)
+                && job.matches(&m, serial, |i| word(crate::FB_PROBE, i))
+        });
+        m.probe = face.map(|job| (job.pos, job.face, job.bound));
+        if face.is_some() {
+            self.probe_owner = face;
+        }
+        self.record(m, serial, word);
+    }
+
+    fn record(
         &mut self,
         m: crate::FrameBounds,
         serial: Option<u64>,
@@ -343,10 +364,14 @@ impl Observed {
             json!({"frame":source,"cascade_mask":mask,"trimmed":counts,"rejected":rejected,"within_bounds":within,"sources":self.sun_sources})
         });
         let probe = self.probe.filter(|s| current(s.0)).map(|(source, face, count, rejected, within)| {
-            json!({"frame":source,"face":face,"trimmed":count,"rejected":rejected,"within_bounds":within,"sources":self.probe_sources})
+            let mut row = json!({"frame":source,"face":face,"trimmed":count,"rejected":rejected,"within_bounds":within,"sources":self.probe_sources});
+            if let Some(owner) = self.probe_owner {
+                owner.describe(&mut row);
+            }
+            row
         });
         json!({"frame":frame, "sun":sun, "probe":probe,
-               "scope":"Latest bounded lists since clip start. Trim counts exclude unchanged ranges. Source samples record submitted index spans, not pixel coverage."})
+               "scope":"Latest submitted lists from bounded feedback since clip start. Trim counts exclude unchanged ranges. Source samples record submitted index spans, not pixel coverage."})
     }
 }
 

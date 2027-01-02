@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 pub mod layers;
+pub(crate) mod submitted;
 
 pub const MIPS: u32 = 6;
 /// Kit buildings past this distance from the capture point draw as their box
@@ -890,19 +891,33 @@ impl ProbeGpu {
         ts: Option<(&wgpu::QuerySet, u32)>,
         bound: Option<u32>,
     ) -> bool {
+        self.encode_submitted(enc, vertex, index, draw_bg, look, ts, bound).0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_submitted(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        vertex: &wgpu::Buffer,
+        index: &wgpu::Buffer,
+        draw_bg: &wgpu::BindGroup,
+        look: &crate::look::LookGpu,
+        ts: Option<(&wgpu::QuerySet, u32)>,
+        bound: Option<u32>,
+    ) -> (bool, Option<submitted::Submitted>) {
         let (job, depth_store) = {
             let mut s = self.state.lock().unwrap();
             let (frame, job) = (s.frame, s.this_frame);
             (job, s.retain_depth.on_encode(frame, job.map(|(face, _)| face)))
         };
-        let Some((face, _pos)) = job else {
+        let Some((face, eye)) = job else {
             if let Some((q, b)) = ts {
                 enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("probe idle"),
                     timestamp_writes: Some(wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(b + 1) }),
                 });
             }
-            return false;
+            return (false, None);
         };
         if let Some(b) = bound {
             crate::clear_list(enc, &self.draws, 0, b, crate::DRAW_ARGS_BYTES); // the bounded list (bounds.rs)
@@ -938,10 +953,13 @@ impl ProbeGpu {
         let mut s = self.state.lock().unwrap();
         s.stats.faces += 1;
         crate::hitch::mark(crate::hitch::Mark::ProbeFace, 1);
-        let (pos, _, started) = s.capturing.unwrap();
+        let (pos, scheduled, started) = s.capturing.unwrap();
+        let observed = if scheduled == face && pos == eye {
+            self.submitted_face(|| Some(submitted::Owner::Single), started, face, eye, bound)
+        } else { None };
         if !last {
             s.capturing = Some((pos, face + 1, started));
-            return false;
+            return (false, observed);
         }
         // The sixth face: finish into the back cube and make it the front.
         let back = 1 - s.front;
@@ -973,7 +991,7 @@ impl ProbeGpu {
         crate::hitch::mark(crate::hitch::Mark::ProbeCaptureDone, 1);
         s.stats.last_capture_frames = (s.frame - started + 1) as u32;
         let _ = &self.cubes;
-        true
+        (true, observed)
     }
 }
 
