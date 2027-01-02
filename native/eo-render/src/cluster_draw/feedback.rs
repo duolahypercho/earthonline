@@ -122,6 +122,11 @@ fn comparison(words: Option<[u32; super::raster::shading::comparison::WORDS]>) -
             "scope":"Current opaque bin face IDs joined to original material returns. Depth includes later city receivers. Cutouts are excluded. No final RGB claim."
         })
     });
+    let factors = (w[96] == 1 && w[64] == 1).then(|| json!({
+        "returned":depth(97), "bin_selected":(w[72] == 1).then(|| depth(100)),
+        "normal_bit_mismatches":w[103], "invalid":w[104], "tiny":depth(105),
+        "scope":"Original returned flat model base surfaces from compute after exact material and normal matching. Tiny and selected bins are subsets. World-space detail and lighting remain in the camera shader."
+    }));
     let witness = (w[12] != 0 && w[24] < size).then(|| json!({
         "xy":[w[24]%w[0],w[24]/w[0]], "key":[w[25],w[26]],
         "depth_bits":[w[27],w[28]], "material":[w[29],w[30]], "city_depth_bits":w[31]
@@ -133,7 +138,7 @@ fn comparison(words: Option<[u32; super::raster::shading::comparison::WORDS]>) -
         "material_mismatches":w[11], "different_pixels":w[12], "witness":witness,
         "tiny":depth(13), "retained_hardware":depth(16), "kit_completed":depth(19),
         "kit_stamp_mismatch":w[22], "kit_incomplete_at_equal_depth":w[23],
-        "non_kit_material":non_kit, "bin_owners":owners,
+        "non_kit_material":non_kit, "bin_owners":owners, "model_factors":factors,
         "scope":"Last visibility list against original hardware commands. Depth bins compare post-city depth to bit-identical winners. Equal depth admits ties. Kit completions require a matching shader stamp. No final RGB claim."
     }))
 }
@@ -505,6 +510,14 @@ mod tests {
         w[76] = 9;
         w[86] = 8;
         w[93..96].copy_from_slice(&[7, 6, 5]);
+        assert!(comparison(Some(w)).unwrap()["model_factors"].is_null());
+        w[96..108].copy_from_slice(&[1,5,2,0,4,1,0,3,2,1,0,0]);
+        let factors = &comparison(Some(w)).unwrap()["model_factors"];
+        assert_eq!(factors["returned"]["nearer"], 2);
+        assert_eq!(factors["bin_selected"]["equal"], 4);
+        assert_eq!(factors["normal_bit_mismatches"], 3);
+        assert_eq!(factors["invalid"], 2);
+        assert_eq!(factors["tiny"]["equal"], 1);
         let offset = super::super::raster::shading::comparison::ORIGINAL;
         w[offset..offset+5].copy_from_slice(&[16,8,7,5,4]);
         w[offset+25] = 20;

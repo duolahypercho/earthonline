@@ -38,10 +38,12 @@ fn nanite_record_paint(offset: u32) {
 var<private> nanite_stamp: u32;
 var<private> nanite_other_base: u32;
 var<private> nanite_paint_seen: bool;
+var<private> nanite_factor_result: u32;
 fn nanite_begin_kit(point: vec2f) {
     nanite_stamp = 0u;
     nanite_other_base = 0u;
     nanite_paint_seen = false;
+    nanite_factor_result = 0u;
     if (nanite_paint_key == 0u || arrayLength(&nanite_feedback) <= 16u ||
         nanite_owners[arrayLength(&nanite_owners)-1u] != 0x80000001u) { return; }
     let at = u32(point.y) * nanite_owners[1] + u32(point.x);
@@ -54,7 +56,8 @@ fn nanite_begin_kit(point: vec2f) {
     let base = 16u + arrayLength(&nanite_pixels);
     if (arrayLength(&nanite_feedback) == base + 16u && (marked & 0x40000000u) != 0u) {
         let start = base + select(0u, 8u, (marked & 0x20000000u) != 0u);
-        if ((marked & 0x1fffff7fu) != nanite_pixels[at].x) {
+        let mask = select(0x1fffff7fu, 0x07ffff7fu, atomicLoad(&nanite_feedback[2]) == 1u);
+        if ((marked & mask) != nanite_pixels[at].x) {
             atomicAdd(&nanite_feedback[start + 7u], 1u);
             return;
         }
@@ -89,7 +92,7 @@ fn nanite_compare_paint(color: vec3f, resolved: vec4f) {
 
 fn nanite_finish_kit() {
     if (nanite_stamp == 0u) { return; }
-    let old = atomicOr(&nanite_feedback[nanite_stamp], 0x80000000u);
+    let old = atomicOr(&nanite_feedback[nanite_stamp], 0x80000000u | nanite_factor_result);
     if (nanite_other_base != 0u) {
         let offset = select(2u, 4u, (old & 0x80000000u) != 0u);
         atomicAdd(&nanite_feedback[nanite_other_base + offset], 1u);
@@ -130,4 +133,24 @@ fn nanite_kit_paint(color: vec3f) -> vec4f {
     }
     nanite_record_fragment_decode();
     return vec4f(pow(color, vec3f(2.2)), 0.);
+}
+
+// BEGIN FLAT READ
+// Same slot, object, material, and exact normal. Any differing input
+// stays interpolated, including a normal interpolated off a flat corner.
+fn nanite_flat(object_id: u32, material_id: u32, m: Material, normal: vec3f) -> Surface {
+    if (nanite_paint_key == 0u || !flat_factor_material(m)) { return Surface(); }
+    let table = arrayLength(&nanite_owners) - 257u;
+    let tag = table - 4u * (nanite_paint_key >> 8u);
+    if (tag >= table || nanite_owners[tag + 1u] != object_id ||
+        nanite_owners[tag + 2u] != material_id ||
+        any(bitcast<vec3u>(unpack4x8snorm(nanite_owners[tag + 3u]).xyz) != bitcast<vec3u>(normal))) { return Surface(); }
+    let at = nanite_owners[tag];
+    if (at == 0u || at >= tag || tag - at < 8u) { return Surface(); }
+    let base = bitcast<vec3f>(vec3u(nanite_owners[at], nanite_owners[at+1u], nanite_owners[at+2u]));
+    let n = bitcast<vec3f>(vec3u(nanite_owners[at+3u], nanite_owners[at+4u], nanite_owners[at+5u]));
+    let rm = bitcast<vec2f>(vec2u(nanite_owners[at+6u], nanite_owners[at+7u]));
+    if (any(bitcast<vec3u>(base) != bitcast<vec3u>(m.base.rgb)) ||
+        any(bitcast<vec2u>(rm) != bitcast<vec2u>(m.params.xy))) { return Surface(); }
+    return Surface(base, rm.x, rm.y, 1., n, 1., -1);
 }

@@ -451,6 +451,25 @@ struct Surface {
     env: i32,
 };
 
+// BEGIN OPAQUE FACTORS
+// Shared with native flat-model submission. Face orientation and every
+// world-space detail layer remain view dependent.
+fn factor_normal(raw: vec3f) -> vec3f {
+    return normalize(raw);
+}
+
+fn factor_surface(m: Material, n: vec3f) -> Surface {
+    return Surface(m.base.rgb, m.params.x, m.params.y, 1., n, m.base.a, -1);
+}
+fn flat_factor_material(m: Material) -> bool {
+    // Factor-only opaque glTF. Layered maps, extension records, vertex
+    // tint, transparent or cutout materials always use the camera shader.
+    return m.flags == 0u && m.layer == -1 && m.base.a == 1. && m.emissive.w == 0. &&
+        all(m.base.rgb >= vec3f(0.)) && all(m.base.rgb <= vec3f(1.)) &&
+        all(m.params.xy >= vec2f(0.)) && all(m.params.xy <= vec2f(1.));
+}
+// END OPAQUE FACTORS
+
 // ---- surfaces: the JS street ground materials -----------------------------
 // `installCarriagewayShading` / `installConcreteShading` / `surfaceSetNodes`
 // (src/world/streets/street-surface-v2-render.js): palette tint x base fold x
@@ -4467,7 +4486,7 @@ fn shade(in: VOut) -> vec4<f32> {
         n_in.y = 0.0;
     }
     if (dot(n_in, n_in) > 0.25) {
-        n = normalize(n_in);
+        n = factor_normal(n_in);
     }
     // Solid sand and shells keep their outward normal across a grazing crest.
     // A ribbon of eelgrass, like the other thin geometry, shades both sides.
@@ -4553,13 +4572,7 @@ fn shade(in: VOut) -> vec4<f32> {
         }
 // sf:end
     } else {
-    s.albedo = m.base.rgb;
-    s.rough = m.params.x;
-    s.metal = m.params.y;
-    s.ao = 1.0;
-    s.n = n;
-    s.alpha = m.base.a;
-    s.env = -1;
+    s = factor_surface(m, n);
     // a kit vertex carries raw bytes (see vs): the paint decodes here.
     let kit_object = (CITY_CLASS == CITY_ALL || CITY_CLASS == CITY_GENERAL || CITY_CLASS == CITY_GLASS) && (objects[in.object].kind & 255u) == 5u;
     // (the house builder's finishes: a model vertex's normal w over 0.49 comes from it alone, SF_HOUSE)

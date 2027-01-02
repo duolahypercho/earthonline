@@ -124,6 +124,10 @@ fn comparison_fixture(binned: bool) {
             if stale {
                 stamps[20] ^= 0x20000000; // wrong path
                 stamps[21] ^= 1; // wrong face
+            } else {
+                stamps[2] = 1;
+                stamps[20] |= 0x10000000; // retained, consumed
+                stamps[21] |= 0x18000000; // tiny, consumed with a normal mismatch
             }
         }
         if inject {
@@ -227,19 +231,27 @@ fn comparison_fixture(binned: bool) {
         } else {
             assert_eq!(&w[32..72], &[0; 40]);
         }
+        if extended && !stale {
+            assert_eq!(
+                &w[96..],
+                &[1, 2, 0, 0, 2 * u32::from(binned), 0, 0, 1, 0, 1, 0, 0]
+            );
+        } else {
+            assert_eq!(&w[96..], &[0; 12]);
+        }
         if !binned || !extended {
-            assert_eq!(&w[72..], &[0; 24]);
+            assert_eq!(&w[72..96], &[0; 24]);
         } else if stale {
             assert_eq!(&w[72..76], &[1, 2, 2, 3]);
             // Even matching faces get no opaque credit on a cutout.
             assert_eq!(&w[76..94], &[0; 18]);
-            assert_eq!(&w[94..], &[12, 9]);
+            assert_eq!(&w[94..96], &[12, 9]);
         } else {
             assert_eq!(&w[72..76], &[1, 0, 2, 0]);
             assert_eq!(&w[76..82], &[2, 1, 1, 1, 1, 1]);
             assert_eq!(&w[82..88], &[4, 0, 0, 2, 0, 0]);
             assert_eq!(&w[88..94], &[2, 0, 0, 1, 0, 0]);
-            assert_eq!(&w[94..], &[0, 0]);
+            assert_eq!(&w[94..96], &[0, 0]);
         }
     }
 }

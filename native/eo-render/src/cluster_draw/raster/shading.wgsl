@@ -142,7 +142,10 @@ fn stamp_winner(at: u32, kit: bool, opaque: bool, tiny: bool) {
     // The late list can retain a previous winner, replace it with a
     // different material, or replace it with an uninstrumented mask.
     let old = atomicLoad(&kit_audit[16u + at]);
-    if ((old & 0x7fffff7fu) == key) { return; }
+    // An exact material stamp may carry two diagnostic result bits in
+    // addition to entry and return. Never shorten a 21-bit slot identity.
+    let factors = extended && (info.scene.y & 2u) != 0u && (old & 0x40000000u) != 0u;
+    if ((old & select(0x7fffff7fu, 0x67ffff7fu, factors)) == key) { return; }
     if (old != 0u) {
         let entered = (old & 128u) != 0u;
         var counter = select(9u, 10u, entered);
@@ -160,6 +163,12 @@ fn stamp_winner(at: u32, kit: bool, opaque: bool, tiny: bool) {
 fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
     let at = id.y * info.width + id.x;
     if (id.x >= info.width || at >= arrayLength(&hits)) { return; }
+    // Word 2 was reserved between the header and paint read counters.
+    // Only the extended, small-slot layout can carry factor attribution.
+    if (at == 0u && (info.scene.y & 2u) != 0u &&
+        arrayLength(&kit_audit) == arrayLength(&hits) + 32u) {
+        atomicStore(&kit_audit[2], 1u);
+    }
     let hit = nanite_unpack_visibility(hits[at]);
     if (hit.x >= arrayLength(&masks) / 4u || hit.y >= 128u) { return; }
     let cmd = info.draw_offset + 5u * hit.x;
@@ -267,6 +276,9 @@ fn emit_faces(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_ind
                 n += countOneBits(atomicLoad(&masks[slot * 4u + i]));
             }
             if (n > 0u) {
+                if ((owner.y & 255u) == 4u && (info.scene.y & 2u) != 0u) {
+                    // PREPARE MODEL
+                }
                 let draw = route - 2u;
                 let offset = atomicAdd(&camera[draw].index_count, n * 3u);
                 start = camera[draw].first + offset;
@@ -295,4 +307,59 @@ fn emit_faces(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_ind
             indices[dst + 2u] = indices[src + 2u];
         }
     }
+}
+
+// BEGIN FLAT MODELS
+@group(0) @binding(16) var<storage, read> factor_materials: array<Material>;
+
+// One cache entry per model slot. Only an actually covered triangle can
+// supply it. Its flat base surface needs no camera or texture gradients.
+// Later fragments must present exactly the same material and authored
+// normal before they may consume it, even on another face of that slot.
+fn prepare_factor(slot: u32, base: u32, count: u32) {
+    let tag = paint_mask(slot);
+    atomicStore(&ownership[tag], 0u);
+    var tri = 128u;
+    for (var i = 0u; i < 4u; i++) {
+        let mask = atomicLoad(&masks[slot * 4u + i]);
+        if (mask != 0u) {
+            tri = i * 32u + firstTrailingBit(mask);
+            break;
+        }
+    }
+    if (tri >= count) { return; }
+    let material = draw_material(slot, tri, count);
+    if (material >= arrayLength(&factor_materials)) { return; }
+    let m = factor_materials[material];
+    if (!flat_factor_material(m)) { return; }
+    let first = slots[base + 2u];
+    if (first >= arrayLength(&indices) || 3u * (tri + 1u) > arrayLength(&indices) - first) { return; }
+    let offset = slots[base + 3u];
+    var raw = 0u;
+    for (var corner = 0u; corner < 3u; corner++) {
+        let index = indices[first + 3u * tri + corner];
+        let vertex = index + offset;
+        if (select(vertex < index, vertex > index, bitcast<i32>(offset) < 0) ||
+            vertex >= arrayLength(&vertices) / 5u) { return; }
+        let normal = vertices[vertex * 5u + 3u];
+        if (corner == 0u) { raw = normal; }
+        if (normal != raw || (normal >> 24u) != 0u) { return; }
+    }
+    let n = unpack4x8snorm(raw).xyz;
+    if (dot(n, n) <= 0.25) { return; }
+    let s = factor_surface(m, factor_normal(n));
+    let slots_n = arrayLength(&eligible);
+    let at = 2u + info.scene.x + slots_n * 128u + slot * 8u;
+    if (at + 8u > channel_base() - 4u * slots_n) { return; }
+    for (var i = 0u; i < 3u; i++) {
+        atomicStore(&ownership[at + i], bitcast<u32>(s.albedo[i]));
+        atomicStore(&ownership[at + 3u + i], bitcast<u32>(s.n[i]));
+    }
+    atomicStore(&ownership[at + 6u], bitcast<u32>(s.rough));
+    atomicStore(&ownership[at + 7u], bitcast<u32>(s.metal));
+    // For a model these four words are never a kit paint mask.
+    atomicStore(&ownership[tag + 1u], eligible[slot].x);
+    atomicStore(&ownership[tag + 2u], material);
+    atomicStore(&ownership[tag + 3u], raw);
+    atomicStore(&ownership[tag], at);
 }

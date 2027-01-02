@@ -9,8 +9,9 @@ mod unculled;
 
 // Original visibility bins, 16 material words per non-kit path, and
 // the coverage partition, then 24 words for exact opaque bin attribution.
-// The optional unculled replay always follows.
-pub(in crate::cluster_draw) const ORIGINAL: usize = 96;
+// Model-factor returns use the next twelve words, then the optional
+// unculled replay. Both share the same camera feedback submission.
+pub(in crate::cluster_draw) const ORIGINAL: usize = 108;
 pub(in crate::cluster_draw) const WORDS: usize = ORIGINAL + unculled::WORDS;
 const BYTES: u64 = (ORIGINAL * 4) as u64;
 

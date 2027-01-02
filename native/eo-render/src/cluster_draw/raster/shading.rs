@@ -8,6 +8,8 @@ use std::{
 };
 
 pub(in crate::cluster_draw) mod comparison;
+#[cfg(test)]
+mod factors;
 
 struct Bindings {
     limits: [u32; 16],
@@ -16,6 +18,7 @@ struct Bindings {
     audit: Option<Buffer>,
     hardware: Option<Buffer>,
     vertices: Option<Buffer>,
+    materials: Option<Buffer>,
     compute: [wgpu::BindGroup; 4],
     camera: wgpu::BindGroup,
 }
@@ -133,7 +136,7 @@ impl Shading {
         });
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Nanite camera material draws"),
-            source: wgpu::ShaderSource::Wgsl(source().into()),
+            source: wgpu::ShaderSource::Wgsl(material_kernel(ownership.factors).into()),
         });
         let make = |entry| {
             d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -258,13 +261,15 @@ impl Shading {
         diagnostics: bool,
         hardware: Option<&Buffer>,
         audit: Option<&Buffer>,
+        materials: Option<&Buffer>,
     ) -> Bindings {
         let [offset, delta, word] = self.info;
         let mut words = [0u32; 24];
         words[..4].copy_from_slice(&[offset, delta, word, view.width]);
         words[4..20].copy_from_slice(&bounds);
         words[20] = self.ownership.object_count;
-        words[21] = u32::from(vertices.is_some());
+        let use_factors = self.ownership.factors && materials.is_some() && vertices.is_some();
+        words[21] = u32::from(vertices.is_some()) | (u32::from(use_factors) << 1);
         if diagnostics {
             words[22] = word + 7;
             words[23] = u32::from(hardware.is_some()) | (u32::from(audit.is_some()) << 1);
@@ -273,6 +278,16 @@ impl Shading {
             label: Some("Nanite material input ranges"),
             contents: bytemuck::cast_slice(&words),
             usage: Usage::UNIFORM,
+        });
+        // A missing table (including isolated draw tests) must not cause
+        // a read or a binding alias with another storage writer.
+        let empty = (self.ownership.factors && materials.is_none()).then(|| {
+            d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("No authored material factors"),
+                size: std::mem::size_of::<crate::GpuMaterial>() as u64,
+                usage: Usage::STORAGE,
+                mapped_at_creation: false,
+            })
         });
         let group = |pipeline: &wgpu::ComputePipeline, indices: &[u32]| {
             let entries = indices
@@ -288,6 +303,7 @@ impl Shading {
                         13 => &self.records,
                         14 => hardware.unwrap_or(&self.records),
                         15 => audit.unwrap_or(&self.ownership.disabled),
+                        16 => materials.or(empty.as_ref()).unwrap(),
                         i => &self.refs[(i - 4) as usize],
                     };
                     wgpu::BindGroupEntry {
@@ -305,13 +321,18 @@ impl Shading {
         let check = group(&self.check, &[0, 2, 10]);
         let mark = group(&self.mark, &[0, 1, 2, 3, 4, 5, 6, 9, 13, 14, 15]);
         let start = group(&self.start, &[0, 2, 5, 6, 7, 9, 10, 11]);
-        let emit = group(&self.emit, &[0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        let emit = if self.ownership.factors {
+            group(&self.emit, &[0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16])
+        } else {
+            group(&self.emit, &[0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+        };
         Bindings {
             pixels: view.pixels.clone(),
             diagnostics,
             hardware: hardware.cloned(),
             audit: audit.cloned(),
             vertices: vertices.cloned(),
+            materials: materials.cloned(),
             limits: bounds,
             compute: [check, mark, start, emit],
             camera: self.ownership.bind(
@@ -346,6 +367,7 @@ impl Shading {
         self.encode_materials(d, enc, view, bounds, None, false, None);
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(in crate::cluster_draw) fn encode_materials(
         &self,
@@ -357,6 +379,27 @@ impl Shading {
         diagnostics: bool,
         hardware: Option<&Buffer>,
     ) {
+        self.encode_surfaces(d, enc, view, bounds, vertices, diagnostics, hardware, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::cluster_draw) fn encode_surfaces(
+        &self,
+        d: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        view: &VisibilityView,
+        bounds: [u32; 16],
+        vertices: Option<&Buffer>,
+        diagnostics: bool,
+        hardware: Option<&Buffer>,
+        materials: Option<&Buffer>,
+    ) {
+        let materials = materials.filter(|m| {
+            self.ownership.factors
+                && m.usage().contains(Usage::STORAGE)
+                && m.size() >= std::mem::size_of::<crate::GpuMaterial>() as u64
+                && m.size() <= d.limits().max_storage_buffer_binding_size
+        });
         let vertices = vertices.filter(|v| {
             v.usage().contains(Usage::STORAGE)
                 && v.size() <= d.limits().max_storage_buffer_binding_size
@@ -370,6 +413,7 @@ impl Shading {
             b.limits != bounds
                 || b.pixels != view.pixels
                 || b.vertices.as_ref() != vertices
+                || b.materials.as_ref() != materials
                 || b.hardware.as_ref() != hardware
                 || b.diagnostics != diagnostics
                 || b.audit != audit
@@ -382,6 +426,7 @@ impl Shading {
                 diagnostics,
                 hardware,
                 audit.as_ref(),
+                materials,
             ));
         }
         let [check, mark, start, emit] = &cached.as_ref().unwrap().compute;
@@ -424,7 +469,12 @@ fn sign_paint(field: usize) -> u32 {
     u32::from_le_bytes([rgb[0], rgb[1], rgb[2], 0])
 }
 
+#[cfg(test)]
 fn source() -> String {
+    material_kernel(true)
+}
+
+fn material_kernel(factors: bool) -> String {
     // Use the camera's own letter decoder and eo-kit's source palette.
     // Material selection and glyph sampling remain in the camera shader.
     let draw = crate::wgsl!("../../draw.wgsl");
@@ -437,13 +487,36 @@ fn source() -> String {
         .collect::<Vec<_>>()
         .join(",");
     let signs = crate::look::shader_features().facade_clutter;
+    let kernel = crate::wgsl!("shading.wgsl");
+    let (base, model) = kernel.split_once("// BEGIN FLAT MODELS").unwrap();
+    let kernel = if factors {
+        let record = |start: &str| {
+            let rest = &draw[draw.find(start).unwrap()..];
+            &rest[..rest.find("};").unwrap() + 2]
+        };
+        let shared = draw
+            .split_once("// BEGIN OPAQUE FACTORS")
+            .unwrap()
+            .1
+            .split_once("// END OPAQUE FACTORS")
+            .unwrap()
+            .0;
+        let base = base.replace("// PREPARE MODEL", "prepare_factor(slot, base, count);");
+        format!(
+            "{base}\n{}\n{}\n{shared}\n{model}",
+            record("struct Material {"),
+            record("struct Surface {")
+        )
+    } else {
+        base.to_owned()
+    };
     format!(
         "const SGN_FIELD_COUNT: u32 = {fields}u;\n{code}\n\
          const FIELD_PAINT = array<u32, {fields}>({palette});\n\
          const LETTERS_ENABLED = {signs};\n{}\n{}\n{}",
         crate::wgsl!("../../cluster_geometry/nanite_pages/visibility.wgsl"),
         super::material_source(),
-        crate::wgsl!("shading.wgsl")
+        kernel
     )
 }
 

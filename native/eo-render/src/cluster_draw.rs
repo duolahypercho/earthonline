@@ -1383,8 +1383,8 @@ impl ClusterDraw {
             && let Some((view, hardware)) = raster.material_inputs(diagnostics)
         {
             shading.prepare_audit(d, &view, diagnostics);
-            shading.encode_materials(d, enc, &view, bounds, Some(&renderer.vertex_buf),
-                diagnostics, hardware.as_ref());
+            shading.encode_surfaces(d, enc, &view, bounds, Some(&renderer.vertex_buf),
+                diagnostics, hardware.as_ref(), Some(&renderer._material_buf));
             return true;
         }
         if let Some(shading) = &self.shading { shading.bypass(); }

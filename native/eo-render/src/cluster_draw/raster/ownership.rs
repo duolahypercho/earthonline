@@ -10,6 +10,7 @@ pub(in crate::cluster_draw) struct Ownership {
     pub(in crate::cluster_draw) empty: BindGroup,
     pub(super) disabled: Buffer,
     paint_start: u64,
+    pub(super) factors: bool,
 }
 
 impl Ownership {
@@ -19,8 +20,22 @@ impl Ownership {
         let words = face_end
             .checked_add(slots.checked_mul(4)?)?
             .checked_add(257)?;
-        let size = 4 * u64::from(words);
         let limits = d.limits();
+        // The optional model path fits eight f32s per slot ahead of the
+        // existing masks. Keep the regular paint route on smaller adapters.
+        let factor_bytes = 4 * (u64::from(words) + 8 * u64::from(slots));
+        let factors = slots < (1 << 19)
+            && limits.max_storage_buffers_per_shader_stage >= 12
+            && limits.max_bindings_per_bind_group >= 17
+            && factor_bytes
+                <= limits
+                    .max_storage_buffer_binding_size
+                    .min(limits.max_buffer_size);
+        let size = if factors {
+            factor_bytes
+        } else {
+            4 * u64::from(words)
+        };
         if size
             > limits
                 .max_storage_buffer_binding_size
@@ -73,7 +88,10 @@ impl Ownership {
             layout,
             empty,
             disabled,
-            paint_start: 4 * u64::from(face_end),
+            // Only the cleared slot tags can publish a surface. Its eight
+            // words are overwritten on a hit, so never clear them twice.
+            paint_start: size - 4 * (u64::from(slots) * 4 + 257),
+            factors,
         })
     }
 
@@ -220,6 +238,8 @@ fn material_source(src: String, paint_counts: bool, binned: bool) -> String {
     let (account, end) = rest
         .split_once("// END PAINT FEEDBACK")
         .expect("paint accounting");
+    let (end, flat) = end.split_once("// BEGIN FLAT READ").expect("flat factors");
+    let (src, flat) = factor_source(src, paint_counts, flat);
     let account = if paint_counts { account } else { "" };
     // Wrap the single shared entry to cover every material return, including
     // specialized early returns and the RT G-buffer. Replays stay read-only.
@@ -263,7 +283,7 @@ fn material_source(src: String, paint_counts: bool, binned: bool) -> String {
     } else {
         src
     };
-    let owners = format!("{head}nanite_paint_key = hit.x;{tail}{begin}{account}{end}");
+    let owners = format!("{head}nanite_paint_key = hit.x;{tail}{begin}{account}{end}{flat}");
     if binned {
         // Group 2 holds the bin index and vertex stream.
         let owners = owners.replace("@group(2)", "@group(3)");
@@ -271,4 +291,48 @@ fn material_source(src: String, paint_counts: bool, binned: bool) -> String {
     } else {
         format!("enable primitive_index;\n{src}\n{owners}")
     }
+}
+
+// Install both halves or neither. Synthetic visibility tests, shader
+// specializations and hot edits can omit the regular model branch.
+fn factor_source(src: String, diagnostics: bool, helper: &str) -> (String, &str) {
+    const NORMAL: &str = "if (dot(n_in, n_in) > 0.25) {\n        n = factor_normal(n_in);\n    }";
+    const INIT: &str = "s = factor_surface(m, n);";
+    if !src.contains(NORMAL) || !src.contains(INIT) {
+        return (src, "");
+    }
+    let src = src.replacen(
+        NORMAL,
+        r#"
+    var model_factor = Surface();
+    if (nanite_paint_key != 0u && objects[in.object].kind == 4u) {
+        model_factor = nanite_flat(in.object, in.material, m, n_in);
+    }
+    if (model_factor.alpha == 1.) {
+        n = model_factor.n;
+    } else if (dot(n_in, n_in) > 0.25) {
+        n = factor_normal(n_in);
+    }"#,
+        1,
+    );
+    // A stamp represents consumption only on original material returns.
+    // Validate normalization on measured receivers, never on normal draws.
+    let receipt = if diagnostics {
+        r#"
+        if (nanite_other_base != 0u && atomicLoad(&nanite_feedback[2]) == 1u) {
+            let same = all(bitcast<vec3u>(model_factor.n) == bitcast<vec3u>(factor_normal(n_in)));
+            nanite_factor_result = select(0x18000000u, 0x10000000u, same);
+        }"#
+    } else {
+        ""
+    };
+    let init = format!(
+        r#"if (model_factor.alpha == 1.) {{
+        s = model_factor;
+        s.n = n;{receipt}
+    }} else {{
+        {INIT}
+    }}"#
+    );
+    (src.replacen(INIT, &init, 1), helper)
 }

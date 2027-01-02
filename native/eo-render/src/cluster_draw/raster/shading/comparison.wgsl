@@ -38,12 +38,14 @@ fn compare_pixel(id: vec3u, binned: bool, bin: vec2u) {
     let at = id.y * extent.x + id.x;
     let base = 16u + extent.x * extent.y;
     let extended = arrayLength(&stamps) == base + 16u;
+    let factors = extended && stamps[2] == 1u && arrayLength(&records) < (1u << 19u);
     if (at == 0u) {
         atomicStore(&result[0], extent.x);
         atomicStore(&result[1], extent.y);
         atomicStore(&result[2], masks[arrayLength(&masks) - 1u]);
         if (extended) {
             if (binned) { atomicStore(&result[72], 1u); }
+            if (factors) { atomicStore(&result[96], 1u); }
             // No extra dispatch or readback. The first eight words of
             // each group describe all calls across the camera lists.
             atomicStore(&result[64], 1u);
@@ -104,6 +106,17 @@ fn compare_pixel(id: vec3u, binned: bool, bin: vec2u) {
     let relation = select(select(2u, 1u, z > a.y), 0u, z == a.y);
     atomicAdd(&result[select(16u, 13u, tiny) + relation], 1u);
     let stamp = stamps[16u + at];
+    let model_tag = factors && (stamp & 0x40000000u) != 0u;
+    let key_mask = select(0x1fffff7fu, 0x07ffff7fu, model_tag);
+    let consumed = model_tag && (stamp & 0x10000000u) != 0u;
+    let mismatch = model_tag && (stamp & 0x08000000u) != 0u;
+    if (mismatch) { atomicAdd(&result[103], 1u); }
+    if (consumed && ((stamp & 0x80000080u) != 0x80000080u ||
+        (stamp & key_mask) != a.x || (records[live.x].w & 0x80000000u) != 0u ||
+        ((stamp & 0x20000000u) != 0u) != tiny)) {
+        atomicAdd(&result[104], 1u);
+        return;
+    }
     if (binned && extended) {
         // Cutouts have no opaque bin ID. Their depth can replace the
         // selected face later, just as a moving receiver's depth can.
@@ -118,11 +131,12 @@ fn compare_pixel(id: vec3u, binned: bool, bin: vec2u) {
             // Even a matching depth can belong to another object or face.
             atomicAdd(&result[75], 1u);
         }
-        if (owned && !mask && stamp != 0u && (stamp & 0x1fffff7fu) == a.x) {
+        if (owned && !mask && stamp != 0u && (stamp & key_mask) == a.x) {
             let base_bin = select(76u, select(82u, 88u, tiny), (stamp & 0x40000000u) != 0u);
             atomicAdd(&result[base_bin + relation], 1u);
             if ((stamp & 0x80000080u) == 0x80000080u) {
                 atomicAdd(&result[base_bin + 3u + relation], 1u);
+                if (consumed) { atomicAdd(&result[100u + relation], 1u); }
             }
         }
     }
@@ -130,7 +144,7 @@ fn compare_pixel(id: vec3u, binned: bool, bin: vec2u) {
         // Classify independently from the hardware command, never from
         // the tag alone. These bins count the final winner after replay.
         let start = select(32u, 48u, tiny);
-        if ((stamp & 0x1fffff7fu) != a.x || ((stamp & 0x20000000u) != 0u) != tiny) {
+        if ((stamp & key_mask) != a.x || ((stamp & 0x20000000u) != 0u) != tiny) {
             atomicAdd(&result[start + 14u], 1u);
             return;
         }
@@ -138,6 +152,10 @@ fn compare_pixel(id: vec3u, binned: bool, bin: vec2u) {
         let status = stamp & 0x80000080u;
         if (status == 0x80000080u) {
             atomicAdd(&result[start + 11u + relation], 1u);
+            if (consumed) {
+                atomicAdd(&result[97u + relation], 1u);
+                if (tiny) { atomicAdd(&result[105u + relation], 1u); }
+            }
         } else if (status != 0u) {
             atomicAdd(&result[start + 15u], 1u);
         }
@@ -168,7 +186,9 @@ fn compare_bins(@builtin(global_invocation_id) id: vec3u) {
     let count = arrayLength(&owners);
     // Ownership::new appends the per-slot paint masks, 256 channels,
     // and the active material audit sentinel after the face ranks.
-    let suffix = 257u + 4u * arrayLength(&records);
+    let slots_n = arrayLength(&records);
+    let model_capacity = count == 2u + owners[0] + 140u * slots_n + 257u;
+    let suffix = 257u + select(4u, 12u, model_capacity) * slots_n;
     if (any(textureDimensions(bin_ids) != extent) || count <= suffix + 2u ||
         owners[1] != extent.x || owners[0] == 0u || owners[0] > count - suffix - 2u ||
         owners[count - 1u] != 0x80000001u) {
