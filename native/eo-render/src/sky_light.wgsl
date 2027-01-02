@@ -1300,7 +1300,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             var diffuse = pigment;
 // sf:RESTIR_DI+
             if (sky_rdi_diffuse && d2_raw < li.range * li.range &&
-                lk_di_support(li.kind, li.range, li.intensity, li.cos_outer)) {
+                lk_di_support(li.kind, li.range, li.intensity, li.cos_outer, li.pad)) {
                 diffuse = vec3f(0.);
             }
 // sf:end

@@ -29,7 +29,7 @@ fn direct_diffuse_has_one_owner_gpu() {
         let gate = &gate[..gate.find("// CAR_DI_LAMP").unwrap()];
         let probe = format!(
             r#"
-struct RtLocalLight {{ kind: u32, range: f32, intensity: f32, cos_outer: f32 }}
+struct RtLocalLight {{ kind: u32, range: f32, intensity: f32, cos_outer: f32, pad: f32 }}
 struct Frame {{ copy_step: vec3f }}
 struct Look {{ ao_params: vec3f }}
 struct Material {{ flags: u32 }}
@@ -61,8 +61,13 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     let gs_wet_tun = i == 7u;
     {receiver}
     let pigment = vec3f(0.25, 0.5, 0.75);
-    let kind = select(select(select(0u, 5u, i == 8u), 6u, i == 9u), 10u, i == 10u);
-    let li = RtLocalLight(kind, select(4., 0.1, i == 11u), 1., 0.2);
+    let original = select(select(select(0u, 5u, i == 8u), 6u, i == 9u), 10u, i == 10u);
+    let kind = select(original, 3u, i >= 17u);
+    var pad = 0.;
+    if (i >= 14u) {{
+        pad = array(.25, -.75, 12.25, .25, -.75, 12.25, 1., -999.75)[i - 14u];
+    }}
+    let li = RtLocalLight(kind, select(4., 0.1, i == 11u), 1., 0.2, pad);
     let d2_raw = select(0.001, 16., i == 12u);
     {gate}
     let covered = (i == 0u || i >= 8u) && !rtg_di_active;
@@ -75,9 +80,10 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
 "#
         );
         let rows =
-            crate::metal_energy_tests::read_grid(probe, 14, 1).expect("GPU readback required");
+            crate::metal_energy_tests::read_grid(probe, 22, 1).expect("GPU readback required");
+        assert_eq!(rows.len(), 22);
         for (i, row) in rows.iter().enumerate() {
-            let ray = !pt && matches!(i, 0 | 13);
+            let ray = !pt && matches!(i, 0 | 13 | 20 | 21);
             let rgb = [0.25, 0.5, 0.75];
             assert_eq!(
                 &row[..3],
@@ -453,13 +459,17 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         skyu.extra.y = select(0., 1., optics && i >= 4u);
         skyu.lamps.x = select(0., 1., optics && i < 4u);
         skyu.atmo.y = select(-.3, 0., i == 2u);
-        let c = array(.16, .23, .35, .48268, .66, .82, .97, 1.)[i];
+        // The last row points straight at a bright tagged source. The
+        // ordinary rows exercise the full angular distribution as before.
+        let mapped = id.y == 4u;
+        let pad = select(0., array(.25, -.75, 1.25, 2.25, 3.25, 8.25, 32.25, 63.25)[i], mapped);
+        let c = select(array(.16, .23, .35, .48268, .66, .82, .97, 1.)[i], 1., mapped);
         let ray = vec3f(sqrt(1.-c*c), c, 0.);
         let lean = select(vec3f(.05, -1., 0.), vec3f(0., -1., .05), i % 2u == 0u);
         let axis = select(normalize(lean), vec3f(0., -1., 0.), optics || i >= 6u);
         let up = vec3f(0., 1., 0.);
-        let cobra = RtLocalLight(4.*ray, 16., vec3f(1., .5, .25), 8., axis, .258819, .5, 0u, 4., .25);
-        let road = RtLocalLight(4.*ray, 16., vec3f(1., .5, .25), 8., -up, .258819, .5, 3u, 1., 0.);
+        let cobra = RtLocalLight(4.*ray, 16., vec3f(1., .5, .25), 8., axis, .258819, .5, 0u, 4., pad);
+        let road = RtLocalLight(4.*ray, 16., vec3f(1., .5, .25), 8., -up, .258819, .5, 3u, 1., pad);
         results[2u*slot] = vec4f(rdi_eval_irradiance(vec3f(0.), up, cobra),
                                   rdi_eval_p_hat(vec3f(0.), up, .5, cobra));
         results[2u*slot+1u] = vec4f(rdi_eval_irradiance(vec3f(0.), up, road),
@@ -490,10 +500,13 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         rdi_eval_p_hat(vec3f(0.), front, .5, spot));
 }}
 "#);
-    let rows = crate::metal_energy_tests::read_grid(probe, 8, 4).expect("GPU readback required");
-    assert_eq!(rows.len(), 32);
-    for (slot, row) in rows[16..].iter().enumerate() {
+    let rows = crate::metal_energy_tests::read_grid(probe, 8, 5).expect("GPU readback required");
+    assert_eq!(rows.len(), 40);
+    for (slot, row) in rows[16..32].iter().enumerate() {
         check_road_probe(slot, row, sky, night);
+    }
+    for (slot, row) in rows[32..].iter().enumerate() {
+        assert_eq!(*row, [0.; 8], "mapped road lamp still sampled at {slot}, sky={sky}, night={night}");
     }
     for (slot, row) in rows[..16].iter().enumerate() {
         let i = slot % 8;

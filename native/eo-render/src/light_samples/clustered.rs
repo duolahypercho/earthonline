@@ -67,6 +67,11 @@ pub(crate) fn instrument(mut src: String, class: u32) -> String {
     {
         return src;
     }
+    let support = if class == 3 {
+        crate::agents::receiver_di_support(crate::look::shader_features())
+    } else {
+        crate::agents::DI_LAMP_SUPPORT.into()
+    };
     let mut taps = 0;
     for (power, indoor) in [
         ("li.color * e", "!has_shadow_map"),
@@ -87,7 +92,7 @@ pub(crate) fn instrument(mut src: String, class: u32) -> String {
                 continue;
             }
             let replacement = format!(
-                "let cl_power = {power}; {accumulation}cl_power * (cl_operand({d}, cl_power, {indoor}, cl_inside && d2_raw < li.range * li.range && lk_di_support(li.kind, li.range, li.intensity, li.cos_outer)) + "
+                "let cl_power = {power}; {accumulation}cl_power * (cl_operand({d}, cl_power, {indoor}, cl_inside && d2_raw < li.range * li.range && {support}) + "
             );
             src = src.replace(&old, &replacement);
             taps += 1;

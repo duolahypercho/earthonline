@@ -591,21 +591,23 @@ const CAR_DI_COVERAGE: &str = r#"ag_trace_diffuse = !lk_rt_is_glass && !(glass &
 // sf:end
 "#;
 
-// Same synthetic and short-range exclusions as restir_di.wgsl. The
-// cluster loop has already rejected lamps outside their physical range.
-const CAR_DI_LAMP: &str = r#"if (ag_trace_diffuse && li.kind != 5u && li.kind != 6u && li.kind != 10u && li.range > 0.1) {
-                diffuse = vec3f(0.);
-            }"#;
+// The lean vehicle and people shaders strip the short interior diffuser
+// branch from lk_di_support. Restore only that exception in their opaque
+// handoff and the matching clustered reference.
+pub(crate) const DI_LAMP_SUPPORT: &str = "lk_di_support(li.kind, li.range, li.intensity, li.cos_outer, li.pad)";
 
-// The lean agent shaders omit interior emission. Their opaque diffuse
-// handoff must still agree with the full view's trace proposal.
-fn receiver_lamp_gate(f: crate::look::ShaderFeatures) -> std::borrow::Cow<'static, str> {
+pub(crate) fn receiver_di_support(f: crate::look::ShaderFeatures) -> std::borrow::Cow<'static, str> {
+    let support = DI_LAMP_SUPPORT;
     if f.rt_interior_emitters_active() {
-        CAR_DI_LAMP.replacen("li.range > 0.1",
-            "(li.range > 0.1 || ((li.kind == 4u || li.kind == 11u) && li.cos_outer < 0. && li.range > 0.))", 1).into()
+        format!("({support} || ((li.kind == 4u || li.kind == 11u) && li.cos_outer < 0. && li.range > 0. && li.intensity > 0.))").into()
     } else {
-        CAR_DI_LAMP.into()
+        support.into()
     }
+}
+
+fn receiver_lamp_gate(f: crate::look::ShaderFeatures) -> String {
+    let support = receiver_di_support(f);
+    format!("if (ag_trace_diffuse && {support}) {{\n                diffuse = vec3f(0.);\n            }}")
 }
 
 /// The opaque vehicle receiver carries six extra outputs. Evaluate the
@@ -689,13 +691,13 @@ fn dress_receiver(mut src: String) -> String {
         let lamp = if src.contains(SEAT_RECEIVER_KEEP_AT) {
             let suppress = "diffuse = vec3f(0.);";
             assert_eq!(lamp.matches(suppress).count(), 1, "expected one agent diffuse handoff");
-            lamp.replacen(suppress, "diffuse *= ag_dg_lamp;", 1).into()
+            lamp.replacen(suppress, "diffuse *= ag_dg_lamp;", 1)
         } else {
             lamp
         };
         for (marker, code) in [
             ("// CAR_DI_COVERAGE", coverage.trim_end()),
-            ("// CAR_DI_LAMP", lamp.as_ref()),
+            ("// CAR_DI_LAMP", lamp.as_str()),
         ] {
             assert_eq!(src.matches(marker).count(), 1, "expected one vehicle hook {marker}");
             src = src.replacen(marker, code, 1);
@@ -7081,7 +7083,7 @@ fn furnace() {{
                 for module in [&cars, &opaque] {
                     let original = crate::rt_composite::receiver_source(module, "AgOut", "ag_shade(in)")
                         .replacen("// CAR_DI_COVERAGE", crate::look::sf_select(super::CAR_DI_COVERAGE).trim_end(), 1)
-                        .replacen("// CAR_DI_LAMP", super::CAR_DI_LAMP, 1)
+                        .replacen("// CAR_DI_LAMP", &super::receiver_lamp_gate(f), 1)
                         + "\nvar<private> ag_trace_diffuse: bool;\n";
                     let receiver = super::opaque_receiver_source(module, "AgOut", "ag_shade(in)");
                     crate::cache_visibility_test::validate(&receiver);
@@ -7094,6 +7096,11 @@ fn furnace() {{
                 }
             });
         }
+    }
+
+    fn receiver_lamp_support_fixture() -> String {
+        let common = crate::look::sf_select(crate::wgsl!("look_common.wgsl"));
+        format!("{}\n}}", super::between(&common, "fn lk_di_support(", "\n}"))
     }
 
     #[test]
@@ -7110,21 +7117,23 @@ fn furnace() {{
         });
         let (_, light) = receiver.split_once("\nfn look_light(").unwrap();
         let setup = &light[light.find("    var rough_loc = rough;").unwrap()..light.find("    let kind = objects[object].kind").unwrap()];
-        let lamp = super::CAR_DI_LAMP;
+        let lamp = super::receiver_lamp_gate(f);
+        let support = receiver_lamp_support_fixture();
         // Run the scheduled block with one lamp. Its side effect exposes
         // a duplicate evaluation or a missed AO diagnostic bypass.
         let probe = format!(r#"
 struct Frame {{ copy_step: vec3f }}
 struct Look {{ ao_params: vec3f }}
 struct Material {{ flags: u32 }}
-struct Light {{ kind: u32, range: f32 }}
+struct Light {{ kind: u32, range: f32, intensity: f32, cos_outer: f32, pad: f32 }}
+{support}
 const F_THIN_GLASS = 1u;
 const GL_ENCLOSURE = true;
 var<private> ag_trace_diffuse: bool;
 var<private> calls: f32;
 fn sky_local_lights_ao(world: vec3f, n: vec3f, v: vec3f, pigment: vec3f, f0: vec3f, rough: f32, ao: f32) -> vec3f {{
     calls += 1.;
-    let li = Light(u32(world.x), world.y);
+    let li = Light(u32(world.x), world.y, 1., 0., 0.);
     var diffuse = pigment;
     {lamp}
     return vec3f(diffuse.x, rough, ao);
@@ -7182,9 +7191,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
             let (_, after) = src.split_once("var diffuse = pigment;").unwrap();
             let (gate, _) = after.split_once("if (transport_enabled(1u))").unwrap();
             let body = format!(r#"
-struct CabinTestLight {{ kind: u32, range: f32, cos_outer: f32 }}
+struct CabinTestLight {{ kind: u32, range: f32, cos_outer: f32, intensity: f32, pad: f32 }}
 fn cabin_test_lamp(kind: u32, fraction: f32) -> vec3f {{
-    let li = CabinTestLight(kind, 4., 0.);
+    let li = CabinTestLight(kind, 4., 0., 1., 0.);
     ag_dg_lamp = fraction;
     var diffuse = vec3f(1., 0., 0.25);
     {gate}
@@ -7265,7 +7274,7 @@ fn cabin_test_lamp(kind: u32, fraction: f32) -> vec3f {{
             // Exercise the generated route, per-lamp gate and receiver writes together.
             // R is a lamp, G the GI replaced by the composite and B a self-lit screen.
             let test = format!(r#"
-struct PanelLight {{ kind: u32, range: f32, cos_outer: f32 }}
+struct PanelLight {{ kind: u32, range: f32, cos_outer: f32, intensity: f32, pad: f32 }}
 fn panel_test(seat_day: f32, floor_light: f32, shadow: f32) -> vec3f {{
     let car_on = true;
     var car: AgCar;
@@ -7279,7 +7288,7 @@ fn panel_test(seat_day: f32, floor_light: f32, shadow: f32) -> vec3f {{
     let cg_in = ag_dg_kept(car.cg);
     var panel_gain = 1.0;
     {choose}
-    let li = PanelLight(0u, 4., 0.);
+    let li = PanelLight(0u, 4., 0., 1., 0.);
     var diffuse = vec3f(shadow, 0., 0.);
     {lamp}
     let own = vec3f(0., 0., 0.125);
@@ -7432,13 +7441,15 @@ fn cabin_reference(amount: f32, tint: vec3f, day: f32, minimum: f32, eligible: b
         use crate::look::{ShaderFeatures, with_shader_features};
         let coverage = with_shader_features(ShaderFeatures { garage_lights: true, ..ShaderFeatures::NONE },
             || crate::look::sf_select(super::CAR_DI_COVERAGE));
-        let lamp = super::CAR_DI_LAMP;
+        let lamp = super::receiver_lamp_gate(ShaderFeatures::NONE);
+        let support = receiver_lamp_support_fixture();
         // Run the actual coverage and per-light gates with unit raster
         // irradiance. Only cases 0 and 1 have a traced lamp, visible or blocked.
         let probe = format!(r#"
 struct Frame {{ copy_step: vec3f }}
 struct Look {{ ao_params: vec3f }}
-struct Light {{ kind: u32, range: f32 }}
+struct Light {{ kind: u32, range: f32, intensity: f32, cos_outer: f32, pad: f32 }}
+{support}
 struct Material {{ flags: u32 }}
 const F_THIN_GLASS = 1u;
 var<private> ag_trace_diffuse: bool;
@@ -7456,7 +7467,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     {coverage}
     let pigment = vec3f(0.25, 0.5, 0.75);
     var kinds = array(0u, 1u, 0u, 0u, 0u, 0u, 0u, 5u, 6u, 10u, 3u);
-    let li = Light(kinds[i], select(4., 0.1, i == 10u));
+    let li = Light(kinds[i], select(4., 0.1, i == 10u), 1., 0., 0.);
     var diffuse = pigment;
     {lamp}
     let resolved = diffuse + select(vec3f(0.), pigment, i == 0u);

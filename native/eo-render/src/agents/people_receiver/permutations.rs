@@ -291,35 +291,53 @@ fn ownership_probe(f: ShaderFeatures) -> String {
     let (suppress, _) = after_diffuse.split_once("if (transport_enabled(1u))").unwrap();
     let trace = with_shader_features(f, || crate::look::sf_select(crate::wgsl!("../../restir_di.wgsl")));
     let common = with_shader_features(f, || crate::look::sf_select(crate::wgsl!("../../look_common.wgsl")));
-    let (_, support) = common.split_once("fn lk_di_support(").unwrap();
+    // Probe the lean actor's actual support separately. Its common module
+    // strips short tube emission even if the full view traces those tubes.
+    let (_, support) = source.split_once("fn lk_di_support(").unwrap();
     let (support, _) = support.split_once("\n}").unwrap();
+    let (_, full) = common.split_once("fn lk_di_support(").unwrap();
+    let (full, _) = full.split_once("\n}").unwrap();
     let car_gate = agents::receiver_lamp_gate(f);
     let (_, eligibility) = trace.split_once("fn rdi_light_eligible(").unwrap();
-    let (eligibility, _) = eligibility.split_once("// Physical local-light diffuse irradiance").unwrap();
+    let (eligibility, _) = eligibility.split_once("\n}").unwrap();
+    let eligibility = eligibility.replace("lk_di_support(", "full_di_support(");
     format!(r#"
-struct RtLocalLight {{ kind: u32, range: f32, cos_outer: f32, intensity: f32 }}
+struct RtLocalLight {{ kind: u32, range: f32, cos_outer: f32, intensity: f32, pad: f32 }}
 @group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
 fn lk_di_support({support}
 }}
+fn full_di_support({full}
+}}
 fn rdi_light_eligible({eligibility}
+}}
 @compute @workgroup_size(1)
 fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     let i = id.x;
     // Only nonzero-intensity emitters reach the original forward lamp loop.
     let lamps = array(
-        RtLocalLight(0u, 4., 0., 1.), // street
-        RtLocalLight(1u, 4., 0., 1.), // headlamp
-        RtLocalLight(3u, 4., 0., 1.), // lifted spot
-        RtLocalLight(5u, 4., 0., 1.), // synthetic
-        RtLocalLight(6u, 4., 0., 1.),
-        RtLocalLight(10u, 4., 0., 1.),
-        RtLocalLight(0u, 0.1, 0., 1.), // minimum-range boundary
-        RtLocalLight(4u, 0.05, 0.2, 1.), // short non-tube
-        RtLocalLight(4u, 0.05, -0.2, 1.), // short diffuser
-        RtLocalLight(11u, 0.1, -0.2, 1.), // exact threshold diffuser
-        RtLocalLight(4u, 4., -0.2, 1.),
-        RtLocalLight(11u, 0., -0.2, 1.),
-        RtLocalLight(2u, 0.11, 0., 1.),
+        RtLocalLight(0u, 4., 0., 1., 0.), // street
+        RtLocalLight(1u, 4., 0., 1., 0.), // headlamp
+        RtLocalLight(3u, 4., 0., 1., 0.), // lifted spot
+        RtLocalLight(5u, 4., 0., 1., 0.), // synthetic
+        RtLocalLight(6u, 4., 0., 1., 0.),
+        RtLocalLight(10u, 4., 0., 1., 0.),
+        RtLocalLight(0u, 0.1, 0., 1., 0.), // minimum-range boundary
+        RtLocalLight(4u, 0.05, 0.2, 1., 0.), // short non-tube
+        RtLocalLight(4u, 0.05, -0.2, 1., 0.), // short diffuser
+        RtLocalLight(11u, 0.1, -0.2, 1., 0.), // exact threshold diffuser
+        RtLocalLight(4u, 4., -0.2, 1., 0.),
+        RtLocalLight(11u, 0., -0.2, 1., 0.),
+        RtLocalLight(2u, 0.11, 0., 1., 0.),
+        RtLocalLight(0u, 4., 0., 1., .25), // pool, sleeping atlas
+        RtLocalLight(0u, 4., 0., 1., -.75), // pool, no assignment
+        RtLocalLight(0u, 4., 0., 1., 1.25), // pool, allocated shadow
+        RtLocalLight(3u, 4., 0., 1., .25),
+        RtLocalLight(3u, 4., 0., 1., -.75),
+        RtLocalLight(3u, 4., 0., 1., 3.25),
+        RtLocalLight(0u, 4., 0., 1., -1.), // ordinary shadow sentinel
+        RtLocalLight(3u, 4., 0., 1., 3.), // ordinary shadow slot
+        RtLocalLight(4u, 4., 0., 1., .25), // different emitter family
+        RtLocalLight(3u, 4., 0., 1., -999.75), // separate floor cutoff
     );
     let li = lamps[i];
     let ag_trace_diffuse = true;
@@ -350,11 +368,12 @@ fn people_receiver_probe_variants_validate() {
 fn people_receiver_direct_emitter_ownership_matches_trace() {
     for tube in [false, true] {
         let f = ShaderFeatures { rt_interior_emitters: tube, ..profile(true, true) };
-        let rows = crate::metal_energy_tests::read_grid(ownership_probe(f), 13, 1)
+        let rows = crate::metal_energy_tests::read_grid(ownership_probe(f), 23, 1)
             .expect("native GPU adapter is required for the emitter ownership readback");
-        assert_eq!(rows.len(), 13);
         let expected_trace = [true, true, true, false, false, false, false, false,
-            tube, tube, true, false, true];
+            tube, tube, true, false, true, false, false, false, false, false, false, true,
+            true, true, true];
+        assert_eq!(rows.len(), expected_trace.len());
         for (i, row) in rows.iter().enumerate() {
             let expected = if expected_trace[i] { [0., 1.] } else { [1., 0.] };
             assert_eq!(row[..2], expected, "tube={tube}, emitter {i}: raster, trace");

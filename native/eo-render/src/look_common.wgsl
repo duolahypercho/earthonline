@@ -542,8 +542,11 @@ fn lk_pane_unpack(e: vec3<f32>) -> vec3<f32> {
 // sf:end
 
 // One lamp support test for both the clustered diffuse handoff and ray proposals.
-fn lk_di_support(kind: u32, reach: f32, intensity: f32, outer: f32) -> bool {
+fn lk_di_support(kind: u32, reach: f32, intensity: f32, outer: f32, pad: f32) -> bool {
     if (kind == 5u || kind == 6u || kind == 10u) { return false; }
+    // Only the clustered receiver knows the map's actual return at this
+    // surface. The quarter tag survives a sleeping atlas and slot -1.
+    if ((kind == 0u || kind == 3u) && pad >= -1. && fract(pad) == 0.25) { return false; }
 // sf:RT_INTERIOR_EMITTERS+
     if ((kind == 4u || kind == 11u) && outer < 0.) {
         return reach > 0. && intensity > 0.;
