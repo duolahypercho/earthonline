@@ -202,6 +202,11 @@ fn rdi_stored_free(free: vec3f) -> vec3f {
     return free * (65504.0 / max(peak, 65504.0));
 }
 
+fn rdi_multiple(r: DiReservoir) -> bool {
+    return r.light_idx != RDI_INVALID_LIGHT ||
+        ((r.m & RDI_TOP_MARK) != 0u && (r.m & RDI_NO_RANK) != RDI_NO_RANK);
+}
+
 // The same, stored for the history: the unshadowed light (the draw left it in the reservoir's
 // position words), the share of it that arrives, plus 2 where a moving instance stopped a ray.
 @compute @workgroup_size(8, 8)
@@ -219,6 +224,11 @@ fn restir_shade_ratio(@builtin(global_invocation_id) gid: vec3<u32>) {
             let got = rdi_shaded(r, surf);
             let share = clamp(lk_luma(got) / max(lk_luma(free), 1e-6), 0.0, 1.0);
             out = vec4<f32>(rdi_stored_free(free), share + select(0.0, 2.0, rdi_hit_mover));
+            // Free RGB remains the support key for the next frame. Preserve
+            // the actual visible mixture after carry has consumed the old bank.
+            if (rdi_multiple(r)) {
+                textureStore(rdi_history_out, hp, vec4f(rdi_stored_free(got), share));
+            }
         }
     }
     textureStore(rdi_rad_out, hp, out);
@@ -252,7 +262,7 @@ fn restir_history_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(rdi_history_out, hp, vec4<f32>(0.0));
         return;
     }
-    let multiple = r.light_idx != RDI_INVALID_LIGHT || ((r.m & RDI_TOP_MARK) != 0u && (r.m & RDI_NO_RANK) != RDI_NO_RANK);
+    let multiple = rdi_multiple(r);
     let owner = u32(r.w) | select(0u, 0x8000u, multiple);
     var sum = vec3<f32>(0.0);
     var weight = 0.0;
@@ -403,5 +413,16 @@ fn restir_history_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let share = here.x + select(0.0, sum / weight, weight > 1e-6);
     let free = textureLoad(rdi_rad_in, hp, 0).rgb;
-    textureStore(rdi_rad_out, hp, vec4<f32>(free * clamp(share, 0.0, 1.0), 1.0));
+    let filtered = clamp(share, 0.0, 1.0);
+    var rgb = free * filtered;
+    if ((owner & 0x8000u) != 0u) {
+        // Denoise brightness while keeping the chromaticity of the rays
+        // that reached this receiver. A blocked red light must not turn
+        // a visible blue light purple. Never exceed local channel support.
+        let lit = textureLoad(rdi_support, hp, 0);
+        if (lit.a > 0.) {
+            rgb = min(free, lit.rgb * (filtered / lit.a));
+        }
+    }
+    textureStore(rdi_rad_out, hp, vec4f(rgb, 1.));
 }

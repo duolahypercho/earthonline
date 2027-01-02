@@ -143,6 +143,7 @@ struct History {
     initial: [wgpu::BindGroup; 2],
     /// Reads of the last frame's history, the blend's and the resolve's, by parity.
     carry: [wgpu::BindGroup; 2],
+    shade: [wgpu::BindGroup; 2],
     blend: [wgpu::BindGroup; 2],
     resolve: [wgpu::BindGroup; 2],
     // Views of the existing banks for opt-in, post-encode motion taps.
@@ -178,6 +179,7 @@ pub(super) struct Penumbra {
     blend: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
     bgl_carry: wgpu::BindGroupLayout,
+    bgl_shade: wgpu::BindGroupLayout,
     bgl_blend: wgpu::BindGroupLayout,
     bgl_resolve: wgpu::BindGroupLayout,
     targets: Option<History>,
@@ -223,7 +225,8 @@ impl Penumbra {
         let bgl_initial_history = layout_of("lamp-history-initial", &[write_picks, surface, write(9)]);
         let bgl_carry = layout_of("lamp-history-carry", &[picks, read(3), read(4), read(6), read(8), write(9), read(11)]);
         let bgl_blend = layout_of("lamp-history-blend", &[read(3), read(6), read(8), write(9)]);
-        let bgl_resolve = layout_of("lamp-history-resolve", &[read(3), read(6), write(7), read(8)]);
+        let bgl_shade = layout_of("lamp-history-visible", &[picks, write(7), write(9)]);
+        let bgl_resolve = layout_of("lamp-history-resolve", &[read(3), read(6), write(7), read(8), read(11)]);
         let module = |mode: Mode| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("restir_di/penumbra.wgsl"),
@@ -250,7 +253,7 @@ impl Penumbra {
             Pipes {
                 initial: pipe(&m, "restir_initial", bgl_initial),
                 second: pipe(&m, "restir_shade", bgl_spatial),
-                third: pipe(&m, "restir_shade_ratio", bgl_spatial),
+                third: pipe(&m, "restir_shade_ratio", &bgl_shade),
             }
         });
         let m = module(Mode { fresh: false, history: false, tube: true, top: false });
@@ -270,6 +273,7 @@ impl Penumbra {
             blend: pipe(&m, "restir_history_blend", &bgl_blend),
             resolve: pipe(&m, "restir_history_resolve", &bgl_resolve),
             bgl_carry,
+            bgl_shade,
             bgl_blend,
             bgl_resolve,
             targets: None,
@@ -318,7 +322,15 @@ impl Penumbra {
                 (8, &kept[1 - p]), (9, &carried), (11, &kept[p]),
             ], Some(1))),
             blend: [0, 1].map(|p: usize| group(&self.bgl_blend, &[(3, &targets._surf[p]), (6, &targets._rad_raw), (8, &carried), (9, &kept[p])], None)),
-            resolve: [0, 1].map(|p: usize| group(&self.bgl_resolve, &[(3, &targets._surf[p]), (6, &targets._rad_raw), (7, &targets.rad_out), (8, &kept[p])], None)),
+            // After carry the prior bank is dead until next frame's initial
+            // pass. Preserve the visible spectrum there without another target.
+            shade: [0, 1].map(|p: usize| group(&self.bgl_shade, &[
+                (7, &targets._rad_raw), (9, &kept[1 - p]),
+            ], Some(1))),
+            resolve: [0, 1].map(|p: usize| group(&self.bgl_resolve, &[
+                (3, &targets._surf[p]), (6, &targets._rad_raw), (7, &targets.rad_out),
+                (8, &kept[p]), (11, &kept[1 - p]),
+            ], None)),
             carried,
             kept,
         }
@@ -339,7 +351,7 @@ impl Penumbra {
             run(&self.initial_history, &h.initial[p]);
             // Previous incident RGB still occupies raw until shade writes the new draw.
             run(&self.carry, &h.carry[p]);
-            run(&pipes.third, &targets.bg_spatial[p]);
+            run(&pipes.third, &h.shade[p]);
             run(&self.blend, &h.blend[p]);
             run(&self.resolve, &h.resolve[p]);
             return;

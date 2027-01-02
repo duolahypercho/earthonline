@@ -141,6 +141,10 @@ fn check_support(with_history: bool, three_lamps: bool) {
     // contribution. Removing blue changes support without changing red.
     let overlaps = [red, GpuLight { intensity: 144., ..blue }];
     let changed = [red, GpuLight { intensity: 160., ..blue }];
+    // The triangle at y=2 blocks only the vertical beam. The offset ray
+    // passes to its right. Swap the two colours while retaining support.
+    let only_blue = [red, GpuLight { pos: [2., 4., 0.], ..blue }];
+    let only_red = [GpuLight { pos: [2., 4., 0.], ..red }, blue];
     rows.extend([
         ("restored", &both[..], [0.; 2], 0, [1.; 2]),
         ("mixed", &both[..], [0., 5.], 0, [2., 0.]),
@@ -160,6 +164,10 @@ fn check_support(with_history: bool, three_lamps: bool) {
         ("secondary removed", &overlaps[..1], [0.; 2], 0, [1.; 2]),
         ("left donor only", &overlaps[..1], [0., 5.], 0, [2., 0.]),
         ("exposed odd cell", &overlaps[..1], [0.; 2], 0, [1.; 2]),
+        ("blue clear", &only_blue, [0.; 2], 1, [1.; 2]),
+        ("blue clear", &only_blue, [0.; 2], 1, [2.; 2]),
+        ("red clear", &only_red, [0.; 2], 1, [1.; 2]),
+        ("red clear", &only_red, [0.; 2], 1, [2.; 2]),
     ]);
     if !with_history {
         // In the fresh control use the same lamp, surface depth and normals.
@@ -294,10 +302,13 @@ fn check_support(with_history: bool, three_lamps: bool) {
                 ],
             );
         }
-        run(2, &[be(1, picks.as_entire_binding()), be(7, T(&raw))]);
+        let mut shade = vec![be(1, picks.as_entire_binding()), be(7, T(&raw))];
+        if with_history { shade.push(be(9, T(&kept[prev]))); }
+        run(2, &shade);
         if with_history {
             run(4, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(8, T(&carried)), be(9, T(&kept[cur]))]);
-            run(5, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(7, T(&filtered)), be(8, T(&kept[cur]))]);
+            run(5, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(7, T(&filtered)),
+                     be(8, T(&kept[cur])), be(11, T(&kept[prev]))]);
         } else {
             run(3, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(7, T(&filtered))]);
         }
@@ -384,6 +395,24 @@ fn check_support(with_history: bool, three_lamps: bool) {
                 continue;
             }
             let age = expected[x % 2];
+            if matches!(name, "blue clear" | "red clear") {
+                let lit = if name == "blue clear" { 2 } else { 0 };
+                let sample = &audit["samples"][x % 2];
+                let sources = sample["sources"].as_array().unwrap();
+                assert_eq!(sources.len(), 2);
+                assert_eq!(sources.iter().filter(|s| s["centre_visible"] == true).count(), 1);
+                assert_eq!(history[2], age, "{name} x={x}");
+                assert!(free[0] > 0. && free[2] > 0. && free[3] > 0. && free[3] < 1.);
+                assert_eq!(resolved[3], 1.);
+                for c in 0..3 {
+                    let expected = sample["centre_visible_rgb"][c].as_f64().unwrap();
+                    assert_eq!(expected > 0., c == lit, "{name} {sample}");
+                    assert!((f64::from(resolved[c]) - expected).abs() <= 0.002 * expected,
+                        "{name} x={x} resolved {resolved:?}, expected {expected} in {c}");
+                }
+                if x == 0 { eprintln!("{name} age={age} visible {resolved:?}"); }
+                continue;
+            }
             if x < taps.len() {
                 let tap = &audit["samples"][x];
                 assert_eq!(tap["prefilter_rgba"], serde_json::json!(free), "{name} raw");
