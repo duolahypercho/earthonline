@@ -144,7 +144,7 @@ def travel(stops, replies, package):
     check(not list(pending), "Unexpected flight suffix")
 
 
-def draw(folder, name, reply, enabled, package):
+def draw(folder, name, reply, enabled, package, *, footways_disabled=False):
     planet, render = reply["planet"], reply["rendering"]
     gpu = render["regional_clusters_gpu"]
     flight_planet(planet, package)
@@ -180,7 +180,12 @@ def draw(folder, name, reply, enabled, package):
           and (indirect, direct) == ((indices, 0) if enabled else (0, indices))
           and submissions == cut["submissions"] and (submissions > 0) is enabled
           and terrain["projected_ways"] == len(ids) and all(count(i) for i in ids)
-          and bool(ids) is packaged, "Mixed terrain ownership or path inputs")
+          and bool(ids) is (packaged and not footways_disabled), "Mixed terrain ownership or path inputs")
+    if footways_disabled:
+        surface = render["planet"]["surface"]
+        check(enabled and packaged and planet["footway_ids"] == [] and terrain["paths"]["leaves"] == 0
+              and surface["paths_bound"] is False and surface["surveyed_paths"] is None
+              and surface["path_candidates"] == 0, "Disabled footways retained path inputs")
     routed, glass = counts(cut, "routed_objects glass_objects")
     check((routed > 0) is (packaged and enabled) and (not enabled or routed + glass == planet["kit_groups"]),
           "Inconsistent opaque kit and glass routes")
@@ -247,6 +252,17 @@ def capture(job, label, enabled, packaged, evidence):
         expected["region_crossing"] = True
     check(info == expected, "Saved release, launch inputs or crossing mode differ from plan")
     package = digest((cwd / value(args, "--planet-package")).read_bytes()) if packaged else None
+    return report(folder, enabled, info, package)
+
+
+def report(folder, enabled, info, package, *, footways_disabled=False):
+    """Check a saved flight after the caller verifies its release inputs and package."""
+    args, packaged = info["args"], package is not None
+    if footways_disabled:
+        controls = read(folder / "earth_features.json")["rendering"]["activation"]["features"]
+        check(enabled and packaged and args.count("--no-planet-footways") == 1
+              and "--planet-footways" not in args and all(controls["planet-footways"][k] is False
+                  for k in ("launch_request", "resolved", "active")), "Unconfirmed disabled footways")
     first = list(map(float, value(args, "--planet-at").split(",")))
     detail_cell(first)
     survey = launch(folder, enabled, packaged)
@@ -273,7 +289,7 @@ def capture(job, label, enabled, packaged, evidence):
         check(key and serial.isdecimal() and (session is None or session == key)
               and int(serial) >= last, "Mixed or reordered regional revisions")
         session, last = key, int(serial)
-        row = draw(folder, name, reply, enabled, package)
+        row = draw(folder, name, reply, enabled, package, footways_disabled=footways_disabled)
         if packaged:
             card = cards[index]["tasks"]["P-L06"]
             row["card_history"] = dict(state=card["state"], scope=card["scope"])
