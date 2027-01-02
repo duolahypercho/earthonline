@@ -444,11 +444,11 @@ fn source_pair(rig: &Rig, stacks: &Stacks, x: u32, y: u32, slot: u32, row: &[u32
                 module: &original,
                 entry_point: Some("strand_ordered_vs"),
                 compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
+                buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: 4,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![0 => Uint32],
-                }],
+                })],
             },
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
