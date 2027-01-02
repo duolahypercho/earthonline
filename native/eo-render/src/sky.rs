@@ -3802,7 +3802,8 @@ impl SkyGpu {
     /// their hours. An empty set binds the stand-in and gathers nothing.
     /// (`--indoor-white`) the colour of the lamps about `eye` (indoor_white.rs `lamps_colour`).
     pub(crate) fn lamps_about(&self, eye: [f32; 3], inside: impl Fn([f32; 3]) -> bool) -> Option<[f32; 3]> {
-        self.state.lock().unwrap().room_lights.colour(eye, inside)
+        let state = self.state.lock().unwrap();
+        state.room_lights.colour(state.opts.lights, eye, inside)
     }
 
     pub fn set_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {

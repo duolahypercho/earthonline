@@ -69,7 +69,15 @@ impl RoomLights {
         !self.garages.is_empty()
     }
 
-    pub(super) fn colour(&self, eye: [f32; 3], inside: impl Fn([f32; 3]) -> bool) -> Option<[f32; 3]> {
+    pub(super) fn colour(
+        &self,
+        lights_on: bool,
+        eye: [f32; 3],
+        inside: impl Fn([f32; 3]) -> bool,
+    ) -> Option<[f32; 3]> {
+        if !lights_on {
+            return None;
+        }
         crate::indoor_white::lamps_colour(&self.white.values, eye, inside)
     }
 
@@ -173,25 +181,39 @@ mod tests {
     }
 
     #[test]
+    fn room_white_follows_master_without_losing_live_lamp_changes() {
+        let mut room = RoomLights::default();
+        let green = lamp(420., [0., 1., 0.]);
+        let blue = lamp(420., [0., 0., 1.]);
+        room.replace(&[green], true);
+        assert_eq!(room.colour(true, green.pos, |_| true), Some(green.colour));
+        assert_eq!(room.colour(false, green.pos, |_| panic!("muted lamp sampled")), None);
+        assert_eq!(room.colour(true, green.pos, |_| true), Some(green.colour));
+        room.patch(0, &[blue], true);
+        assert_eq!(room.colour(false, blue.pos, |_| true), None);
+        assert_eq!(room.colour(true, blue.pos, |_| true), Some(blue.colour));
+    }
+
+    #[test]
     fn first_powered_fixture_opens_the_gather_and_switch_off_retires_its_light() {
         let mut room = RoomLights::new(Some(InteriorShadowLights::default()));
         let off = lamp(0., [1.; 3]);
         let on = lamp(420., [1.; 3]);
         room.replace(&[off], true);
         assert!(!room.has_interior() && !casts(&room) && room.practicals.is_empty());
-        assert_eq!(room.colour(on.pos, |_| true), None);
+        assert_eq!(room.colour(true, on.pos, |_| true), None);
         let dark = room.points.clone();
         assert!(!room.patch(0, &[on], true));
         assert!(room.has_interior() && casts(&room));
         assert_eq!(room.practicals, [(on.pos, on.security)]);
-        assert_eq!(room.colour(on.pos, |_| true), Some(on.colour));
+        assert_eq!(room.colour(true, on.pos, |_| true), Some(on.colour));
         let lit = room.points.clone();
         assert_eq!(dark[0].output, 0.);
         assert_eq!(lit[0].output, LampPoint::of(&on).output);
 
         assert!(room.patch(0, &[off], true));
         assert!(!room.has_interior() && !casts(&room) && room.practicals.is_empty());
-        assert_eq!(room.colour(on.pos, |_| true), None);
+        assert_eq!(room.colour(true, on.pos, |_| true), None);
         assert_eq!(room.points[0].output, 0.);
         assert_eq!(lit[0].output, LampPoint::of(&on).output);
         // A repeated dark upload and ordinary flicker keep dropout protection.
@@ -249,17 +271,17 @@ mod tests {
         room.replace(&[garage, red, green, off], true);
         let before = room.points.clone();
         assert_eq!(room.practicals.len(), 2);
-        assert_eq!(room.colour(red.pos, |_| true), Some([0.25, 0.75, 0.]));
+        assert_eq!(room.colour(true, red.pos, |_| true), Some([0.25, 0.75, 0.]));
         assert!(room.patch(1, &[off], true));
         assert!(room.has_garage() && room.has_interior() && casts(&room));
         assert_eq!(room.practicals.len(), 1);
-        assert_eq!(room.colour(red.pos, |_| true), Some(green.colour));
+        assert_eq!(room.colour(true, red.pos, |_| true), Some(green.colour));
         assert_eq!(room.points[0].output, before[0].output);
         assert_eq!(room.points[1].output, 0.);
         assert_eq!(room.points[2].output, before[2].output);
         let blue = lamp(60., [0., 0., 1.]);
         assert!(!room.patch(1, &[red, blue], true));
-        assert_eq!(room.colour(red.pos, |_| true), Some([0.25, 0., 0.75]));
+        assert_eq!(room.colour(true, red.pos, |_| true), Some([0.25, 0., 0.75]));
         assert_eq!(room.points[2].output, LampPoint::of(&blue).output);
         assert_eq!(room.practicals.len(), 2);
         assert!(room.patch(1, &[off, off], true));
