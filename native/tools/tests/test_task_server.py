@@ -131,6 +131,57 @@ class Server(unittest.TestCase):
         checkActivity().then(()=>document.body.textContent='passed '+innerWidth,
                              e=>document.body.textContent='failed '+e.message)
         </script>"""
+        self.run_board_script(script)
+
+    @unittest.skipUnless(shutil.which("chrome-headless-shell"), "needs chrome-headless-shell on PATH")
+    def test_keyboard_reaches_actions_and_follows_reordered_rows(self):
+        for key in ("A", "B", *(f"ROW-{i}" for i in range(24))):
+            goal = "Check each step. " * 80 if key in ("A", "B") else "Check"
+            self.request("/tasks", dict(op="add", id=key, actor="leader", title=key, goal=goal))
+        self.run_board_script(b"""
+        <script>
+        async function checkKeyboard(){
+          const id=innerWidth>910?'A':'B'
+          const row=()=>$('rows').querySelector('[data-focus="task/'+id+'"]')
+          const action=()=>$('choices').querySelector('button')
+          const check=(control,step)=>{
+            if(!control||document.activeElement!==control)throw Error('Focus lost at '+step)
+            const rect=control.getBoundingClientRect()
+            for(const y of [rect.top+1,rect.bottom-1]){
+              if(!control.contains(document.elementFromPoint(rect.left+rect.width/2,y)))
+                throw Error('Focus obscured at '+step)
+            }
+          }
+          if(!row())await new Promise(resolve=>{
+            const observer=new MutationObserver(()=>{if(row()){observer.disconnect();resolve()}})
+            observer.observe($('rows'),{childList:true})
+          })
+          row().focus()
+          row().scrollIntoView({block:'center'})
+          check(row(),'start')
+          // Keyboard activation and assistive technology generate a click with zero detail.
+          row().click()
+          check(action(),'open')
+          if(action().textContent!=='Claim'||current!==id)throw Error('Wrong task or action')
+          action().dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
+          check(row(),'Escape')
+          const original=row().closest('tr').rowIndex
+          await api('/tasks',{op:'assign',id,actor:'leader',assignee:'worker',seq:all.find(t=>t.id===id).seq})
+          await sync(true)
+          if(original<20||row().closest('tr').rowIndex!==1)throw Error('Task did not move')
+          check(row(),'new sort order')
+          row().click()
+          check(action(),'reopen')
+          $('choices').querySelector('[aria-keyshortcuts="Escape"]').click()
+          check(row(),'return button')
+          row().dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}))
+          check(row(),'pointer selection')
+        }
+        checkKeyboard().then(()=>document.body.textContent='passed '+innerWidth,
+                             e=>document.body.textContent='failed '+e.message)
+        </script>""")
+
+    def run_board_script(self, script):
         reply = self.handler.reply
         self.handler.reply = lambda handler, value, code=200: reply(
             handler, value + script if isinstance(value, bytes) else value, code)

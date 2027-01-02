@@ -18,7 +18,7 @@ h3,label{font-size:12px;color:var(--light);font-weight:550}h3{margin:21px 0 6px}
 button,input,select,textarea{font:inherit;font-size:13px;color:inherit;border:1px solid #414141;background:var(--input);padding:8px 12px;border-radius:9px;min-width:0}
 ::placeholder{color:#aaa}textarea{width:100%;resize:vertical;min-height:84px}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-button{cursor:pointer;transition:background .12s}
+button{cursor:pointer;transition:background .12s;scroll-margin:5px}
 button:disabled{opacity:.52;cursor:default}button:enabled:hover{background:#353535;border-color:#686868}
 .primary{color:#121212;background:var(--ink);border-color:transparent;font-weight:600}
 button.primary:enabled:hover{background:#d8d8d8}
@@ -47,7 +47,7 @@ td{border-top:1px solid var(--line)}
 tbody tr{cursor:pointer}tbody tr:hover{background:#1e1e1e}
 tr.focused{background:#303030}tr.focused td:first-child{box-shadow:inset 2px 0 var(--accent)}
 td:first-child,code{font:11.5px/1.55 ui-monospace,SFMono-Regular,monospace;color:#c5c5c5}
-td button{border:none;background:none;font-weight:560;text-align:left;padding:0;border-radius:2px;max-width:100%;overflow-wrap:anywhere}
+td button{scroll-margin-block-start:48px;border:none;background:none;font-weight:560;text-align:left;padding:0;border-radius:2px;max-width:100%;overflow-wrap:anywhere}
 td button:enabled:hover{background:transparent;text-decoration:underline;text-underline-offset:3px}
 td small{display:block;margin-top:4px}td:last-child{color:#ccc;font-size:12px}
 .tag{display:inline-flex;gap:7px;align-items:center;font-size:12px;color:#cecece;text-transform:capitalize;white-space:nowrap}
@@ -93,7 +93,7 @@ td:first-child{font-size:10px}#batch{gap:8px}h1{font-size:24px}
 <nav id="counts" aria-label="Status"></nav>
 <div class="row" id="filters"><input id="query" type="search" placeholder="Find a task, feature or file" aria-label="Search"><select id="area" aria-label="Area"></select><select id="owner" aria-label="Worker"></select></div>
 <table><thead><tr><th>ID</th><th>Task</th><th>State</th><th>Worker</th></tr></thead><tbody id="rows"></tbody></table><p id="empty" hidden>No matching tasks</p>
-</section><aside><div id="detail"></div><div class="actions" id="choices"></div><div id="events"></div></aside></main>
+</section><aside id="task" aria-label="Task details"><div id="detail"></div><div class="actions" id="choices"></div><div id="events"></div></aside></main>
 <dialog id="modal"><form id="edit"><div class="row"><h2 id="heading"></h2><button type="button" id="cancel" class="right">Cancel</button></div>
 <div id="fields"></div><p id="error" role="alert"></p><button class="primary" type="submit" id="apply">Save</button></form></dialog>
 <script>
@@ -146,10 +146,27 @@ function clearFilters(){filter='';$('area').value='';$('owner').value='';$('quer
 function select(id,reset=false){
  if(batch.size&&!batch.has(id)){window.open('/#'+encodeURIComponent(id),'_blank','noopener');return}
  current=id;if(reset)clearFilters();history.replaceState(null,'','#'+id);render()}
+function focusControl(control,reveal=true){
+ control.focus({preventScroll:true})
+ if(reveal)control.scrollIntoView({block:'nearest',inline:'nearest'})
+}
+function returnToList(){
+ focusControl($('rows').querySelector('.focused button')||$('query'))
+}
+$('task').onkeydown=e=>{
+ if(e.key==='Escape'){e.preventDefault();returnToList()}
+}
+function inView(control){
+ const box=control.getBoundingClientRect(),pane=control.closest('section,aside').getBoundingClientRect()
+ return box.bottom>Math.max(0,pane.top)&&box.top<Math.min(innerHeight,pane.bottom)
+}
 function render(){
  // Native filtering and background updates share this path. Remember a control
  // by its task or command, never by an index that another worker can change.
- const focus=document.activeElement?.dataset.focus
+ const active=document.activeElement,focus=active?.dataset.focus
+ // Follow a visible control across a re-sort. Leave the reader in history if
+ // they already scrolled away from it.
+ const reveal=focus&&inView(active)
  const q=$('query').value.trim().toLowerCase()
  const group=batch.size?all.filter(r=>batch.has(r.id)):all
  if(batch.size){
@@ -181,12 +198,18 @@ function render(){
  current=row?.id||''
  let list=$('rows');list.replaceChildren()
  for(let r of shown){
- let tr=element('tr',undefined,r.id===current?'focused':'');tr.onclick=()=>select(r.id)
+ let tr=element('tr',undefined,r.id===current?'focused':'')
+ tr.onclick=e=>{
+   select(r.id)
+   // Native keyboard and assistive clicks have no pointer click count.
+   if(e.detail===0)focusControl($('choices').querySelector('button'))
+ }
  if(r.id===current)tr.setAttribute('aria-current','true')
  let title=element('td'),status=element('td')
  const waiting=r.waiting.length>2?' · '+r.waiting.length+' dependencies left':r.waiting.length?' · needs '+r.waiting.join(', '):''
  title.append(button(r.title,()=>{}),element('small',r.area+waiting))
  title.firstChild.dataset.focus='task/'+r.id
+ title.firstChild.setAttribute('aria-controls','task')
  status.append(tag(r.state))
  tr.append(element('td',r.id),title,status,element('td',r.assignee||'—'));list.append(tr)
  }
@@ -194,7 +217,7 @@ function render(){
  if(focus){
  const replacement=[...document.querySelectorAll('[data-focus]')].find(el=>el.dataset.focus===focus)
  const fallback=focus.startsWith('state/')?counts.querySelector('.selected'):list.querySelector('.focused button')
- ;(replacement||fallback||$('query')).focus({preventScroll:true})
+ focusControl(replacement||fallback||$('query'),reveal)
  }
 }
 // The task summary and its history update separately. Capture the reader's
@@ -250,6 +273,9 @@ function details(t){
  info(t.state==='blocked'?'Blocker':t.state==='accepted'?'Reviewed by '+t.by:'Latest update',t.note)
  let actions=({ready:['claim','assign'],expired:['claim','assign'],active:['progress','submit','block','release'],review:['accept','reject'],waiting:['assign'],blocked:['reopen'],deferred:['reopen'],available:['reopen'],accepted:['reopen']})[t.state]||[]
  for(let [i,key] of actions.entries())ops.append(button(names[key],()=>openForm(key,t),i===0?'primary':''))
+ const back=button('Back to list · Esc',returnToList)
+ back.setAttribute('aria-keyshortcuts','Escape')
+ ops.append(back)
  for(const b of [...d.querySelectorAll('button'),...ops.querySelectorAll('button')]){
  b.dataset.focus=t.id+'/'+b.textContent.split(' · ')[0]
  }
