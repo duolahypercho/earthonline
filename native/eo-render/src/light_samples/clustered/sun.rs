@@ -59,28 +59,28 @@ pub(super) fn instrument(mut source: String, class: u32) -> String {
             .find(FADE)
             .expect("sun visibility before far blend");
     source.insert_str(fade, if pages {
-        "if (sr_inside) { sr_mixed = vis; }\n    "
+        "if (vsm_tap_inside) { vsm_tap_mixed = vis; }\n    "
     } else {
-        "if (sr_inside && !probe && c == 0 && vd >= 0.) { sr_mode = 1u; sr_cascade = vis; sr_mixed = vis; }\n    "
+        "if (vsm_tap_inside && !probe && c == 0 && vd >= 0.) { vsm_tap_mode = 1u; vsm_tap_cascade = vis; vsm_tap_mixed = vis; }\n    "
     });
     if pages {
         source = source.replacen(
             PAGES,
             &format!(
                 "{PAGES}
-        if (sr_inside && vd >= 0.) {{
-            sr_mode = 2u;
-            sr_cascade = vis;
-            sr_mask = bitcast<u32>(look.lx[59].y);
+        if (vsm_tap_inside && vd >= 0.) {{
+            vsm_tap_mode = 2u;
+            vsm_tap_cascade = vis;
+            vsm_tap_mask = bitcast<u32>(look.lx[59].y);
         }}"
             ),
             1,
         );
         source = source.replacen(
             REJECT,
-            r#"if (sr_inside) { sr_addresses |= address << (4u * level); }
+            r#"if (vsm_tap_inside) { vsm_tap_addresses |= address << (4u * level); }
     if ((bitcast<u32>(layout_v.y) & (1u << slot)) != 0u) {
-        if (sr_inside) { sr_rejected |= 1u << slot; }
+        if (vsm_tap_inside) { vsm_tap_rejected |= 1u << slot; }
         return -1.;
     }"#,
             1,
@@ -88,10 +88,10 @@ pub(super) fn instrument(mut source: String, class: u32) -> String {
     }
     source = source.replacen(
         CALL,
-        r#"sr_inside = cl_index != 0u;
-            if (sr_inside) { sr_calls++; sr_world = world; sr_ng = ng; }
+        r#"vsm_tap_inside = cl_index != 0u;
+            if (vsm_tap_inside) { vsm_tap_calls++; vsm_tap_world = world; vsm_tap_ng = ng; }
             sun_vis = lk_shadow(world, ng);
-            if (sr_inside) { sr_returned = sun_vis; sr_inside = false; }"#,
+            if (vsm_tap_inside) { vsm_tap_returned = sun_vis; vsm_tap_inside = false; }"#,
         1,
     );
     source = source.replacen(
@@ -104,7 +104,7 @@ pub(super) fn instrument(mut source: String, class: u32) -> String {
         + source[pack..]
             .find("    return out;")
             .expect("G-buffer return");
-    source.insert_str(at, &format!("    sr_export(out.n, out.b, {class}u);\n"));
+    source.insert_str(at, &format!("    vsm_tap_export(out.n, out.b, {class}u);\n"));
     source.push('\n');
     source.push_str(
         include_str!("../clustered.wgsl")
