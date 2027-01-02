@@ -1,6 +1,6 @@
-// Only compiled for a fixed ReSTIR DI capture. Armed for one composite.
+// Diagnostic receiver taps, armed for one composite.
 struct RcCounters {
-    mode: u32, // 0 idle, 1 normals only, 2 tagged K available
+    mode: u32, // 0 idle, 1 normals only, 2 tagged K available, 3 traced GI additions
     frame_lo: u32,
     frame_hi: u32,
     glass: atomic<u32>,
@@ -18,6 +18,27 @@ struct RcCounters {
     surfaces: array<atomic<u32>, 192>,
 }
 @group(0) @binding(21) var<storage, read_write> rc_counts: RcCounters;
+fn rc_probe_pixel(i: u32) -> vec2i {
+    let uv = bitcast<vec2f>(vec2u(rc_counts.probes[2u*i+1u], rc_counts.probes[2u*i+2u]));
+    let hp = min(vec2i(floor(uv * rc_view.size.zw + vec2f(0.5))) / 2, max(vec2i(rc_view.size.zw) / 2 - vec2i(1), vec2i(0)));
+    return 2 * hp;
+}
+
+// This mode has exclusive use of the DI probe rows. Count actual additions,
+// including a valid black result. Leave rejected and faded pixels at zero.
+fn rc_contact_add(p: vec2i, ao: f32, fade: f32, support: f32) {
+    if (rc_counts.mode != 3u || (p.x & 1) != 0 || (p.y & 1) != 0) { return; }
+    for (var i = 0u; i < rc_counts.probes[0]; i++) {
+        if (any(rc_probe_pixel(i) != p)) { continue; }
+        let off = 11u * i;
+        if (atomicAdd(&rc_counts.samples[off], 1u) != 0u) { continue; }
+        atomicStore(&rc_counts.samples[off+1u], u32(p.y) * u32(rc_view.size.z) + u32(p.x));
+        atomicStore(&rc_counts.samples[off+2u], bitcast<u32>(ao));
+        atomicStore(&rc_counts.samples[off+3u], bitcast<u32>(fade));
+        atomicStore(&rc_counts.samples[off+4u], bitcast<u32>(support));
+    }
+}
+
 var<private> rc_positive_tap: bool;
 var<private> rc_nearest_di: bool;
 
@@ -55,9 +76,7 @@ fn rc_save_receiver(p: vec2i, depth: f32, gn: vec4f, response: vec4f, code: u32,
                     contribution: vec3f, irradiance: vec3f, gain: vec3f) {
     if ((p.x & 1) == 0 && (p.y & 1) == 0) {
         for (var i = 0u; i < rc_counts.probes[0]; i++) {
-            let uv = bitcast<vec2f>(vec2u(rc_counts.probes[2u*i+1u], rc_counts.probes[2u*i+2u]));
-            let hp = min(vec2i(floor(uv * rc_view.size.zw + vec2f(0.5))) / 2, max(vec2i(rc_view.size.zw) / 2 - vec2i(1), vec2i(0)));
-            if (any(2 * hp != p)) { continue; }
+            if (any(rc_probe_pixel(i) != p)) { continue; }
             let off = 11u * i;
             let base_surface = 6u * i;
             let n = vec3u(round(gn.xyz * 1023.));

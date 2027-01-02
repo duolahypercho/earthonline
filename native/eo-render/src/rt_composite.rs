@@ -713,7 +713,8 @@ impl RtComposite {
         }
         let reference = !restir_di && !pt_restir_di && gi && !compact_ab
             && crate::light_samples::clustered::supported_view();
-        let receiver_counts = if reference || (restir_di && !pt_restir_di && crate::restir_di::evidence::enabled()) {
+        let contact_taps = gi && !sf.path_trace && !pt_restir_di && receiver_counts::contact::requested();
+        let receiver_counts = if contact_taps || reference || (restir_di && !pt_restir_di && crate::restir_di::evidence::enabled()) {
             receiver_counts::Counts::new(device)
         } else { None };
         if receiver_counts.is_some() {
@@ -750,7 +751,9 @@ impl RtComposite {
         };
         let shade_fix = crate::shade_fix::enabled();
         let mut source = crate::shade_fix::with_enabled(shade_fix, shader_source);
-        if receiver_counts.is_some() {
+        if receiver_counts.is_some() && contact_taps {
+            source = receiver_counts::contact::instrument(source);
+        } else if receiver_counts.is_some() {
             source = receiver_counts::instrument(source);
             if reference {
                 source = crate::light_samples::clustered::composite(source);
@@ -1412,7 +1415,8 @@ impl RtComposite {
             end_of_pass_write_index: Some(b + lighting::Q_RT_COMPOSITE + 1),
         });
         st.replacing = debug.0 > 0 || debug.1 > 0 || debug.2 > 0 || rc_dbg_active > 0;
-        let observation = self.receiver_counts.as_ref().filter(|_| (restir_active || !self.restir_di) && !st.replacing)
+        let observation = self.receiver_counts.as_ref().filter(|_| !st.replacing
+            && (restir_active || !self.restir_di || receiver_counts::contact::requested()))
             .and_then(|c| c.begin(&self.queue, self.shadows).map(|dst| (c, dst)));
         let kept_view = st.kept.as_ref().filter(|_| st.kept_on).map(|k| &k.1);
         let kept = self.kept.as_ref().zip(kept_view);

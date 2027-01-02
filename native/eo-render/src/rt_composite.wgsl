@@ -896,6 +896,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
 // sf:end
             let traced = gb.rgb * e_eff * ao;
             add = add + fade * (traced - ga.rgb);
+            // gi:proof rc_contact_add(p, ao, fade, s.w);
             dbg = select(select(s.v.rgb, vec3<f32>(s.v.a), rc_view.misc.z < 2.5), traced, rc_view.misc.z < 1.5);
             any_term = true;
             rt_gi_applied = true;

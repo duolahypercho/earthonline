@@ -1,5 +1,6 @@
-//! Fixed-shot observations at the point where the composite actually adds
-//! shadowed local irradiance. No target, pass or readback in ordinary play.
+//! Fixed-shot direct light and diagnostic clip GI use the same receiver slots
+//! on separate draws. No target, pass or readback in ordinary play.
+pub(crate) mod contact;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -96,7 +97,7 @@ impl Counts {
         if crate::scene_light::recorded_frame()?.checked_add(1)? != frame {
             return None;
         }
-        let mode = if tagged { 2u32 } else { 1 };
+        let mode = if contact::requested() { contact::MODE } else if tagged { 2u32 } else { 1 };
         let header = [mode, frame as u32, (frame >> 32) as u32];
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&header));
         let capture = target.take()?;
@@ -116,15 +117,19 @@ impl Counts {
     }
 }
 
+fn probe_pixel(words: &[u32], i: usize, size: [u32; 2]) -> [u32; 2] {
+    [0, 1].map(|j| {
+        let uv = f32::from_bits(words[INPUT + 1 + 2*i + j]);
+        2 * (((uv * size[j] as f32).round() as u32 / 2).min((size[j] / 2).saturating_sub(1)))
+    })
+}
+
 fn probe_values(words: &[u32], size: [u32; 2]) -> Result<Vec<Value>> {
     let count = words[INPUT] as usize;
     ensure!(count <= 32, "DI composite probe count");
     let mut probes = Vec::with_capacity(count);
     for i in 0..count {
-        let xy = [0, 1].map(|j| {
-            let uv = f32::from_bits(words[INPUT + 1 + 2*i + j]);
-            2 * (((uv * size[j] as f32).round() as u32 / 2).min((size[j] / 2).saturating_sub(1)))
-        });
+        let xy = probe_pixel(words, i, size);
         let row = &words[SAMPLES + 11*i..][..11];
         if row[0] == 0 {
             probes.push(json!({"full_xy":xy, "state":"no_composite_sample"}));

@@ -1,7 +1,7 @@
 //! Opt-in readback of matching image patches across the actual frame graph.
 //! The capture driver maps a single buffer after the frame has finished.
 //! Normal gameplay has no sample allocation, copies, mapping, or waits.
-use crate::{GpuContext, ambient_bake::f16_value, restir_di::evidence::motion};
+use crate::{GpuContext, ambient_bake::f16_value, restir_di::evidence::motion, rt_composite::receiver_counts};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -103,6 +103,7 @@ pub struct Samples {
     buffer: wgpu::Buffer,
     clip_base: Option<u64>,
     lamp_base: Option<u64>,
+    contact_base: Option<u64>,
     clustered_issue: Option<Mutex<Option<&'static str>>>,
     frame: Mutex<Frame>,
 }
@@ -277,10 +278,12 @@ impl Samples {
         let end = clip_base.map_or(base, |offset| offset + motion::bytes(uv.len()));
         let lamp_base = (clip_base.is_some() && lamp_receivers::requested()).then_some(end);
         let reference = clip_base.is_none() && clustered::requested();
+        let end = if reference { end + clustered::READBACK }
+            else { lamp_base.map_or(end, |offset| offset + lamp_receivers::BYTES) };
+        let contact_base = (!reference && receiver_counts::contact::requested()).then_some(end);
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("linear lighting samples"),
-            size: if reference { end + clustered::READBACK }
-                else { lamp_base.map_or(end, |offset| offset + lamp_receivers::BYTES) },
+            size: contact_base.map_or(end, |offset| offset + receiver_counts::BYTES),
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -292,10 +295,20 @@ impl Samples {
             buffer,
             clip_base,
             lamp_base,
+            contact_base,
             clustered_issue: reference.then(|| Mutex::new(Some("not_armed"))),
             frame: Mutex::new(Frame::default()),
         })
     }
+    pub(crate) fn arm_contact(&self, renderer: &crate::Renderer) {
+        if self.contact_base.is_some()
+            && let Some(counts) = renderer.rt_composite.as_ref().and_then(|c| c.receiver_counts.as_ref())
+            && let Some(frame) = crate::scene_light::recorded_frame().and_then(|n| n.checked_add(1))
+        {
+            counts.arm(frame, &self.buffer, &self.uv);
+        }
+    }
+
     /// Called on a saved clip draw after the renderer, before submission.
     /// These copies share the ordinary samples map and leave all other taps in place.
     pub fn capture_clip_di(&self, enc: &mut wgpu::CommandEncoder, renderer: &crate::Renderer) {
@@ -424,6 +437,12 @@ impl Samples {
         let f = self.frame.lock().unwrap();
         let bytes = crate::read_mapped(ctx, &self.buffer)?;
         let mut result = json!({"frame":f.serial,"uv":self.uv,"layers":{}});
+        let bytes = if let Some(at) = self.contact_base {
+            let (ordinary, taps) = bytes.split_at(at as usize);
+            let size = f.layers.first().map_or([0, 0], |l| l.size);
+            result["contact_composite"] = receiver_counts::contact::decode(taps, f.serial, &self.uv, size)?;
+            ordinary
+        } else { &bytes[..] };
         if f.gold {
             result["sun_dispatch"] = json!(f.sun);
             result["post_stages"] = json!(f.post);

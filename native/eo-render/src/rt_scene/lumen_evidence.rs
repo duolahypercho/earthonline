@@ -257,6 +257,9 @@ impl<'a> Candidate<'a> {
     pub fn sample(renderer: &'a Renderer, frame: usize, draw: impl FnOnce()) -> Self {
         let before = stamp(renderer);
         let before_draw = submissions::Snapshot::capture(renderer);
+        if let Some(samples) = renderer.light_samples.get() {
+            samples.arm_contact(renderer);
+        }
         during_draw(renderer.view_rt_scene().map(std::ptr::from_ref), draw);
         Self { renderer, frame, before, after: stamp(renderer), before_draw,
             after_draw: submissions::Snapshot::capture(renderer) }
