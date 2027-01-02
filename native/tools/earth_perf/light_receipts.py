@@ -2028,8 +2028,11 @@ def verify_lamp_series(folder, against=None):
         lane = "hero_skin" if history.inputs["lamp_series"].get("live_pose") else "people"
         if not portal[lane]:
             gaps.add("no_paired_actor_portal_control")
+    from . import lamp_series
+    receivers = lamp_series.portal_receivers(history, reference, portal)
+    gaps.update(receivers["gaps"])
     return dict(state="partial" if gaps else "observed", gaps=sorted(gaps), commit=left["commit"],
-                steps=steps, paired_portal=portal, history=left, reference=right,
+                steps=steps, paired_portal=portal, receiver_coverage=receivers, history=left, reference=right,
                 scope="Linear DI irradiance Y at matched staged-light cells and their last active locations after "
                       "shutdown. Other contributors can remain. Zero-support history is checked per submission. "
                       "Fixed UVs do not identify the actor or track it. Portal counters are separate observations. "
