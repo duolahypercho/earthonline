@@ -317,10 +317,33 @@ fn nanite_binned_material_stamps_only_the_matching_source_face_gpu() {
     for (x, offset) in [(4, 0), (5, 8)] {
         let bytes = draw(x, 1);
         let result = bytemuck::cast_slice::<u8, u32>(&bytes[256..]);
-        assert_eq!(result[0], 1, "active audit at pixel {x}");
-        assert_eq!(&result[6..9], &[0, 0, 0]);
+        assert_eq!(&result[..16], &[0; 16], "no kit writes at pixel {x}");
         let start = 16 + N + offset;
         assert_eq!(&result[start + 1..start + 5], &[1, 1, 0, 0]);
+        // Place the real entry/return counters in a one-pixel comparison.
+        // The production host decoder must distinguish this from no draw.
+        let mut stats = crate::cluster_draw::NaniteStats::default();
+        stats.cutout_measured = 1;
+        stats.kit_audit_measured = result[0];
+        let mut w = [0; 96];
+        w[..5].copy_from_slice(&[1, 1, 0, 1, 1]);
+        let path = 32 + offset * 2;
+        w[if offset == 0 { 16 } else { 13 }] = 1;
+        w[path] = 1;
+        w[path + 1..path + 8].copy_from_slice(&result[start + 1..start + 8]);
+        w[path + 8] = 1;
+        w[path + 11] = u32::from(result[16 + x as usize] & 0x8000_0080 == 0x8000_0080);
+        w[64] = 1;
+        w[72] = 1;
+        let bin = if offset == 0 { 82 } else { 88 };
+        w[bin] = 1;
+        w[bin + 3] = w[path + 11];
+        let report = stats.zero_kit_report(&w).expect("measured non-kit call");
+        assert_eq!(report["material"]["entered"], 0);
+        assert_eq!(report["material"]["completed"], 0);
+        assert_eq!(report["material"]["zero_from_non_kit"], true);
+        w[path + 11] = 0;
+        assert!(stats.zero_kit_report(&w).is_none());
     }
     let bytes = draw(0, N as u32);
     let red = 0xff00_00ffu32;

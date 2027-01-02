@@ -261,7 +261,11 @@ impl NaniteStats {
     }
 
     pub(super) fn kit_paint_samples(&self) -> Option<serde_json::Value> {
-        let material = (self.kit_audit_measured != 0).then(|| serde_json::json!({
+        self.kit_paint_report(false)
+    }
+
+    pub(super) fn kit_paint_report(&self, verified_zero: bool) -> Option<serde_json::Value> {
+        let material = (self.kit_audit_measured != 0 || verified_zero).then(|| serde_json::json!({
             "entered": self.kit_entered,
             "completed": self.kit_completed,
             "duplicate_entries": self.kit_duplicate_entries,

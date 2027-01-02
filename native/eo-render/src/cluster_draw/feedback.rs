@@ -94,6 +94,54 @@ pub(super) struct Feedback {
     pub(super) winners: Option<[u32; super::raster::shading::comparison::WORDS]>,
 }
 
+impl super::NaniteStats {
+    // Only a kit entry writes the kit marker. An extended diagnostic can
+    // separately prove zero kit calls when every surviving kit stamp is
+    // behind later depth and another opaque owner actually returned.
+    // Call only with the comparison from this same, current mapped draw.
+    pub(crate) fn zero_kit_report(&self, w: &[u32]) -> Option<Value> {
+        if w.len() < 96 || self.cutout_measured != 1 || self.kit_audit_measured != 0
+            || self.kit_compute_reads != 0 || self.kit_fragment_decodes != 0
+            || self.kit_entered != 0 || self.kit_completed != 0 || self.kit_wrong_owner != 0
+            || self.kit_duplicate_entries != 0 || self.kit_duplicate_returns != 0
+            || self.kit_replaced_after != 0 || self.kit_no_paint != 0
+            || self.kit_compared != 0 || self.kit_mismatches != 0
+            || w[64] != 1 || w[2] != 0 || w[3] == 0 || w[3] != w[4]
+            || w[3] > w[0].checked_mul(w[1])? || w[5..13] != [0; 8]
+            || w[19..24] != [0; 5] || w[68] != 0 || w[70] != 0
+            || w[69].checked_add(self.kit_replaced_before)? != self.kit_visible_samples
+            || w[72] > 1 || (w[72] == 1 && (w[73..76] != [0; 3] || w[79..82] != [0; 3]))
+        {
+            return None;
+        }
+        let sum = |counts: &[u32]| counts.iter().try_fold(0u32, |a, &b| a.checked_add(b));
+        if sum(&w[13..19])? != w[3] { return None; }
+        let mut any_return = false;
+        for (start, depth, bin) in [(32, 16, 82), (48, 13, 88)] {
+            let path = &w[start..start+16];
+            let completed = sum(&path[11..14])?;
+            if path[3..5] != [0; 2] || path[7] != 0 || path[14..16] != [0; 2]
+                || path[1] != path[2] || path[2] != completed.checked_add(path[6])?
+                || path[0] != sum(&path[8..11])?.checked_add(path[5])?.checked_add(path[6])?
+                || (0..3).any(|i| path[11+i] > path[8+i] || path[8+i] > w[depth+i])
+                || (w[72] == 1 && (0..3).any(|i| w[bin+3+i] != path[11+i]
+                    || w[bin+3+i] > w[bin+i] || w[bin+i] > path[8+i]))
+            {
+                return None;
+            }
+            any_return |= completed != 0;
+        }
+        if !any_return { return None; }
+        for i in 0..3 {
+            if w[40+i].checked_add(w[56+i])?.checked_add(w[65+i])?.checked_add(w[68+i])?
+                != w[13+i].checked_add(w[16+i])? { return None; }
+        }
+        let mut report = self.kit_paint_report(true)?;
+        report["material"]["zero_from_non_kit"] = Value::Bool(true);
+        Some(report)
+    }
+}
+
 // One invalid mapping elected by the GPU, independent of any disagreement
 // with the full hardware replay. The depth delta compares raw nonnegative
 // reversed-depth words. It cannot identify a late occluder or a depth tie.
@@ -344,7 +392,9 @@ impl super::ClusterDraw {
             "tiny_visible_samples": (source.shading_active && n.tiny_measured != 0).then_some(n.tiny_visible_samples),
             "hybrid_passes": source.shading_active.then_some(n.hybrid_passes),
             "kit_paint_decodes": source.shading_active.then_some(n.kit_paint_decodes),
-            "kit_paint_samples": source.shading_active.then(|| n.kit_paint_samples()).flatten(),
+            "kit_paint_samples": source.shading_active.then(|| {
+                winners.as_ref().and_then(|w| n.zero_kit_report(w)).or_else(|| n.kit_paint_samples())
+            }).flatten(),
             "cutout_visible_samples": (source.shading_active && n.cutout_measured != 0).then_some(n.cutout_samples),
             "cutout_samples_by_scene_row": materials.as_ref().and_then(|rows| rows.cutouts.as_ref()),
             "tessellated_samples_by_scene_row": materials.as_ref().and_then(|rows| rows.patches.as_ref()),
@@ -436,6 +486,12 @@ impl ClusterStats {
         // Otherwise retain the older identity but suppress its values for a gap.
         let skipped = f.skipped && sample.is_none_or(|s| s.serial != self.submitted_serial);
         let measured = sample.filter(|_| !skipped).map(|s| s.origin).unwrap_or_default();
+        if measured.shading_active && self.consumed_serial == self.submitted_serial
+            && sample.is_some_and(|s| s.serial == self.submitted_serial)
+            && let Some(zero) = f.winners.as_ref().and_then(|w| self.nanite.zero_kit_report(w))
+        {
+            runtime["kit_paint_samples"] = zero;
+        }
         runtime["city_bins"] = measured.city_bins.map_or(Value::Null, crate::city_bins::CameraDraw::report);
         runtime["winner_comparison"] = if measured.shading_active {
             comparison(f.winners).unwrap_or(Value::Null)
@@ -866,6 +922,63 @@ mod tests {
         assert!(n.kit_paint_samples().unwrap()["material"]["never_entered"].is_null());
         n.read(&[0; super::super::traversal::FEEDBACK]);
         assert!(n.kit_paint_samples().is_none());
+    }
+
+    #[test]
+    fn nanite_feedback_zero_kit_requires_current_balanced_non_kit_returns() {
+        let mut s = stats();
+        s.submit_feedback(frame(1), false);
+        assert!(s.accept_feedback(1, 0, frame(1)));
+        // A measured opaque bin draw. All 26,377 kit stamps lose depth,
+        // leaving 30,571 retained non-kit returns and ordinary paint.
+        let mut counts = [0; super::super::traversal::FEEDBACK];
+        counts[6..13].copy_from_slice(&[18, 1, 26377, 0, 0, 4841, 1]);
+        s.nanite.read(&counts);
+        let mut w = [0; super::super::raster::shading::comparison::WORDS];
+        w[..5].copy_from_slice(&[1920, 1080, 0, 90300, 90300]);
+        w[16..19].copy_from_slice(&[15399, 67274, 7627]);
+        w[32..35].copy_from_slice(&[63923, 30571, 30571]);
+        w[40..46].copy_from_slice(&[15399, 40897, 7627, 15398, 7546, 7627]);
+        w[64] = 1;
+        w[69] = 26377;
+        w[72] = 1;
+        w[82..88].copy_from_slice(&[15398, 10459, 7627, 15398, 7546, 7627]);
+        let material = |s: &ClusterStats| s.nanite_runtime()["kit_paint_samples"]["material"].clone();
+        assert!(material(&s).is_null());
+        s.feedback.winners = Some(w);
+        let observed = material(&s);
+        assert_eq!(observed["zero_from_non_kit"], true);
+        assert_eq!(observed["entered"], 0);
+        assert_eq!(observed["completed"], 0);
+        assert_eq!(observed["never_entered"], 26377);
+        assert_eq!(s.nanite.kit_audit_measured, 0);
+        assert!(s.nanite.kit_paint_samples().unwrap()["material"].is_null());
+        for i in [2, 12, 19, 23, 33, 35, 39, 43, 46, 64, 69, 73, 85] {
+            let mut bad = w;
+            bad[i] ^= 1;
+            s.feedback.winners = Some(bad);
+            assert!(material(&s).is_null(), "invalid comparison word {i}");
+        }
+        let mut idle = w;
+        idle[33..35].fill(0);
+        idle[43..46].fill(0);
+        idle[85..88].fill(0);
+        s.feedback.winners = Some(idle);
+        assert!(material(&s).is_null(), "no actual non-kit return");
+        s.feedback.winners = Some(w);
+        for i in [9, 10, 12, 17, 18, 21, 25] {
+            let mut bad = counts;
+            bad[i] ^= 1;
+            s.nanite.read(&bad);
+            assert!(material(&s).is_null(), "invalid camera word {i}");
+        }
+        s.nanite.read(&counts);
+        s.submit_feedback(frame(2), false);
+        assert!(material(&s).is_null(), "stale sample");
+        s.submit_feedback(frame(3), true);
+        assert!(material(&s).is_null(), "skipped copy");
+        s.retire_feedback();
+        assert!(material(&s).is_null());
     }
 
     #[test]
