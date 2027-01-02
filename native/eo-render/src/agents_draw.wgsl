@@ -2958,8 +2958,18 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         ag_dg_sun = at.y;
     }
     let under_lid = car_on && car.role != AG_ROLE_TYRE && ag_leaf_open(ag_agents[in.agent]) && ag_under_lid(in.local, ag_agents[in.agent].model);
+    let cg_in = ag_dg_kept(car.cg);
+    // The seat lift and the minimum light through the windows act on
+    // the panel's final light. A deferred lamp would miss both.
+    var from_seat = 0.0;
+    if (car_on && cg_in > 0.0) {
+        from_seat = ag_cg_eye_near(ag_agents[in.agent]);
+    }
+    let seat_day = ag_dg_seat_day() * from_seat;
+    var panel_gain = 1.0;
+    // CAR_DIFFUSE_GAIN
     if (car_on && (ag_dg_in > 0.0 || under_lid)) {
-        ag_dg_lamp = ag_dg_car_lamp(car.cg, under_lid);
+        ag_dg_lamp = ag_dg_car_lamp(car.cg, under_lid || panel_gain == 0.0);
     }
 // sf:CAR_DAY_GLASS|SEATED_LIGHT+
     var share = vec2<f32>(0.0);
@@ -3144,7 +3154,6 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:CAR_GLASS+
     c = select(c, select(vec4<f32>(cg_fog + (c.rgb - cg_fog) * car.cg, c.a), vec4<f32>(0.0), car.cg < 0.0), car_on & (car.cg != 1.0));
 // sf:CAR_DAY_GLASS+
-    let cg_in = ag_dg_kept(car.cg); // (the cabin's share times its glass, for the bounce below)
     car.cg = ag_dg_traced(car.cg);
     // (`--car-openings`) with a leaf open, what lies behind it takes no ray-traced shade: the
     // rays' car is shut, so an engine bay or a boot met a lid that is not there and went black
@@ -3207,26 +3216,18 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     if (bounce_in > 0.0) {
         // (car-glass/cabin/light seat_fill) seen from a seat in it, as an eye used to the cabin sees it
         var fill = 1.0;
-        // (and from beside its open door, so nothing goes black as one gets in or out)
-        var from_seat = 0.0;
-        if (ag_dg_in > 0.0 && car_on) {
-            from_seat = ag_cg_eye_near(ag_agents[in.agent]);
-        }
-        // (seat_lift) and by day all its other light but the sun's own and a screen's
         let own = cg_fog + cg_direct * cg_sun;
-        let lift = (AG_CG_SEAT_LIFT - 1.0) * smoothstep(-0.05, 0.12, look.sun.y) * from_seat;
-        c = vec4<f32>(c.rgb + max(c.rgb - own, vec3<f32>(0.0)) * lift, c.a);
+        var through = vec3<f32>(0.0);
         if (from_seat > 0.0) {
             fill = mix(1.0, ag_dg_seat_fill(g, select(0.8 * AG_CG_SEAT_OPEN, ag_dg_vis, ag_dg_vis > 0.0)), from_seat);
         }
 // sf:CAR_DAY_GLASS&SEATED_LIGHT+
         // (seat_sky) by day no less than what the windows give it, matte and sheen
         if (from_seat > 0.0 && ag_dg_vis > 0.0) {
-            let through = ag_dg_through(g, in.local, ag_dg_vis, ag_agents[in.agent]) * bounce_kept * AG_CG_SEAT_LIFT;
-            let day = AG_CG_SEAT_SKY * smoothstep(-0.05, 0.12, look.sun.y) * from_seat;
-            c = vec4<f32>(c.rgb + max(through * day - max(c.rgb - own, vec3<f32>(0.0)), vec3<f32>(0.0)), c.a);
+            through = ag_dg_through(g, in.local, ag_dg_vis, ag_agents[in.agent]) * bounce_kept * AG_CG_SEAT_LIFT;
         }
 // sf:CAR_DAY_GLASS+
+        c = vec4<f32>(ag_dg_adapt(c.rgb, own, through, seat_day), c.a);
         let a = ag_agents[in.agent];
         // (over the roof: the glass's top)
         let roof = a.pos + vec3<f32>(0.0, (max(ag_cg_frame(a.model).y, 1.5) + 0.3) * a.scale, 0.0);
@@ -6753,8 +6754,36 @@ fn ag_dg_kept(cg: f32) -> f32 {
     return select(0.0, max(cg - (1.0 - ag_dg_in), 0.0), ag_dg_in > 0.0);
 }
 
-fn ag_dg_car_lamp(cg: f32, under_lid: bool) -> f32 {
-    return ag_dg_lamp_fraction(cg, select(ag_dg_kept(cg), cg, under_lid));
+fn ag_dg_lift(seat_day: f32) -> f32 {
+    return (AG_CG_SEAT_LIFT - 1.0) * seat_day;
+}
+
+// Only partly turned panels trade diffuse light with the composite
+// while the eye adapts. The trade is linear unless a minimum or a cap
+// can intervene. Zero keeps both diffuse terms in the forward colour.
+fn ag_dg_panel_gain(cg: f32, held: f32, seat_day: f32, under_lid: bool, compact: bool) -> f32 {
+    if (under_lid || seat_day <= 0.0 || held <= 0.0 || held >= cg) {
+        return 1.0;
+    }
+// sf:CAR_DAY_GLASS&SEATED_LIGHT+
+    if (ag_dg_vis > 0.0 && AG_CG_SEAT_SKY > 0.0) { return 0.0; }
+// sf:CAR_DAY_GLASS+
+    if (AG_CG_SEAT_LIFT == 1.0) { return 1.0; }
+    // The compact B attachment stores 3x gain in UNORM8 and can clip.
+    if (SF_AAA_BRDF || compact) { return 0.0; }
+    return 1.0 + ag_dg_lift(seat_day);
+}
+
+fn ag_dg_car_lamp(cg: f32, forward: bool) -> f32 {
+    return ag_dg_lamp_fraction(cg, select(ag_dg_kept(cg), cg, forward));
+}
+
+// Keep the sun and screen outside the eye's adjustment. Apply the
+// window minimum once to the adapted light, before the cabin bounce.
+fn ag_dg_adapt(lit: vec3f, own: vec3f, through: vec3f, seat_day: f32) -> vec3f {
+    let lifted = lit + max(lit - own, vec3f(0.0)) * ag_dg_lift(seat_day);
+    let window = through * (AG_CG_SEAT_SKY * seat_day);
+    return lifted + max(window - max(lifted - own, vec3f(0.0)), vec3f(0.0));
 }
 
 // What the traced passes may take out of a surface scaled by `cg`, and put theirs in for: nothing

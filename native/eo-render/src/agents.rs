@@ -680,8 +680,22 @@ fn receiver_keeps_the_scale(mut src: String) -> String {
     } else {
         ""
     };
+    let f = crate::look::shader_features();
+    let panel = if !f.pt_restir_di && src.contains(CAR_DIFFUSE_GAIN_AT) {
+        // Compact A/B cannot store the lifted gain on a bright panel.
+        let compact = crate::rt_composite::compact_diffuse_gbuf(f.rt_gi || f.path_trace, f.rt_reflect || f.glass_rt || f.path_trace, f);
+        assert_eq!(src.matches(CAR_DIFFUSE_GAIN_AT).count(), 1);
+        src = src.replacen(CAR_DIFFUSE_GAIN_AT, &format!("    panel_gain = ag_dg_panel_gain(car.cg, cg_in, seat_day, under_lid, {compact});\n"), 1);
+        src.push_str(PANEL_DIFFUSE);
+        if f.restir_di && crate::restir_di::evidence::enabled() {
+            eprintln!("car-day-glass: nearby mixed panels keep forward diffuse with a window minimum, brightness cap or compact receiver (compact={compact})");
+        }
+        "        if (panel_gain != 1.0) { ag_receiver_diffuse(panel_gain); }\n"
+    } else {
+        ""
+    };
     let calls = [
-        (CAR_RECEIVER_KEEP_AT, format!("    if (car_on) {{\n        ag_receiver_scale(max(car.cg, 0.0) * {cabin}, (max(car.cg, 0.0) + {sun}) * {cabin});\n{silver}    }}\n")),
+        (CAR_RECEIVER_KEEP_AT, format!("    if (car_on) {{\n        ag_receiver_scale(max(car.cg, 0.0) * {cabin}, (max(car.cg, 0.0) + {sun}) * {cabin});\n{panel}{silver}    }}\n")),
         (SEAT_RECEIVER_KEEP_AT, "    if (in_cabin > 0.0) {\n        ag_receiver_scale(vec3<f32>(seat.x), vec3<f32>(seat.x + seat.y));\n    }\n".to_owned()),
     ];
     let mut scaled = false;
@@ -698,8 +712,18 @@ fn receiver_keeps_the_scale(mut src: String) -> String {
     src
 }
 
+const CAR_DIFFUSE_GAIN_AT: &str = "    // CAR_DIFFUSE_GAIN\n";
 const CAR_RECEIVER_KEEP_AT: &str = "    // CAR_RECEIVER_KEEP\n";
 const SEAT_RECEIVER_KEEP_AT: &str = "    // SEAT_RECEIVER_KEEP\n";
+// Scale the GI removed and the GI and DI returned by the same amount.
+// A forward fallback keeps its GI, with no deferred debit or second lamp.
+// The reflection and sun outputs retain their own response.
+const PANEL_DIFFUSE: &str = r#"
+fn ag_receiver_diffuse(gain: f32) {
+    rtg_a = vec4f(rtg_a.rgb * gain, rtg_a.a);
+    rtg_b = vec4f(rtg_b.rgb * gain, rtg_b.a);
+}
+"#;
 /// What a surface keeps of its light, and of the sun's own.
 const RECEIVER_SCALE: &str = r#"
 fn ag_receiver_scale(kept: vec3<f32>, sun: vec3<f32>) {
@@ -7101,6 +7125,94 @@ fn cabin_test_lamp(kind: u32, fraction: f32) -> vec3f {{
         }
         s.store(&s.global("ag_trace_diffuse"), V::B(false));
         assert_eq!(lamp(&s, 0, 0.25), lamp(&raster, 0, 0.25), "uncovered receiver");
+    }
+
+    #[test]
+    fn car_receiver_panel_lift_preserves_diffuse_replacement() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::wgsl_cpu::{Shader, V};
+        for (early, seated, compact, cap) in [
+            (true, false, false, false), (false, false, false, false),
+            (true, true, false, false), (false, true, false, false),
+            (true, false, true, false), (false, false, false, true),
+        ] {
+            let f = ShaderFeatures {
+                car_materials: true, car_finish: true, physical_materials: true,
+                rt_gi: !compact, rt_reflect: true, rt_shadows: true, restir_di: true,
+                aaa_buildings: if cap { crate::look::AAA_BRDF } else { 0 },
+                ..ShaderFeatures::NONE
+            };
+            let mut src = super::with_seated_light(seated, || super::with_car_look(true, false, || with_shader_features(f, || {
+                let mut cars = super::physical_materials_test_source();
+                if early {
+                    cars = cars.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+                }
+                super::opaque_receiver_source(&cars, "AgOut", "ag_shade(in)")
+            })));
+            let between = |a: &str, b: &str| src.split_once(a).unwrap().1.split_once(b).unwrap().0;
+            let schedule = between("\nfn look_light(", "\n}\n");
+            assert_eq!(schedule.find("ag_trace_diffuse = ").unwrap() < schedule.find("let kind = objects[object].kind").unwrap(), early);
+            // Exercise the generated route, per-lamp gate and receiver writes together.
+            // R is a lamp, G the GI replaced by the composite and B a self-lit screen.
+            let test = format!(r#"
+struct PanelLight {{ kind: u32, range: f32, cos_outer: f32 }}
+fn panel_test(seat_day: f32, floor_light: f32, shadow: f32) -> vec3f {{
+    let car_on = true;
+    var car: AgCar;
+    car.cg = 0.6;
+    ag_dg_in = 0.5;
+    ag_dg_vis = 0.2;
+    ag_trace_diffuse = true;
+    let under_lid = false;
+    let cg_in = ag_dg_kept(car.cg);
+    var panel_gain = 1.0;
+    {choose}
+    let li = PanelLight(0u, 4., 0.);
+    var diffuse = vec3f(shadow, 0., 0.);
+    {lamp}
+    let own = vec3f(0., 0., 0.125);
+    let gi = vec3f(0., 0.25, 0.);
+    let lit = own + (gi + diffuse) * car.cg;
+    rtg_a = vec4f(gi, 0.7);
+    rtg_b = vec4f(1., 1., 0., 0.8);
+    rtg_c = vec4f(1.);
+    rtg_d = vec4f(1.);
+    rtg_k = vec4f(1.);
+    car.cg = ag_dg_traced(car.cg);
+    {receiver}
+    return ag_dg_adapt(lit, own, vec3f(floor_light, 0., 0.), seat_day);
+}}
+"#, choose = between("var panel_gain = 1.0;", "var share = vec2<f32>(0.0);"),
+                lamp = between("var diffuse = pigment;", "if (transport_enabled(1u))"),
+                receiver = between("car.cg = ag_dg_traced(car.cg);", "c = vec4<f32>(c.rgb + cg_direct * cg_sun,"));
+            src.push_str(&test);
+            crate::cache_visibility_test::validate(&src);
+            let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap());
+            let get = |name| s.load(&s.global(name)).floats();
+            for day in [0., 0.5, 1.] {
+                let fallback = day > 0. && (seated || compact || cap);
+                let lift = 1. + day * (s.named("AG_CG_SEAT_LIFT").f() - 1.);
+                let traced = if fallback { 0. } else { 0.5 * lift };
+                let near = |got: f32, want: f32| assert!((got - want).abs() < 1e-6,
+                    "got {got}, want {want}, early={early} seat={seated} compact={compact} cap={cap} day={day}");
+                for (lamp, floor) in [(1., 0.), (0., 0.), (1., if seated { 2. } else { 0. })] {
+                    let lit = s.call("panel_test", vec![V::F(day), V::F(floor), V::F(lamp)]).unwrap().floats();
+                    let (a, b) = (get("rtg_a"), get("rtg_b"));
+                    near(lit[0] + lamp * b[0], (0.6 * lift * lamp).max(floor * day));
+                    near(lit[0], ((0.6 * lift - traced) * lamp).max(floor * day));
+                    near(lit[1] - a[1] + b[1] * 0.25, 0.6 * lift * 0.25);
+                    near(lit[2], 0.125);
+                    near(a[1], 0.25 * traced);
+                    near(b[0], traced);
+                    near(b[1], traced);
+                    near(a[3], 0.7);
+                    near(b[3], 0.8);
+                    for channel in ["rtg_c", "rtg_d", "rtg_k"] {
+                        near(get(channel)[0], if channel == "rtg_k" { 0.6 } else { 0.5 });
+                    }
+                }
+            }
+        }
     }
 
     #[test]
