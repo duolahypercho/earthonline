@@ -741,18 +741,22 @@ def terrain_controls(args, arm):
 
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False,
             editor_check=False, light_check=False, light_reference=False, pt_frames=None, atlas_check=False, region_crossing=False,
-            breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None, sun_receivers=False, terrain_receivers=None):
+            breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None, sun_receivers=False, terrain_receivers=None, posed_import=None):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     with ExitStack() as lifetime:
         return _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
                         wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing,
-                        breakaway_check, lights_out, clip_light_grid, lamp_series, mask_pair, sun_receivers, terrain_receivers)
+                        breakaway_check, lights_out, clip_light_grid, lamp_series, mask_pair, sun_receivers, terrain_receivers, posed_import)
 
 
 def _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
              wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing=False,
-             breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None, sun_receivers=False, terrain_receivers=None):
+             breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None, sun_receivers=False, terrain_receivers=None, posed_import=None):
     task = mode(args)
+    fixture = None
+    if posed_import is not None:
+        from . import posed_import as posed
+        posed.controls(root, task, args, posed_import)
     if terrain_receivers is not None:
         terrain_controls(args, terrain_receivers)
         if (light_check or light_reference or lights_out or pt_frames is not None or clip_light_grid
@@ -849,6 +853,9 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             inputs["lumen_clip_evidence"] = True
         args, camera, digest = capture_plan(task, args, root, report)
         inputs["camera"] = dict(path=str(camera.relative_to(report)), sha256=digest)
+        if posed_import is not None:
+            fixture = posed.Fixture(lifetime, posed_import, camera, report)
+            inputs["posed_import"] = fixture.identity
         skin = {"--cluster-view", "--rt-scene-match", "--hero-locomotion"}
         if (inputs.get("lumen_clip_evidence") and skin <= set(args)
                 and not any("--no-" + flag[2:] in args for flag in skin)):
@@ -898,6 +905,13 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
     if settings:
         shutil.copyfile(settings, report / "settings.json")
     binaries = {r: build(r, lifetime) for r in roots}
+    if fixture is not None:
+        binary_hash = hashlib.sha256()
+        with binaries[root].open("rb") as binary:
+            for block in iter(lambda: binary.read(1 << 20), b""):
+                binary_hash.update(block)
+        inputs["pose_exe_sha256"] = binary_hash.hexdigest()
+        release.save_json(report / "inputs.json", inputs)
     retry_parser = False
     if editor_check:
         try:
@@ -911,6 +925,10 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             retry_parser = True
 
     def verify():
+        if fixture is not None:
+            fixture.verify()
+            if release.load_json(report / "inputs.json", {}) != inputs:
+                raise ValueError("Changed posed import inputs")
         if mask_pair is not None and (inputs["mask_pair"] != pinned_pair()
                                       or release.load_json(report / "inputs.json", {}) != inputs):
             raise ValueError("Pinned mask reference or editor inputs changed during proof")
@@ -940,6 +958,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
         with game.open("a") as lease:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             env = release.release_env(home, root)
+            if fixture is not None:
+                env.update(EO_REPO_ROOT=str(fixture.root), EO_NATIVE_CACHE=str(fixture.root / "native/cache"))
             env["EO_UI_SETTINGS"] = str(report / "settings.json")
             if lights_out:
                 env["EO_LAB_LIGHTS_OUT"] = "1"
@@ -1036,6 +1056,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                                 break
                 if task == "--play" and not ready:
                     raise ValueError(f"No playable frame recorded in {log}")
+            if fixture is not None and not rc:
+                release.save_json(report / "posed-registration.json", posed.check(report))
             if (light_check or light_reference) and not rc:
                 verify_light_shots(report, names, reference=light_reference)
             if task == PLAYER_BENCH and not rc:
@@ -1077,6 +1099,8 @@ def run(argv):
                         help="verify fixed play-look --shots with --restir-di --light-samples --scene-light-capture")
     lighting.add_argument("--terrain-receivers", choices=("all", "without-casters"),
                           help="observe visible terrain lighting on fixed forward --shots")
+    parser.add_argument("--posed-import", metavar="PLACEMENT",
+                        help="generate a private test-only morph fixture for a single tracked clip")
     parser.add_argument("--sun-receivers", action="store_true",
                         help="record raster sun acceptance on the fixed clip light grid")
     parser.add_argument("--clip-light-grid", nargs="?", const=True, default=False, type=Path,
@@ -1101,6 +1125,6 @@ def run(argv):
                        atlas_check=opts.atlas_check, region_crossing=opts.region_crossing,
                        breakaway_check=opts.breakaway_check, lights_out=opts.lights_out,
                        clip_light_grid=opts.clip_light_grid, lamp_series=opts.lamp_series, mask_pair=opts.mask_pair,
-                       sun_receivers=opts.sun_receivers, terrain_receivers=opts.terrain_receivers)
+                       sun_receivers=opts.sun_receivers, terrain_receivers=opts.terrain_receivers, posed_import=opts.posed_import)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))
