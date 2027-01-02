@@ -354,6 +354,48 @@ class LightingReceipts(unittest.TestCase):
         replace(self.path, lambda s: s["taa"]["restir_inputs"].update(receiver_contributions=active))
         replace(self.off / "shop.json", lambda s: s["light_samples"].update(clustered_receivers=off))
 
+    def test_direct_pairs_require_the_same_submitted_lamp_payload_and_receiver(self):
+        self.install_clustered_pair()
+        first = check.verify(self.on, self.off)
+        self.assertEqual(first["state"], "partial")
+        self.assertEqual(first["poses"][1]["direct_energy"]["reason"], "no_payload_identity")
+        sha = check.digest(bytes(64))
+
+        def attach(row):
+            row["direct_lighting"]["sky_frame"]["eligible_payload_sha256"] = sha
+            if "restir_inputs" in row["taa"]:
+                row["taa"]["restir_inputs"]["final_list"]["eligible_payload_sha256"] = sha
+        off = self.off / "shop.json"
+        for path in (off, self.path):
+            replace(path, attach)
+        measured = check.verify(self.off, self.on)["poses"][1]["direct_energy"]
+        self.assertEqual(measured["state"], "measured")
+        self.assertEqual(measured["matched"], 4)
+        self.assertEqual(measured["maximum_absolute_channel"], .5)
+        self.assertAlmostEqual(measured["mean_absolute_channel"], .5/3)
+        other = check.digest(bytes([1])*64)
+        replace(off, lambda s: s["direct_lighting"]["sky_frame"].update(eligible_payload_sha256=other))
+        self.assertEqual(check.verify(self.off, self.on)["poses"][1]["direct_energy"]["reason"],
+                         "different_emitters")
+        replace(self.path, lambda s: s["taa"]["restir_inputs"]["final_list"].update(eligible_payload_sha256=other))
+        with self.assertRaisesRegex(ValueError, "DI payload"):
+            check.verify(self.on, self.off)
+
+    def test_no_energy_credit_for_missing_dark_or_unclustered_samples(self):
+        roster = dict(eligible=1, eligible_payload_sha256=check.digest(bytes(64)), overflow=0)
+        a, b = dict(submitted_di=roster, sky=roster, path="split_direct"), dict(sky=roster, unclustered_eligible=0)
+        tap = dict(state="matched_surface", direct_rgb=[0, 0, 0], clustered_rgb=[0, 0, 0],
+                   direct_minus_clustered_rgb=[0, 0, 0])
+        pair = dict(samples=[tap])
+        self.assertEqual(check.direct_energy(a, b, {})["reason"], "no_matched_surface")
+        self.assertEqual(check.direct_energy(a, b, pair)["reason"], "only_dark_receivers")
+        tap.update(clustered_rgb=[1, 0, 0], direct_minus_clustered_rgb=[-1, 0, 0])
+        self.assertEqual(check.direct_energy(a, b, pair)["clustered_only"], 1)
+        b["unclustered_eligible"] = 1
+        self.assertEqual(check.direct_energy(a, b, pair)["reason"], "incomplete_cluster_membership")
+        roster["overflow"] = 1
+        self.assertEqual(check.direct_energy(a, b, pair)["reason"], "light_list_overflow")
+
     def test_receiver_pair_matches_only_same_class_depth_normal_and_response(self):
         self.install_clustered_pair()
         old, current = check.verify(self.off, self.on)["poses"]

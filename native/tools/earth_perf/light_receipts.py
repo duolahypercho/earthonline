@@ -195,7 +195,13 @@ def census(row):
     require(count(row["eligible"]) and all(map(count, row["eligible_by_kind"].values()))
             and row["eligible"] == sum(row["eligible_by_kind"].values()) == sum(bin(v).count("1") for v in words),
             "eligible light counts")
-    return {k: row[k] for k in ("attempted", "kept", "overflow", "eligible", "eligible_by_kind")}
+    fields = {k: row[k] for k in ("attempted", "kept", "overflow", "eligible", "eligible_by_kind")}
+    if "eligible_payload_sha256" in row:
+        sha = row["eligible_payload_sha256"]
+        require(isinstance(sha, str) and len(sha) == 64 and all(c in "0123456789abcdef" for c in sha),
+                "invalid light payload digest")
+        fields["eligible_payload_sha256"] = sha
+    return fields
 
 
 def mover_encoding(record, history):
@@ -401,6 +407,35 @@ def compare_receivers(active, reference):
                       "DI proposals may include additional dynamic lights. No lamp identity, frame total or parity claim.")
 
 
+def direct_energy(active, reference, pair):
+    """Compare effective diffuse sums only on the same nonempty submitted emitter set."""
+    sources = active["submitted_di"], active["sky"], reference["sky"]
+    if not all(s and "eligible_payload_sha256" in s for s in sources):
+        return dict(state="unavailable", reason="no_payload_identity")
+    if any(s["overflow"] for s in sources):
+        return dict(state="unavailable", reason="light_list_overflow")
+    if not all(s["eligible"] for s in sources):
+        return dict(state="unavailable", reason="empty_light_list")
+    if len({(s["eligible"], s["eligible_payload_sha256"]) for s in sources}) != 1:
+        return dict(state="unavailable", reason="different_emitters")
+    if reference.get("unclustered_eligible") != 0:
+        return dict(state="unavailable", reason="incomplete_cluster_membership")
+    taps = [t for t in pair.get("samples", ()) if t["state"] == "matched_surface"]
+    if not taps:
+        return dict(state="unavailable", reason="no_matched_surface")
+    if not any(any(t["direct_rgb"]) or any(t["clustered_rgb"]) for t in taps):
+        return dict(state="unavailable", reason="only_dark_receivers")
+    differences = [abs(v) for t in taps for v in t["direct_minus_clustered_rgb"]]
+    return dict(state="measured", path=active["path"], matched=len(taps),
+                payload_sha256=sources[0]["eligible_payload_sha256"],
+                mean_absolute_channel=sum(differences)/len(differences),
+                maximum_absolute_channel=max(differences),
+                direct_only=sum(bool(any(t["direct_rgb"])) and not any(t["clustered_rgb"]) for t in taps),
+                clustered_only=sum(bool(any(t["clustered_rgb"])) and not any(t["direct_rgb"]) for t in taps),
+                scope="Diffuse RGB at the paired surfaces in renderer units, including shadow and filter "
+                      "differences. These samples measure deviations. Whole-frame parity remains unverified.")
+
+
 def composite_probes(record, points, samples=None):
     require(len(record["samples"]) == len(points), "incomplete composite probes")
     glass = set()
@@ -471,6 +506,12 @@ def inputs(path, di, routes, size, uv, frame, check):
         require(di["shadow_history"] is routes["shadow_history"], "DI probe history disagrees with route")
     final = census(di["final_list"])
     require(final["attempted"] == counts[-1], "DI final light census")
+    if "eligible_payload_sha256" in final:
+        words = di["final_list"]["eligible_words"]
+        records = [data[base+64*i:base+64*(i+1)] for i in range(final["kept"])
+                   if words[i//32] & (1 << (i % 32))]
+        require(digest(b"".join(sorted(records))) == final["eligible_payload_sha256"],
+                "DI payload differs from submitted light records")
     return final, source_probes(di, data, base, frame, points)
 
 
@@ -685,6 +726,7 @@ def lighting(folder, name, shot, frame, size, check, run):
                                         people=routes["people"], translucent=routes["translucent"],
                                         hair=routes["hair"]),
                 source_status=direct["source_status"], sky=gathered, submitted_di=actual,
+                unclustered_eligible=sky["unclustered_eligible"] if gathered else None,
                 local_atlas=direct["local_atlas"], receiver_masks=probes_seen,
                 source_probes=dict(state="unavailable", reason=reason) if reference else sources,
                 clustered_receivers=clustered_receivers(shot["light_samples"], routes, size, frame, command),
@@ -837,6 +879,10 @@ def verify(folder, against=None):
             else:
                 on, off = (a, b) if a["lights"]["active"] else (b, a)
                 result["receiver_comparison"] = compare_receivers(on["lights"], off["lights"])
+                energy = direct_energy(on["lights"], off["lights"], result["receiver_comparison"])
+                result["direct_energy"] = energy
+                if energy["state"] != "measured":
+                    gaps.add(f'{a["name"]}: {energy["reason"]}')
             if contrast != "virtual-shadow-maps":
                 require(all(a["vsm"][k] == b["vsm"][k] for k in ("active", "allocated", "layout")),
                         "unmatched VSM route")

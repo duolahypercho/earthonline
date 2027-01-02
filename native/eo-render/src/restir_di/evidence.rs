@@ -370,6 +370,10 @@ fn source_census(lights: &[GpuLight], attempted: u32, interior: bool, linked: Op
     ensure!(lights.len() == (attempted as usize).min(LIMIT), "light list count does not match prefix");
     ensure!(linked.is_none_or(|v| v.len() == lights.len()), "incomplete cluster membership");
     let mut support = vec![0u32; lights.len().div_ceil(32)];
+    // Fixed captures already have the complete bounded list. Compare the
+    // eligible records as a multiset, including duplicate emitters, floor
+    // tags and shadow slots. Equal per-kind counts cannot identify lamps.
+    let mut payloads: Vec<[u8; ROW]> = Vec::new();
     let mut linked_support = 0;
     let mut raster_only = 0;
     let mut tagged = 0;
@@ -385,16 +389,19 @@ fn source_census(lights: &[GpuLight], attempted: u32, interior: bool, linked: Op
             continue;
         }
         support[i / 32] |= 1 << (i % 32);
+        payloads.push(bytemuck::cast(*l));
         *by_kind.entry(l.kind).or_default() += 1;
         linked_support += usize::from(clustered);
         tagged += usize::from(l.pad < -500.);
         shadowed += usize::from(l.pad >= 1.);
     }
     let eligible: usize = by_kind.values().sum();
+    payloads.sort_unstable();
     Ok(json!({
         "attempted":attempted, "capacity":LIMIT, "kept":lights.len(),
         "overflow":attempted as usize - lights.len(),
         "eligible":eligible, "eligible_by_kind":by_kind, "eligible_words":support,
+        "eligible_payload_sha256":eo_assets::glb::sha256_hex(bytemuck::cast_slice(&payloads)),
         "with_floor":tagged, "with_atlas_slot":shadowed,
         "clustered_eligible":linked.map(|_| linked_support),
         "unclustered_eligible":linked.map(|_| eligible - linked_support),
@@ -557,6 +564,23 @@ fn compact_views(data: &mut Vec<u8>, frames: usize, seed: u32, size: [u32; 4], n
 mod tests {
     use super::*;
     const SIZE: [u32; 4] = [960, 540, 1920, 1080];
+
+    #[test]
+    fn direct_capture_matches_only_the_same_eligible_light_records() {
+        let a = GpuLight { kind: 0, intensity: 1., range: 2., ..Default::default() };
+        let b = GpuLight { pos: [0., 1., 2.], ..a };
+        let id = |rows: &[GpuLight]| {
+            source_census(rows, rows.len() as u32, false, None).unwrap()["eligible_payload_sha256"].clone()
+        };
+        assert_eq!(id(&[a]), json!(eo_assets::glb::sha256_hex(bytemuck::bytes_of(&a))));
+        assert_eq!(id(&[a, b]), id(&[b, GpuLight { intensity: 0., ..a }, a]));
+        assert_ne!(id(&[a, b]), id(&[a, a]));
+        assert_ne!(id(&[a, b]), id(&[a, b, b]));
+        for changed in [GpuLight { pad: -1010., ..b }, GpuLight { pad: 2., ..b },
+                        GpuLight { intensity: 2., ..b }, GpuLight { color: [1.; 3], ..b }] {
+            assert_ne!(id(&[a, b]), id(&[a, changed]));
+        }
+    }
 
     #[test]
     fn direct_capture_accounts_for_slot_owners_and_overflow() {
