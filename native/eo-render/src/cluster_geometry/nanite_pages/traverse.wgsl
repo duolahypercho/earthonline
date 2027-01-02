@@ -100,7 +100,7 @@ fn seed_frontier(@builtin(global_invocation_id) thread: vec3u,
             let c = clusters[id];
             if (c.coarse_count == 0u) { continue; }
             if (routes[c.object_id] < 2u) {
-                reject_candidate(id, REJECT_ROUTE);
+                reject_inactive(id);
             } else if (outside_clip(c)) {
                 // An internal node can prune the whole branch before any
                 // leaf is visited. Never leave the other list's inactive
@@ -121,7 +121,7 @@ fn seed_frontier(@builtin(global_invocation_id) thread: vec3u,
             if (routes[clusters[id].object_id] >= 2u) {
                 enqueue_cluster(id);
             } else {
-                reject_candidate(id, REJECT_ROUTE);
+                reject_inactive(id);
             }
         }
     }

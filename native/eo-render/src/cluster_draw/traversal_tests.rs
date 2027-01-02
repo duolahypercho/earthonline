@@ -8,6 +8,29 @@ use crate::cluster_geometry::{MISSING, PageReport, nanite_pages::triangles};
 use crate::scene::GpuObject;
 
 #[test]
+fn nanite_frontier_route_reads_end_at_root_selection() {
+    use wgpu::naga::{front::wgsl, valid};
+    for raster in [false, true] {
+        let src = selection_source(true, true, true, raster);
+        let m = wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        // The seed group has a route buffer. Neither ping-pong group has
+        // one. Reflect reachable resources so changes in helpers count too.
+        let (routes, _) = m.global_variables.iter()
+            .find(|(_, v)| v.binding.as_ref().is_some_and(|b| b.group == 0 && b.binding == 4))
+            .unwrap();
+        let reads = |name| {
+            let entry = m.entry_points.iter().position(|e| e.name == name).unwrap();
+            !info.get_entry_point(entry)[routes].is_empty()
+        };
+        assert!(reads("seed_frontier"));
+        assert!(!reads("walk_frontier"));
+    }
+}
+
+#[test]
 fn nanite_native_sparse_frontiers_and_compressed_draws() {
     let opts = crate::GpuOptions::default();
     let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {

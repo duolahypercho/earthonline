@@ -71,23 +71,27 @@ fn reject_candidate(id: u32, reason: u32) {
     let stride = projection.sample_info.x;
     if (stride != 0u && id % stride == 0u) {
         let row = projection.sample_info.y + 2u * (id / stride);
-        // One clear covers the early and late culls. A route reset for
-        // the second pass must not erase the first pass's actual result.
-        if (reason == REJECT_ROUTE) {
-            let prior = atomicLoad(&feedback[row]);
-            if (prior != 0u && prior != REJECT_ROUTE) { return; }
-            // A deferred early parent can be rejected by the late depth test.
-            // Reuse the projected-error word only on inactive candidate rows.
-            var cause = 0u;
-            if (!UNCULLED && (projection.page_and_cull & (1u << 20u)) != 0u) {
-                let owner = clusters[id].object_id;
-                let word = routes[arrayLength(&routes) - 1u - owner / 8u];
-                cause = (word >> ((owner % 8u) * 4u)) & 15u;
-            }
-            atomicStore(&feedback[row + 1u], cause);
-        }
         atomicStore(&feedback[row], reason);
     }
+}
+
+// Only selection and root seeding read object routes. A queued node
+// already passed that check. Keep routes out of walk_frontier's layout.
+fn reject_inactive(id: u32) {
+    let stride = projection.sample_info.x;
+    if (stride == 0u || id % stride != 0u) { return; }
+    let row = projection.sample_info.y + 2u * (id / stride);
+    // A late route reset must not erase an early visibility decision.
+    let prior = atomicLoad(&feedback[row]);
+    if (prior != 0u && prior != REJECT_ROUTE) { return; }
+    var cause = 0u;
+    if (!UNCULLED && (projection.page_and_cull & (1u << 20u)) != 0u) {
+        let owner = clusters[id].object_id;
+        let word = routes[arrayLength(&routes) - 1u - owner / 8u];
+        cause = (word >> ((owner % 8u) * 4u)) & 15u;
+    }
+    atomicStore(&feedback[row + 1u], cause);
+    atomicStore(&feedback[row], REJECT_ROUTE);
 }
 
 fn outside_clip(c: Cluster) -> bool {
@@ -110,7 +114,7 @@ fn select_range(id: u32, share_source: bool, generated: u32) -> vec4u {
     let c = clusters[id];
     if (c.coarse_count == 0u) { return vec4u(0u); } // unused streaming bank
     let route = routes[c.object_id];
-    if (route < 2u) { reject_candidate(id, REJECT_ROUTE); return vec4u(0u); }
+    if (route < 2u) { reject_inactive(id); return vec4u(0u); }
     let source_count = select(max(c.fine_count, c.coarse_count), c.source_or_cone, c.children != 0u);
     if (id >= projection.sample_info.z && c.parent == 0u && (objects[c.object_id].kind & 255u) == 5u) {
         // Full camera draw cost of this visible parent, before submesh culling.
