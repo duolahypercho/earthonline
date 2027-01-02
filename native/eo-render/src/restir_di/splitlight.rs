@@ -183,6 +183,17 @@ fn frames() -> Vec<Frame> {
             lamps.reverse();
         }
     }
+    // A single bright green lamp fits the leading bin. The other 64
+    // all tie in a dimmer bin. Keeping just the brightest bin would
+    // erase the entire red residual, even though all 65 lights reach
+    // every receiver. Check the same analytic RGB in both upload orders.
+    let mut mixed = vec![GpuLight { intensity: 4., ..red }; 64];
+    mixed.extend([green, short]);
+    for _ in 0..2 {
+        frames.push(Frame { case: Case::Dense, name: "mixed power overflow", lamps: mixed.clone(),
+            eye_z: 0., blocker: false, tied: false });
+        mixed.reverse();
+    }
     // The same emitter moves left to right across the fixed triangle at
     // half distance. The middle pair must be black on the first frame.
     // Then switch emitters, turn the supply off, remove it and restore it.

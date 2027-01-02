@@ -706,7 +706,7 @@ fn restir_initial(
                 }
                 let slot = atomicAdd(&rdi_tile_count, 1u);
                 if (slot < RDI_TILE_MAX_LIGHTS) { rdi_tile_lights[slot] = l_idx; }
-                if (n_lights > RDI_TILE_MAX_LIGHTS) {
+                if (!RDI_SPLIT_DIRECT && n_lights > RDI_TILE_MAX_LIGHTS) {
                     hits |= 1u << (l_idx / 64u);
                     atomicAdd(&rdi_tile_hist[rdi_tile_bin(li, tile_mid)], 1u);
                 }
@@ -715,10 +715,12 @@ fn restir_initial(
     }
     workgroupBarrier();
     if (tid == 0u) {
-        // A list that fits is ready. If even the brightest bin overflows,
-        // keep the full count so sampling falls back to the scene roster.
+        // Split direct integrates the leading lamp and samples the whole
+        // residual. A brightness cut would erase every dimmer contribution.
+        // Retain the overflow count so rdi_split_draw uses the scene roster.
+        // The ordinary sampler also falls back if the brightest bin overflows.
         var cut = 64u;
-        if (atomicLoad(&rdi_tile_count) > RDI_TILE_MAX_LIGHTS) {
+        if (!RDI_SPLIT_DIRECT && atomicLoad(&rdi_tile_count) > RDI_TILE_MAX_LIGHTS) {
             var cum = 0u;
             for (var b = 0u; b < 64u; b++) {
                 let v = atomicLoad(&rdi_tile_hist[b]);
