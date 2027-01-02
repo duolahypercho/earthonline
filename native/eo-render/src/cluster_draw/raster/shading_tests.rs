@@ -357,6 +357,12 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
     tagged[2] = u32::MAX;
     tagged[3] = 0x8000_0080;
     write(&raster.material_words, &tagged);
+    // An old mask owner cannot receive the adaptive pixels. Rebind
+    // the first slot to a patch ahead of two retained mask rows.
+    let mut stream = Streamed::from_slots(&SLOTS, words.len(), &objects, &materials);
+    stream.cutout_rows = vec![1, 2];
+    stream.patch_rows = vec![[3, 71]];
+    let first_face = objects.len() as u32 + 2 + 128 * SLOTS.iter().filter(|s| s[0] < 3).count() as u32;
     for (count, diagnostics, total, shortened) in [
         (31, true, 0, 0),
         (32, true, 3, 3),
@@ -378,6 +384,14 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
         }
         expected.feedback[WORD + 12] = u32::from(diagnostics);
         expected.feedback[WORD + 27..ROW_COUNTS].copy_from_slice(&[total, shortened]);
+        if count == 32 {
+            check("stale mask", &hits, UNLIMITED, &expected, diagnostics);
+            shading.publish(&ctx.queue, &[[3, 4 | 256, first_face, stream.material_offset(3, 71)]]);
+            for (dst, words) in outputs.iter().zip(initial.words()) {
+                write(dst, words);
+            }
+        }
+        expected.feedback[ROW_COUNTS] = total;
         check("adaptive winners", &hits, UNLIMITED, &expected, diagnostics);
     }
 }

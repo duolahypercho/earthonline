@@ -190,8 +190,10 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
                 let header = material_words[4u * hit.x + 3u];
                 if ((header & 0x80000000u) != 0u) {
                     atomicAdd(&feedback[info.count_word + 27u], 1u);
-                    if (owner.w != 0u && (record.w & 0x80000000u) == 0u) {
-                        atomicAdd(&feedback[arrayLength(&feedback) - owner.w], 1u);
+                    // Patch and cutout offsets share an optional suffix. A mask
+                    // row must never receive a hit from an opaque patch.
+                    if ((owner.w & 0x80000000u) != 0u && opaque) {
+                        atomicAdd(&feedback[arrayLength(&feedback) - (owner.w & 0x7fffffffu)], 1u);
                     }
                     if (slots[cmd] / 3u < (header & 0x7fffffffu)) {
                         atomicAdd(&feedback[info.count_word + 28u], 1u);
@@ -201,7 +203,7 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
                     atomicAdd(&feedback[info.scene.z + 6u], 1u);
                     // A compact static row can own several slots and faces.
                     // Only this camera diagnostic sees the optional suffix.
-                    if (owner.w != 0u) {
+                    if (owner.w != 0u && (owner.w & 0x80000000u) == 0u) {
                         atomicAdd(&feedback[arrayLength(&feedback) - owner.w], 1u);
                     }
                 } else if (tiny) {

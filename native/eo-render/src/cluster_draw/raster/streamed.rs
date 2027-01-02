@@ -61,7 +61,7 @@ impl Streamed {
         let mask = self.cutout_offset(row);
         if mask != 0 { return mask; }
         self.patch_rows.binary_search(&[row, material])
-            .map_or(0, |i| (self.cutout_rows.len() + self.patch_rows.len() - i) as u32)
+            .map_or(0, |i| 0x8000_0000 | (self.cutout_rows.len() + self.patch_rows.len() - i) as u32)
     }
 
     pub(super) fn new(slots: &[[u32; 4]], words: &[u32], init: &RendererInit<'_>) -> Self {
