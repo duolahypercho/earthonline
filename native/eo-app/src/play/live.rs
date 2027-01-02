@@ -1209,6 +1209,12 @@ impl Session {
                     }
                 }
             }
+            // The panel is built immediately after begin. Retire the previous
+            // sample before drawing the first frame after an editor action.
+            self.diagnostics.invalidate_features(
+                self.scene.values.get("panel").is_some_and(|page| page.as_str() == Some("Technology")),
+                self.scene.edit_revision,
+            );
             let levels = ["master", "music"].map(|k| self.scene.values[k].as_f64().unwrap() as f32);
             audio.live_mix(Some(levels));
         }

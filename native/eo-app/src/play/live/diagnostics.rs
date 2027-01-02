@@ -604,8 +604,10 @@ impl Diagnostics {
         }
     }
 
-    fn invalidate_features(&mut self, inspect: bool, revision: u64) {
-        if !inspect || self.feature_source.is_some_and(|(_, old)| old != revision) {
+    pub(super) fn invalidate_features(&mut self, inspect: bool, edit_revision: u64) {
+        // The displayed revision includes automatic clock ticks. Only a
+        // later edit can invalidate the survey between scheduled samples.
+        if !inspect || self.feature_source.is_some_and(|(_, sampled)| sampled < edit_revision) {
             // Preserve the survey cadence during a drag. Show Pending until
             // the next survey instead of attributing the old frame to the edit.
             self.feature_source = None;
@@ -621,7 +623,6 @@ impl Diagnostics {
         revision: u64,
     ) {
         self.observe(stats);
-        self.invalidate_features(inspect, revision);
         if inspect
             && self
                 .last_features
@@ -801,6 +802,33 @@ fn engine_dock_keeps_lifetime_counts_separate_and_invalidates_stale_surveys() {
     d.feature_source = Some((21,9));
     d.invalidate_features(false, 9);
     assert_eq!(d.features()[0].value, "Pending");
+}
+
+#[test]
+fn engine_dock_keeps_the_sample_revision_during_smooth_time_but_retires_edits() {
+    let field = |key: &str, value| Patch::from([(key.to_owned(), value)]);
+    let mut scene = Scene::new("clock".into());
+    scene.sync_fields(field("hour", json!(9.0)));
+    scene.apply("player.ui", &scene.revision(), &field("panel", json!("Technology"))).unwrap();
+    scene.sync_fields(field("hour", json!(9.1)));
+    let sampled = scene.version;
+    assert!(scene.edit_revision < sampled);
+    let mut d = Diagnostics::default();
+    d.feature_source = Some((42, sampled));
+    d.last_features = Some(Instant::now());
+
+    for hour in [9.2, 9.3] {
+        scene.sync_fields(field("hour", json!(hour)));
+        assert!(scene.version > sampled);
+        d.invalidate_features(true, scene.edit_revision);
+        assert_eq!(d.features()[0].value, format!("#42 · r{sampled}"));
+    }
+    for patch in [field("hour", json!(16.0)), field("fov", json!(65.0))] {
+        scene.apply("player", &scene.revision(), &patch).unwrap();
+        d.invalidate_features(true, scene.edit_revision);
+        assert_eq!(d.features()[0].value, "Pending");
+        d.feature_source = Some((43, scene.version));
+    }
 }
 
 #[test]
