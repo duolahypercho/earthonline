@@ -748,6 +748,12 @@ def di_motion_fixture(folder, history):
 
 class EditorLampReceipts(unittest.TestCase):
     def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.make_series(self.root, False)
+
+    def make_series(self, root, history):
         from unittest.mock import patch
         from earth_perf import lamp_series, proof
         if __package__:
@@ -755,23 +761,21 @@ class EditorLampReceipts(unittest.TestCase):
         else:
             import test_lamp_series as wire
 
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        (self.root / "capture").mkdir()
-        grid = self.root / "capture/light-grid.json"
+        grid = root / "capture/light-grid.json"
+        grid.parent.mkdir(parents=True)
         save(grid, proof.CLIP_LIGHT_GRID)
         plan = wire.plan()
         plan["steps"].insert(2, dict(plan["steps"][0], action="move", lamp_position=[0, 4, 3]))
         args = ("--play --devlogs --scene-light-capture --light-samples --restir-di "
                 "--restir-ordered-proposals --restir-final-visibility --restir-split-direct "
-                "--lamp-pick-fresh --no-lamp-shadow-history").split()
-        save(self.root / "inputs.json", dict(editor_check=True, args=args, commits={"app": "a"*40},
+                "--lamp-pick-fresh --no-smooth-time").split()
+        args.append("--lamp-shadow-history" if history else "--no-lamp-shadow-history")
+        save(root / "inputs.json", dict(editor_check=True, args=args, commits={"app": "a"*40},
              lamp_series=plan, clip_light_grid=dict(path="capture/light-grid.json", sha256=check.digest(grid.read_bytes()))))
-        editor = wire.Editor(False)
+        editor = wire.Editor(history)
         with patch.object(lamp_series.game, "request", editor.request):
-            lamp_series.inspect(self.root / "live", self.root)
-        self.path = self.root / "lamp-series.json"
+            lamp_series.inspect(root / "live", root)
+        return root / "lamp-series.json"
 
     def test_matching_cell_needs_the_same_receiver_pose_and_surface(self):
         def verify():
@@ -806,6 +810,163 @@ class EditorLampReceipts(unittest.TestCase):
                 feet=person["position"] if person else None, point_range=lamp["position"]+[lamp["range"]] if on else None,
                 source_slot=10 if on else None, receivers=rows)
             frame["restir_receivers"]["fog"] = dict(owner="atmosphere", active=True, fallback_reason=None)
+            frame["restir_receivers"]["history_validation"] = "fresh_shadow_share" if run["history"] else "fresh_only"
+            if not run["history"]:
+                for tap in samples["di_clip"]["taps"]:
+                    tap["raw"][3] = -2 if tap["ranks"] else -1
+
+    def paired(self):
+        history = self.make_series(self.root / "history", True)
+        replace(self.path, self.stage_record)
+
+        def carried(run):
+            self.stage_record(run)
+            # Two draws elapse between captures. One predecessor is legal
+            # after moving the lamp, even when it comes back to the same cell.
+            frame = run["frames"][2]
+            frame["restir_receivers"]["shadow_history_input"] = True
+            di = frame["light_samples"]["di_clip"]
+            di["history_input"] = True
+            di["sources"]["0"]["matches_previous"] = True
+            di["taps"][0].update(carried=[.5, .5, 1, 1], kept=[.75, .75, 2, 1], resolved=[.75, 0, 0, 1])
+            frame["light_samples"]["layers"]["restir_diffuse"]["patches"][0]["rgba"] = [.75, 0, 0, 1]
+
+        replace(history, carried)
+        return history, lambda: check.verify_lamp_series(history.parent, self.root)
+
+    def test_paired_portal_measures_current_reference_carry_and_isolated_loss(self):
+        _, verify = self.paired()
+        result = verify()
+        self.assertEqual((result["state"], result["gaps"]), ("observed", []))
+        self.assertEqual(result["paired_portal"], dict(people=True, fog=True, hero_skin=False, strands=False))
+        before, on, shifted, walk, off, removed, restored = result["steps"]
+        self.assertIsNone(before["resolved_vs_raw"])
+        self.assertEqual([r["counts"]["matched"] for r in (on, shifted, walk)], [1, 1, 1])
+        self.assertEqual(shifted["elapsed_draws"], 2)
+        self.assertEqual(shifted["counts"]["carried"], 1)
+        self.assertEqual(shifted["current_vs_raw"]["peak_absolute"], 0)
+        self.assertAlmostEqual(shifted["resolved_vs_raw"]["mean_signed"], -.25 * check.LW[0])
+        self.assertEqual([r["counts"]["cleared"] for r in (off, removed, restored)], [1, 1, 1])
+
+    def test_paired_rejects_wrong_control_release_plan_camera_and_other_edits(self):
+        history, verify = self.paired()
+        with self.assertRaisesRegex(ValueError, "explicit history"):
+            check.verify_lamp_series(self.root, history.parent)
+        inputs = self.root / "inputs.json"
+        original = inputs.read_bytes()
+        for edit in [lambda r: r["args"].append("--no-lamp-shadow-history"),
+                     lambda r: r["args"].insert(0, "--lamp-shadow-history"),
+                     lambda r: r["args"].append("--weather"),
+                     lambda r: r["commits"].update(app="b"*40),
+                     lambda r: r["lamp_series"].update(relative_height=False)]:
+            inputs.write_bytes(original)
+            replace(inputs, edit)
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                verify()
+        inputs.write_bytes(original)
+        settings = self.root / "settings.json"
+        save(settings, {"sky": 1})
+        with self.assertRaisesRegex(ValueError, "settings"):
+            verify()
+        settings.unlink()
+        old = self.path.read_bytes()
+        for edit in [lambda row: row["camera"].update(fov_y_deg=49),
+                     lambda row: row["values"]["light.existing"].update(range=9),
+                     lambda row: row["restir_receivers"].update(history_validation="fresh_shadow_share")]:
+            self.path.write_bytes(old)
+            replace(self.path, lambda r: [edit(row) for row in r["frames"]])
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                verify()
+
+    def test_paired_rejects_carry_predating_edit_and_stale_share_after_reset(self):
+        history, verify = self.paired()
+        original = history.read_bytes()
+        for step, update, reason in [
+                (2, dict(carried=[1, 1, 2, 1], kept=[1, 1, 3, 1]), "predates"),
+                (1, dict(kept=[0, 0, 1, 1]), "stale shadow share"),
+                (2, dict(raw=[1, 0, 0, 3], kept=[.5, .5, 1, 512]), "stale shadow share"),
+                (3, dict(carried=[1, 1, 1, 1]), "changed source"),
+                (4, dict(kept=[1, 1, 1, 1]), "without support"),
+                (5, dict(carried=[1, 1, 1, 1]), "without support")]:
+            history.write_bytes(original)
+            replace(history, lambda r: r["frames"][step]["light_samples"]["di_clip"]["taps"][0].update(update))
+            with self.subTest(step=step), self.assertRaisesRegex(ValueError, reason):
+                verify()
+
+    def test_mover_hold_carries_a_predecessor_but_discards_its_shadow(self):
+        history, verify = self.paired()
+        replace(history, lambda r: r["frames"][2]["light_samples"]["di_clip"]["taps"][0].update(
+            raw=[1, 0, 0, 3], kept=[1, 1, 1, 512]))
+        result = verify()
+        counts = result["steps"][2]["counts"]
+        self.assertEqual((counts["mover_hits"], counts["carried"], counts["retained"]), (1, 1, 0))
+        self.assertIn("no_matched_lamp_retained", result["gaps"])
+
+    def test_missing_receiver_measurement_is_not_an_actor_proof(self):
+        _, verify = self.paired()
+        replace(self.path, lambda r: r["frames"][3]["light_samples"].pop("lamp_receivers"))
+        result = verify()
+        self.assertEqual(result["state"], "partial")
+        self.assertIn("03-move_missing_receivers", result["gaps"])
+
+    def test_changed_surface_source_or_dispatch_never_contributes_paired_error(self):
+        _, verify = self.paired()
+        original = self.path.read_bytes()
+        for change in [lambda d: d["sources"]["0"]["words"].__setitem__(3, 0x40000000),
+                       lambda d: d["taps"][0].update(surface=[0, 1, 0, 7]),
+                       lambda d: d["taps"][0].update(free=[2, 0, 0])]:
+            self.path.write_bytes(original)
+            replace(self.path, lambda r: change(r["frames"][2]["light_samples"]["di_clip"]))
+            result = verify()
+            self.assertEqual(result["state"], "partial")
+            self.assertIn("no_matched_lamp_retained", result["gaps"])
+            self.assertIsNone(result["steps"][2]["resolved_vs_raw"])
+        self.path.write_bytes(original)
+
+        def shift(run):
+            for row in run["frames"]:
+                row["restir_receivers"]["dispatch"] += 1
+                row["light_samples"]["di_clip"]["dispatch"] += 1
+
+        replace(self.path, shift)
+        result = verify()
+        self.assertFalse(any(row["counts"]["matched"] for row in result["steps"]))
+        self.assertIn("01-on_unmatched_dispatch_or_edit_interval", result["gaps"])
+
+    def test_empty_fresh_reference_does_not_borrow_a_neighbors_light(self):
+        _, verify = self.paired()
+
+        def leak(run):
+            samples = run["frames"][4]["light_samples"]
+            samples["di_clip"]["taps"][0]["resolved"][0] = .25
+            samples["layers"]["restir_diffuse"]["patches"][0]["rgba"][0] = .25
+
+        replace(self.path, leak)
+        with self.assertRaisesRegex(ValueError, "invalid fresh reference support"):
+            verify()
+
+    def test_other_lamp_is_not_an_isolated_clearing_and_changed_gate_is_partial(self):
+        history, verify = self.paired()
+
+        def unrelated(run):
+            import copy
+            src = copy.deepcopy(run["frames"][1]["light_samples"])
+            off = run["frames"][4]["light_samples"]
+            for key in ("sources", "attempted", "taps"):
+                off["di_clip"][key] = src["di_clip"][key]
+            off["di_clip"]["sources"]["0"]["words"][0] = 0x41100000
+            off["layers"] = src["layers"]
+
+        for path in (history, self.path):
+            replace(path, unrelated)
+        replace(self.path, lambda r: r["frames"][2]["light_samples"]["lamp_receivers"]["receivers"]["people"].update(
+            state="admitted_dark", blocked=0, admitted=2))
+        result = verify()
+        self.assertEqual(result["steps"][4]["counts"]["other_support"], 1)
+        self.assertIn("04-off_no_isolated_loss", result["gaps"])
+        self.assertIn("02-move_receiver_response_changed", result["gaps"])
+        self.assertIn("no_paired_actor_portal_control", result["gaps"])
+        self.assertFalse(result["paired_portal"]["people"])
 
     def test_live_draw_and_groom_must_belong_to_the_actual_staged_person(self):
         target = dict(position=[1,2,3], asset="person/10-actor", phase=.25, live_pose=True)

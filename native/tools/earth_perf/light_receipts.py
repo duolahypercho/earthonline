@@ -8,7 +8,8 @@ Use --clip-check for native keyed --play-look --clip reports and --against
 for the same camera sequence with virtual shadow maps explicitly disabled.
 Use --di-clip-check to compare fresh-pick shadow history against the corresponding
 history-off clip at the same shadow-map setting.
-Use --lamp-series to check matched poses and sampled cells in a native editor lamp sequence.
+Use --lamp-series to check a native editor lamp sequence. Add --against
+HISTORY_OFF_REPORT to pair two runs with the same staged actor and lamp edits.
 The command reads the original reports without modifying them and emits JSON.
 """
 import argparse
@@ -19,6 +20,7 @@ import math
 from pathlib import Path
 import struct
 import sys
+from typing import NamedTuple
 
 # proof.light_plan fixes this layout from models.rs on the release path.
 UV = [[0.5, 0.5], [0.5, 0.75], [0.25, 0.75], [0.75, 0.75]]
@@ -1092,7 +1094,7 @@ def motion_tap(d, tap, sources, gaps):
             or (not ranks and tap["surface"] == [0, 1, 0, -1]), "invalid DI receiver surface")
     def luma(v):
         return sum(a*b for a, b in zip(LW, v))
-    sample = dict(surface=tap["surface"], cell=tap["cell"], lamps=[sources[r] for r in ranks],
+    sample = dict(surface=tap["surface"], cell=tap["cell"], ranks=ranks, lamps=[sources[r] for r in ranks],
                   free=free, output=luma(result), supported=bool(ranks))
     if not d["history"]:
         require("kept" not in tap and "carried" not in tap and (ranks or not any(raw[:3])),
@@ -1102,23 +1104,23 @@ def motion_tap(d, tap, sources, gaps):
     if not ranks:
         require(not any(carried + kept + raw + result[:3]), "history or light without support")
         return dict(sample, current=0, age=0, carry=0, moved=False)
+    old = motion_hold(carried[3], ranks)
+    cap = 64 if d["top"] else 16
+    require(all(0 <= x <= 1 for x in carried[:2]) and 0 <= carried[2] <= cap, "invalid carried share")
+    if not d["history_input"] or not all(d["sources"][str(r)]["matches_previous"] for r in ranks):
+        require(not any(carried[:3]) and old == 0, "history crossed a cut or changed source")
     if not any(raw[:3]):
         require(not any(kept + result[:3]), "stale history under incident precision floor")
         gaps.add("incident_underflow")
-        return dict(sample, current=0, age=0, carry=0, moved=False)
+        return dict(sample, current=0, age=0, carry=carried[2], moved=False)
     moved = raw[3] >= 1.5
     share = raw[3] - (2 if moved else 0)
-    old = motion_hold(carried[3], ranks)
     hold = motion_hold(kept[3], ranks)
-    cap = 64 if d["top"] else 16
-    require(0 <= share <= 1 and all(0 <= x <= 1 for x in carried[:2]+kept[:2])
-            and 0 <= carried[2] <= cap and 1 <= kept[2] <= cap
+    require(0 <= share <= 1 and all(0 <= x <= 1 for x in kept[:2]) and 1 <= kept[2] <= cap
             and hold in (max(0, old-1), 9) and (not moved or hold == 9)
             and (not hold or kept[2] == 1), "invalid shadow history or mover lifetime")
-    if not d["history_input"] or not all(d["sources"][str(r)]["matches_previous"] for r in ranks):
-        require(not any(carried[:3]) and old == 0, "history crossed a cut or changed source")
-    if carried[2] == 0:
-        require(kept[2] == 1, "new support inherited age")
+    if carried[2] == 0 or hold:
+        require(kept[2] == 1 and kept[:2] == [share, share], "reset inherited age or stale shadow share")
     return dict(sample, current=luma(raw)*share, age=kept[2], carry=carried[2], moved=moved,
                 filtered_share=kept[0], current_share=share)
 
@@ -1196,6 +1198,18 @@ def motion_run(folder, spec, commit, vsm, history, gaps):
     return frames, context
 
 
+def error_stats(values):
+    if not values:
+        return None
+    return dict(count=len(values), mean_signed=sum(values)/len(values),
+                mean_absolute=sum(map(abs, values))/len(values), peak_absolute=max(map(abs, values)))
+
+
+def motion_errors(current, delta, bilateral):
+    return dict(current_vs_raw=error_stats(current), resolved_vs_raw=error_stats(delta),
+                resolved_vs_bilateral=error_stats(bilateral))
+
+
 def motion_metrics(rows, reference, gaps):
     totals = dict(measured=0, supported=0, carried=0, mover_hits=0, zero_share=0, arrivals=0, losses=0,
                   lead_changes=0, changed_inputs=0, matched=0, positive=0)
@@ -1248,13 +1262,7 @@ def motion_metrics(rows, reference, gaps):
         gaps.add("unmatched_inputs")
     if not steps:
         gaps.add("no_matched_adjacent_support")
-    def stats(values):
-        if not values:
-            return None
-        return dict(count=len(values), mean_signed=sum(values)/len(values),
-                    mean_absolute=sum(map(abs, values))/len(values), peak_absolute=max(map(abs, values)))
-    return dict(counts=totals, current_vs_raw=stats(current), resolved_vs_raw=stats(delta),
-                resolved_vs_bilateral=stats(bilateral), adjacent_error_change=stats(steps))
+    return dict(counts=totals, **motion_errors(current, delta, bilateral), adjacent_error_change=error_stats(steps))
 
 
 def verify_motion(folder, against=None):
@@ -1413,10 +1421,16 @@ def lamp_comparison(frames):
     return result
 
 
-def verify_lamp_series(folder, against=None):
+class LampRun(NamedTuple):
+    report: dict
+    inputs: dict
+    run: dict
+    samples: list
+
+
+def lamp_run(folder):
     """Recheck staged light, actor and native frame before comparing sampled cells."""
     from . import editor_proof, lamp_series, lumen_receipts
-    require(not against, "Use one lamp series with internal controls")
     root = Path(folder)
     inputs = json.loads((root / "inputs.json").read_bytes())
     run = json.loads((root / "lamp-series.json").read_bytes())
@@ -1447,7 +1461,7 @@ def verify_lamp_series(folder, against=None):
     session = baseline["revision"].rsplit("-", 1)[0]
     values = {k: v for k, v in baseline["values"].items() if k != lamp_series.RECEIVER}
     require(key not in values, "Lamp present before first edit")
-    gaps, captures = set(), []
+    gaps, captures, samples = set(), [], []
     previous = None
     for i, (action, patch) in enumerate(lamp_series.patches(plan, asset, key)):
         row, edit = rows[i], edits[i]
@@ -1476,6 +1490,7 @@ def verify_lamp_series(folder, against=None):
         require(count(serial) and serial > 0 and step > 0 and row["light_samples"]["di_clip"]["state"] == "measured",
                 "Missing current light sample")
         previous = motion_frame(row, lamp_series.SIZE, history, previous, step, gaps, uv=grid)
+        samples.append(previous)
         sample = dict(action=action, light_samples=row["light_samples"])
         lamp_series.lamp_support(sample, plan, i, gaps)
         require(all(row[k] == sample[k] for k in ("lamp_position", "sampled_ranks_at_position",
@@ -1496,11 +1511,154 @@ def verify_lamp_series(folder, against=None):
                              actor=lamp_actor(row, values.get(lamp_series.RECEIVER), run.get("asset_details")),
                              stages=lamp_stages(row, values.get(key), values.get(lamp_series.RECEIVER))))
     require(sorted(gaps) == run["gaps"], "Lamp evidence gaps differ")
-    return dict(commit=commits[0], asset=asset, camera=camera, frames=captures, gaps=sorted(gaps),
-                comparison=lamp_comparison(captures),
-                scope="Raw DI can include other lamps. Receiver counts cover shader evaluations near the staged "
-                      "feet before blending. A live claim and encoded draw establish an actor in this submission. "
-                      "A winning pixel, per-fragment mesh identity and physical door state remain unverified.")
+    report = dict(commit=commits[0], asset=asset, camera=camera, frames=captures, gaps=sorted(gaps),
+                  comparison=lamp_comparison(captures),
+                  scope="Raw DI can include other lamps. Receiver counts cover shader evaluations near the staged "
+                        "feet before blending. A live claim and encoded draw establish an actor in this submission. "
+                        "A winning pixel, per-fragment mesh identity and physical door state remain unverified.")
+    return LampRun(report, inputs, run, samples)
+
+
+def lamp_pair_plan(folder, data, history):
+    report, inputs, run, _ = data
+    args = inputs["args"]
+    switches = ("--lamp-shadow-history", "--no-lamp-shadow-history")
+    other = [a for a in args if a not in switches]
+    require(run["history"] is history and len(other) == len(args) - 1,
+            "Expected one explicit history-on switch and a history-off reference")
+    # An external settings layer is not copied for editor proofs.
+    require(flag(args, "smooth-time") is False and "--settings-layer" not in args,
+            "Lamp comparison needs fixed time and pinned settings")
+    settings = Path(folder) / "settings.json"
+    return (dict(inputs, commits=report["commit"], args=other),
+            digest(settings.read_bytes()) if settings.is_file() else None,
+            report["camera"], report["asset"], run["asset_details"], run["frames"][0]["player"])
+
+
+def lamp_pair_step(index, history, reference, previous_cells, gaps):
+    left, _, run, samples = history
+    right, _, control, controls = reference
+    frame, other = left["frames"][index], right["frames"][index]
+    row, ref = run["frames"][index], control["frames"][index]
+    di, fresh = samples[index], controls[index]
+    action = frame["action"]
+    name = f"{index:02d}-{action}"
+    # Agent and draw slots are local to a submission. Each was checked
+    # against its own feed in lamp_actor. Match the asset, pose and path.
+    require(row["values"] == ref["values"] and all(frame["actor"].get(k) == other["actor"].get(k)
+            for k in ("state", "model", "reason", "pose_status", "hero_skin", "strands")),
+            f"{name} unmatched staged actor or scene")
+    route, baseline = row["restir_receivers"], ref["restir_receivers"]
+    require(route["history_validation"] == "fresh_shadow_share" and baseline["history_validation"] == "fresh_only"
+            and route["source_list"] in ("sky_frame", "merged_dynamic")
+            and all(route.get(k) == baseline.get(k) for k in ("source_list", "top_shadows", "tube_shadows",
+                    "opaque", "people", "fog", "hair", "sources_suppressed", "sky_lights_enabled")),
+            f"{name} unmatched DI receiver routes")
+    # The native fresh bilateral control marks empty cells with -1 and
+    # supported cells with -2. A neighbour cannot light an empty cell.
+    require(all(t["raw"][3] == (-2 if t["ranks"] else -1) and (t["ranks"] or not any(t["resolved"][:3]))
+                for t in ref["light_samples"]["di_clip"]["taps"]), f"{name} invalid fresh reference support")
+    active = action in ("on", "move")
+    lane = "hero_skin" if history.inputs["lamp_series"].get("live_pose") else "people"
+    if any(f["stages"]["state"] != "recorded" for f in (frame, other)):
+        gaps.add(name + "_missing_receivers")
+    elif active and any(not f["stages"]["receivers"][lane]["visits"] for f in (frame, other)):
+        gaps.add(name + "_no_actor_evaluation")
+    elif any(frame["stages"]["receivers"][k]["state"] != other["stages"]["receivers"][k]["state"]
+             for k in LAMP_RECEIVERS):
+        gaps.add(name + "_receiver_response_changed")
+
+    # An edit has already been presented by the time the native image
+    # request arrives. A new lamp may have legitimate intervening history.
+    elapsed = di["serial"] - samples[index - 1]["serial"] if index else None
+    clocks = (di["dispatch"] == fresh["dispatch"] and di["parity"] == fresh["parity"]
+              and frame["frame"] - run["edits"][index]["presented_frame"]
+              == other["frame"] - control["edits"][index]["presented_frame"])
+    if not clocks:
+        gaps.add(name + "_unmatched_dispatch_or_edit_interval")
+    ranks, selected = frame["sampled_ranks"], other["sampled_ranks"]
+    changed = active and (action == "on" or struct.pack("<3f", *frame["lamp"]["position"])
+                          != struct.pack("<3f", *left["frames"][index-1]["lamp"]["position"]))
+    cells = {}
+    counts = dict(matched=0, changed_inputs=0, carried=0, retained=0, positive=0, mover_hits=0,
+                  cleared=0, other_support=0)
+    current, delta, bilateral = [], [], []
+    for i, (tap, raw) in enumerate(zip(di["taps"], fresh["taps"])):
+        if active:
+            staged = len(ranks) == 1 and ranks[0] in tap["ranks"]
+            counterpart = len(selected) == 1 and selected[0] in raw["ranks"]
+            if not staged and not counterpart:
+                continue
+            if staged and changed:
+                require(tap["carry"] <= elapsed - 1 and tap["age"] <= elapsed,
+                        f"{name} history predates staged lamp change")
+            valid = staged and counterpart
+        else:
+            if i not in previous_cells:
+                continue
+            valid = (tap["surface"] == previous_cells[i] and not ranks and not other["sampled_ranks"]
+                     and not row["sampled_ranks_at_prior_positions"] and not ref["sampled_ranks_at_prior_positions"])
+        if not clocks or not valid or any(tap[k] != raw[k] for k in ("cell", "surface", "ranks", "lamps", "free")):
+            counts["changed_inputs"] += 1
+            continue
+        counts["matched"] += 1
+        if active:
+            cells[i] = tap["surface"]
+            counts["carried"] += int(tap["carry"] > 0)
+            counts["retained"] += int(tap["age"] > 1)
+            counts["positive"] += int(tap["current"] > 0 and raw["current"] > 0)
+            counts["mover_hits"] += int(tap["moved"])
+        elif tap["supported"]:
+            counts["other_support"] += 1
+        else:
+            # motion_tap already checked zero raw, carried, kept and resolved RGB.
+            counts["cleared"] += 1
+        current.append(tap["current"] - raw["current"])
+        delta.append(tap["output"] - raw["current"])
+        bilateral.append(tap["output"] - raw["output"])
+    if counts["changed_inputs"]:
+        gaps.add(name + "_unmatched_inputs")
+    if active and not cells:
+        gaps.add(name + "_no_matched_staged_cells")
+    if action in ("off", "remove") and not counts["cleared"]:
+        gaps.add(name + "_no_isolated_loss")
+    return dict(step=index, action=action, counts=counts, dispatch=di["dispatch"], reference_dispatch=fresh["dispatch"],
+                elapsed_draws=elapsed, **motion_errors(current, delta, bilateral)), cells if active else previous_cells
+
+
+def verify_lamp_series(folder, against=None):
+    history = lamp_run(folder)
+    if against is None:
+        return history.report
+    reference = lamp_run(against)
+    require(lamp_pair_plan(folder, history, True) == lamp_pair_plan(against, reference, False),
+            "Unmatched lamp release, settings, plan, asset or camera")
+    require(history.run["actor"] != reference.run["actor"], "Reused editor actor across independent lamp runs")
+    left, right = history.report, reference.report
+    gaps = set(left["gaps"] + right["gaps"])
+    steps, cells = [], {}
+    for i in range(len(left["frames"])):
+        step, cells = lamp_pair_step(i, history, reference, cells, gaps)
+        steps.append(step)
+    for key in ("retained", "positive"):
+        if not any(s["counts"][key] for s in steps):
+            gaps.add("no_matched_lamp_" + key)
+
+    # Static portal controls must agree at the same positions on both runs.
+    portal = {}
+    for lane, response in left["comparison"].items():
+        other = right["comparison"][lane]
+        portal[lane] = response == other and response["positive_and_blocked"]
+    if len(left["comparison"]["people"]["positions"]) > 1:
+        lane = "hero_skin" if history.inputs["lamp_series"].get("live_pose") else "people"
+        if not portal[lane]:
+            gaps.add("no_paired_actor_portal_control")
+    return dict(state="partial" if gaps else "observed", gaps=sorted(gaps), commit=left["commit"],
+                steps=steps, paired_portal=portal, history=left, reference=right,
+                scope="Linear DI irradiance Y at matched staged-light cells and their last active locations after "
+                      "shutdown. Other contributors can remain. Zero-support history is checked per submission. "
+                      "Fixed UVs do not identify the actor or track it. Portal counters are separate observations. "
+                      "Unsampled draws and winning pixels remain unverified. No visual verdict.")
 
 
 def main(argv=None):
@@ -1510,7 +1668,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--atlas-check", action="store_true", help="check local shadow maps from editor captures")
     mode.add_argument("--clip-check", action="store_true", help="check VSM intervals in native play-look clips")
-    mode.add_argument("--lamp-series", action="store_true", help="check a private editor point lamp sequence")
+    mode.add_argument("--lamp-series", action="store_true", help="check editor lamps, optionally against history off")
     mode.add_argument("--di-clip-check", action="store_true", help="check ranked lamps and fresh shadow history")
     args = parser.parse_args(argv)
     try:
