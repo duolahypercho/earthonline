@@ -885,6 +885,7 @@
      "naip-planting": true,
      "name-sign-matte": true,
      "nanite-city": false,
+     "nanite-displacement": false,
      "nanite-foliage": false,
      "nanite-groves": false,
      "nanite-lod": false,
@@ -2856,6 +2857,7 @@
      "naip-planting": true,
      "name-sign-matte": true,
      "nanite-city": true,
+     "nanite-displacement": true,
      "nanite-foliage": true,
      "nanite-groves": true,
      "nanite-lod": true,
@@ -4602,6 +4604,7 @@
      "name-sign-matte": true,
      "name-tags": true,
      "nanite-city": false,
+     "nanite-displacement": false,
      "nanite-foliage": false,
      "nanite-groves": false,
      "nanite-lod": false,
@@ -6608,6 +6611,7 @@
      "naip-planting": true,
      "name-sign-matte": true,
      "nanite-city": true,
+     "nanite-displacement": true,
      "nanite-foliage": true,
      "nanite-groves": true,
      "nanite-lod": true,
@@ -8673,6 +8677,7 @@
      "naip-planting": true,
      "name-sign-matte": true,
      "nanite-city": true,
+     "nanite-displacement": true,
      "nanite-foliage": true,
      "nanite-groves": true,
      "nanite-lod": true,
@@ -10569,6 +10574,7 @@
      "naip-planting": true,
      "name-sign-matte": true,
      "nanite-city": false,
+     "nanite-displacement": false,
      "nanite-foliage": false,
      "nanite-groves": false,
      "nanite-lod": false,
@@ -12465,6 +12471,7 @@
      "naip-planting": true,
      "name-sign-matte": true,
      "nanite-city": false,
+     "nanite-displacement": false,
      "nanite-foliage": false,
      "nanite-groves": false,
      "nanite-lod": false,
@@ -14528,6 +14535,7 @@
      "naip-planting": true,
      "name-sign-matte": true,
      "nanite-city": true,
+     "nanite-displacement": true,
      "nanite-foliage": true,
      "nanite-groves": true,
      "nanite-lod": true,
@@ -16596,6 +16604,7 @@
      "naip-planting": true,
      "name-sign-matte": true,
      "nanite-city": true,
+     "nanite-displacement": true,
      "nanite-foliage": true,
      "nanite-groves": true,
      "nanite-lod": true,
@@ -18380,6 +18389,7 @@
      "naip-planting": true,
      "name-sign-matte": true,
      "nanite-city": false,
+     "nanite-displacement": false,
      "nanite-foliage": false,
      "nanite-groves": false,
      "nanite-lod": false,
@@ -20598,6 +20608,7 @@
      "naip-planting": true,
      "name-sign-matte": true,
      "nanite-city": true,
+     "nanite-displacement": true,
      "nanite-foliage": true,
      "nanite-groves": true,
      "nanite-lod": true,
@@ -22162,6 +22173,10 @@
    "nanite-city": [
     "nanite-lod"
    ],
+   "nanite-displacement": [
+    "nanite-city",
+    "uv0-maps"
+   ],
    "nanite-foliage": [
     "nanite-lod"
    ],
@@ -23528,11 +23543,11 @@
   }
  },
  "counts": {
-  "features": 1904,
-  "names": 3343,
+  "features": 1905,
+  "names": 3345,
   "kill_only": 306,
   "opt_in_only": 159,
-  "both_forms": 1439,
+  "both_forms": 1440,
   "play_look_on": 288,
   "refused": 0,
   "other_program": 26,
@@ -23547,7 +23562,7 @@
   "CH": 74,
   "DA": 5,
   "EN": 6,
-  "GA": 521,
+  "GA": 522,
   "LF": 19,
   "LI": 298,
   "ON": 9,
@@ -33230,7 +33245,8 @@
     "native/eo-data/src/drive_next.rs",
     "native/eo-render/src/agents.rs",
     "native/eo-render/src/restir_di/evidence/motion.rs",
-    "native/eo-render/src/rt_scene/lumen_evidence.rs"
+    "native/eo-render/src/rt_scene/lumen_evidence.rs",
+    "native/eo-render/src/rt_scene/lumen_evidence/projected.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -33805,7 +33821,8 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/bench/clip.rs",
@@ -33815,7 +33832,8 @@
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/play/live.rs",
-    "native/eo-app/src/window_screen.rs"
+    "native/eo-app/src/window_screen.rs",
+    "native/eo-render/src/rt_scene/lumen_evidence/projected.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -58516,6 +58534,47 @@
    "status": []
   },
   {
+   "feature": "nanite-displacement",
+   "on": "--nanite-displacement",
+   "off": "--no-nanite-displacement",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/cluster_scene.rs",
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2027-01-02",
+   "added_commit": "0002608c",
+   "parser": {
+    "--nanite-displacement": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-nanite-displacement": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "nanite-foliage",
    "on": "--nanite-foliage",
    "off": "--no-nanite-foliage",
@@ -62857,12 +62916,14 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/switches.rs"
+    "native/eo-app/src/switches.rs",
+    "native/eo-render/src/rt_scene/lumen_evidence/projected.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -88362,6 +88423,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/flags.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/play.rs"
    ],
