@@ -100,6 +100,117 @@ class TerrainPair(unittest.TestCase):
         target[key[-1]] = value
         save(file, row)
 
+    def make_receivers(self):
+        import shutil
+        self.omitted = self.on.parent / "excluded"
+        shutil.copytree(self.on, self.omitted)
+        more = ["--msaa", "1", "--capture-lock", "--no-rt-reflect", "--no-restir-di",
+                "--no-dynamic-res", "--no-keep-sun-pages"]
+        for folder in (self.on, self.off, self.omitted):
+            control = folder == self.omitted
+            enabled = folder != self.off
+            path = folder / "inputs.json"
+            inputs = pair.read(path)
+            inputs["args"].extend(more)
+            inputs["terrain_receivers"] = dict(arm="without-casters" if control else "all", frames=72)
+            save(path, inputs)
+            for i, spec in enumerate(self.poses):
+                name = spec["name"]
+                path = folder / (name+".json")
+                shot = pair.read(path)
+                shot["command_line"][-2:-2] = more
+                shot["command_line"][2] = str(folder / "capture/shots.json")
+                shot["command_line"][-1] = str(folder)
+                shot["settle"] = dict(settled=True, stale_left=0,
+                                      lock=dict(flushed=True, locked=True, pack_digest="1"*16))
+                taa = shot["taa"]
+                taa.update(frames=72, fixed_frames=72)
+                taa["scene_light"]["frames_noted"] = 72*(i+1)
+                save(folder / (name+".scene.json"), taa["scene_light"])
+                samples = []
+                for j, z in enumerate((-1, 1)):
+                    cut = dict(canopy=False, floor=0., buried_roof=None) if i == 1 else None
+                    survey = dict(surface_m=3. if cut else 1., grade=.4, cut=cut)
+                    sample = dict(pixel=[j, 1], depth=.4, hdr=[1.+control+2*(not enabled)]*3,
+                                  object=6, material=2, kind=1 if not cut else 8,
+                                  world=[6., 1., z], normal=[.6, .8, 0.], survey=survey if enabled else None,
+                                  sun_visibility=1. if control else .25, sky_visibility=.5 if enabled else None,
+                                  xz=[6., z], weight=float(enabled), layer=0. if enabled else None,
+                                  links=[(64 if z<0 else 2) if enabled else 0]*2,
+                                  ambient=[1.]*3 if enabled else [0.]*3,
+                                  ground=[.3]*3 if enabled else [0.]*3, ground_weight=float(enabled))
+                    samples.append(sample)
+                taa["terrain_receivers"] = dict(state="measured", frame=72, sky_frame=73*(i+1),
+                    size=[2,2], terrain_casters=not control, resolved=4,
+                    overflow=0, ambiguous=1, no_match=1, samples=samples)
+                save(path, shot)
+
+    def triple(self, state):
+        result = pair.verify(self.on, self.off, self.plan, without_casters=self.omitted)
+        self.assertEqual(result["state"], state, (result.get("error"),result["gaps"]))
+        if state != "observed":
+            self.assertEqual(result["direct_terrain_shadow"], "unobserved")
+        return result
+
+    def test_visible_receiver_triple_requires_fixed_shots_and_real_contrast(self):
+        self.make_receivers()
+        self.check("incomplete")
+        result = self.triple("observed")
+        self.assertEqual(result["direct_terrain_shadow"], "measured")
+        self.assertEqual(len(result["seam_receivers"]["samples"]), 4)
+        key = ["taa", "terrain_receivers", "samples"]
+        for spec in self.poses:
+            for j in range(2):
+                self.change(self.omitted/(spec["name"]+".json"), key+[j, "sun_visibility"], .25)
+        self.assertIn("No matched visible sun", str(self.triple("incomplete")["gaps"]))
+
+    def test_nearby_portal_and_steep_camera_are_not_receivers(self):
+        self.make_receivers()
+        for folder in (self.on, self.omitted):
+            for j in range(2):
+                prefix = ["taa", "terrain_receivers", "samples", j]
+                self.change(folder/"opening.json", prefix+["survey", "surface_m"], .9)
+                self.change(folder/"early.json", prefix+["ground"], [0.]*3)
+        gaps = str(self.triple("incomplete")["gaps"])
+        self.assertIn("excavation", gaps)
+        self.assertIn("sloping terrain", gaps)
+
+    def test_seam_requires_matching_visible_cells_and_submitted_masks(self):
+        self.make_receivers()
+        prefix = ["taa", "terrain_receivers", "samples", 0]
+        self.change(self.off/"a.json", prefix+["depth"], .41)
+        self.assertIn("adjacent visible", str(self.triple("incomplete")["gaps"]))
+        self.change(self.off/"a.json", prefix+["depth"], .4)
+        for folder in (self.on, self.omitted):
+            self.change(folder/"a.json", prefix+["links"], [0,0])
+        self.assertIn("mask", self.triple("invalid")["error"])
+
+    def test_missing_wrong_owner_stale_and_unlocked_are_not_pairs(self):
+        self.make_receivers()
+        source = self.omitted/"late.json"
+        original = source.read_bytes()
+        prefix = ["taa", "terrain_receivers"]
+        for key, value in ((prefix+["terrain_casters"], True), (prefix+["sky_frame"], 1),
+                           (prefix+["samples", 1, "pixel"], [0,1]), (prefix+["frame"], 71),
+                           (["settle", "lock", "pack_digest"], "2"*16)):
+            with self.subTest(key=key):
+                self.change(source, key, value)
+                self.triple("invalid")
+                source.write_bytes(original)
+        self.change(source, prefix, None)
+        self.triple("incomplete")
+        source.write_bytes(original)
+        for j in range(2):
+            self.change(source, prefix+["samples", j, "object"], 99)
+        self.triple("incomplete")
+
+    def test_receiver_cli_rejects_haze_and_non_forward_modes(self):
+        self.make_receivers()
+        args = pair.read(self.on/"inputs.json")["args"]
+        for flag in ["--rt-gi", "--lumen-haze", "--light-samples", "--msaa", "--dynamic-res", "--play"]:
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                pair.terrain_controls(args+[flag], "all")
+
     def test_seam_across_negative_tile_and_upper_layer(self):
         report = self.check("observed")
         self.assertEqual([s["blocked"] for s in report["cache"]["seam"]], [True, False])

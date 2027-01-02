@@ -1,6 +1,7 @@
 """Verify a paired native six-pose terrain lighting capture.
 
 From native/ run python3 -m tools.earth_perf.terrain_pair ON OFF --shots PLAN.
+Add --without-casters CONTROL for full fixed-shot terrain receiver evidence.
 The reviewed plan orders the approach, opening, two sides of a tile seam,
 then a fixed slope view at two sun angles. Only the submitted views and the
 v9 cache named by the original log are inspected. No renderer is launched.
@@ -16,7 +17,7 @@ import struct
 from . import light_receipts as light
 from . import software_wall as wall
 from .light_receipts import count, digest, finite, flag, require
-from .proof import renderer_error
+from .proof import LIGHT_FRAMES, renderer_error, terrain_controls
 
 
 ROLES = ("approach", "opening", "seam_a", "seam_b", "slope_a", "slope_b")
@@ -96,7 +97,11 @@ def run(folder, enabled, plan_hash):
     text = log.decode(errors="replace")
     require(not any(renderer_error(line) for line in text.splitlines()), "Native renderer failure")
     require(enabled or "ambient: setup " not in text, "Control unexpectedly attached the ambient volume")
-    return dict(folder=folder, args=args, commit=commit, captures={"--shots": camera["path"]},
+    mode = inputs.get("terrain_receivers")
+    if mode is not None:
+        terrain_controls(args, mode["arm"])
+        require(mode["frames"] == LIGHT_FRAMES, "Wrong terrain frame pin")
+    return dict(folder=folder, terrain=mode, args=args, commit=commit, captures={"--shots": camera["path"]},
                 common=common, settings=digest(settings.read_bytes()) if settings.is_file() else None,
                 frame=0, inputs_sha256=digest(raw), log_sha256=digest(log))
 
@@ -175,6 +180,7 @@ def capture(run, spec, enabled, gaps):
             and image.endswith(b"\0\0\0\0IEND\xaeB\x60\x82")
             and list(struct.unpack(">II", image[16:24])) == size == [shot["width"], shot["height"]],
             f"{name} missing, truncated or mismatched native image")
+    run["pixels"] = receiver_map(run, shot, size, enabled, gap)
     return dict(name=name, frame=frame, frames=taa["frames"], size=size, sun=sun, camera=resolved,
                 time_of_day=shot["time_of_day"], weather=shot["weather"], state=state, terrain=terrain,
                 vsm=vsm, linear=stats, png_sha256=digest(image)), y
@@ -239,7 +245,165 @@ def linked(run, poses, gaps):
     return result
 
 
-def verify(enabled, disabled, shots):
+
+def receiver_map(run, shot, size, enabled, gap):
+    """Only native forward draws joined to final HDR and depth are candidates."""
+    taa, mode = shot["taa"], run["terrain"]
+    record = taa.get("terrain_receivers")
+    if mode is None:
+        require(record is None, "Unpinned terrain receiver record")
+        return {}
+    require(taa["frames"] == taa["fixed_frames"] == LIGHT_FRAMES, "Unmatched fixed terrain shot")
+    lock = shot["settle"]["lock"]
+    require(lock["flushed"] is True and lock["locked"] is True and shot["settle"]["settled"] is True
+            and shot["settle"]["stale_left"] == 0 and re.fullmatch("[a-f0-9]{16}", lock["pack_digest"]),
+            "Unsettled terrain input")
+    run["packs"] = lock["pack_digest"]
+    if not record or record.get("state") == "unavailable":
+        gap("Missing terrain receiver observations")
+        return {}
+    require(record["state"] == "measured" and record["size"] == size and record["frame"] == taa["frames"]
+            and count(record["sky_frame"]) and record["sky_frame"] >= run.get("sky", 0) + taa["frames"]
+            and record["terrain_casters"] is (mode["arm"] == "all"), "Stale or wrong terrain arm")
+    run["sky"] = record["sky_frame"]
+    feedback = taa["feedback"]["virtual_shadow_maps"].get("caster_feedback")
+    if feedback and mode["arm"] == "without-casters":
+        require(feedback["terrain_candidates"] == feedback["terrain_accepted"] == 0,
+                "Terrain still drawing in the caster exclusion")
+    stride = [(n+k-1)//k for n, k in zip(size, (96, 54))]
+    pixels = {(x, y) for x in range(stride[0]//2, size[0], stride[0])
+              for y in range(stride[1]//2, size[1], stride[1])}
+    outcomes = [record[k] for k in ("overflow", "ambiguous", "no_match")]
+    require(all(map(count, outcomes)) and isinstance(record["samples"], list)
+            and len(pixels) == record["resolved"] == len(record["samples"])+sum(outcomes),
+            "Incomplete terrain lattice")
+    visible = {}
+    for s in record["samples"]:
+        key = tuple(s["pixel"])
+        require(all(map(count, key)) and key in pixels and key not in visible and
+                all(count(s[k]) for k in ("kind", "object", "material")) and s["kind"] < 256
+                and finite(s["depth"]) and 0 < s["depth"] <= 1, "Duplicate or invalid terrain surface")
+        vectors = [s[k] for k in ("world", "normal", "ambient", "ground", "hdr")]
+        require(all(len(v) == 3 and all(map(finite, v)) for v in vectors)
+                and abs(math.hypot(*s["normal"]) - 1) < .001
+                and len(s["xz"]) == 2 and all(map(finite, s["xz"]))
+                and len(s["links"]) == 2 and all(count(n) and n < 256 for n in s["links"])
+                and all(finite(s[k]) and 0 <= s[k] <= 1 for k in ("weight", "ground_weight"))
+                and all(n is None or finite(n) and 0 <= n <= 1 for n in (s["sun_visibility"], s["sky_visibility"])),
+                "Invalid terrain lighting")
+        layer = s["layer"]
+        if layer is not None:
+            require(enabled and finite(layer) and 0 <= layer <= wall.LAYERS - 1 and s["weight"] > 0
+                    and s["sky_visibility"] is not None and math.dist(s["world"][::2], s["xz"]) <= 1.501,
+                    "Unattributed volume lookup")
+        if not enabled:
+            require(not (s["weight"] or s["ground_weight"] or any(s["ground"]) or any(s["links"])),
+                    "Ambient control contains volume lighting")
+        require(s["ground_weight"] or not any(s["ground"]), "Bounce without a ground sample")
+        survey = s["survey"]
+        if survey is not None:
+            require(enabled and finite(survey["surface_m"]) and finite(survey["grade"]) and survey["grade"] >= 0,
+                    "Invalid terrain survey")
+            cut = survey["cut"]
+            if cut is not None:
+                require(type(cut["canopy"]) is bool and (finite(cut["floor"]) or cut["floor"] is None and cut["canopy"])
+                        and (cut["buried_roof"] is None or finite(cut["buried_roof"])), "Invalid terrain opening")
+        visible[key] = s
+    return visible
+
+
+def same_surface(a, b):
+    return b and all(a[k] == b[k] for k in ("object", "material", "kind", "world", "normal", "depth"))
+
+
+def opening(s):
+    """A wall or receiver below the survey in a cut, never a roof over it."""
+    survey = s["survey"]
+    cut = survey["cut"]
+    if not cut or s["kind"] == 1 or s["world"][1] >= survey["surface_m"]:
+        return False
+    if cut["buried_roof"] is not None and s["world"][1] >= cut["buried_roof"]:
+        return False
+    return cut["canopy"] or cut["floor"] < survey["surface_m"]
+
+
+def compare_receivers(role, on, off, omitted, gaps):
+    require(on["packs"] == off["packs"] == omitted["packs"], f"{role} unmatched resident packs")
+    evidence = dict(matched=0, linked=0, linked_changed=0, ground=0, direct=0, slope=0, cut=0,
+                    witnesses={}, arms=[len(r["pixels"]) for r in (on, off, omitted)])
+    anchors = {}
+    for key, a in on["pixels"].items():
+        b, c = off["pixels"].get(key), omitted["pixels"].get(key)
+        if not same_surface(a, b) or not same_surface(a, c):
+            continue
+        evidence["matched"] += 1
+        if a["layer"] is None or not a["survey"]:
+            continue
+        require(all(a[k] == c[k] for k in ("xz", "layer", "links", "weight", "survey")),
+                "Caster exclusion changed the terrain input")
+        evidence["linked"] += 1
+        sample = dict(pixel=a["pixel"], world=a["world"], kind=a["kind"], layer=a["layer"],
+                      links=a["links"], xz=a["xz"], sky_visibility=a["sky_visibility"],
+                      ambient=a["ambient"], ground=a["ground"], survey=a["survey"])
+        sun, clear = a["sun_visibility"], c["sun_visibility"]
+        if (sun is not None and clear is not None and clear > sun and b["sun_visibility"] == sun
+                and a["sky_visibility"] == c["sky_visibility"] and sum(c["hdr"]) > sum(a["hdr"])):
+            evidence["direct"] += 1
+            evidence["witnesses"].setdefault("direct", dict(sample, sun=sun, without_casters=clear,
+                                                          hdr=a["hdr"], control_hdr=c["hdr"]))
+        if (a["hdr"] == b["hdr"] or a["sun_visibility"] != b["sun_visibility"]
+                or not (any(a["ambient"]) or any(a["ground"]) or a["sky_visibility"] == 0)):
+            continue
+        evidence["linked_changed"] += 1
+        if a["ground_weight"] > 0 and any(a["ground"]):
+            evidence["ground"] += 1
+            if a["kind"] == 1 and a["survey"]["grade"] >= .2 and 0 < a["normal"][1] < .985:
+                evidence["slope"] += 1
+                evidence["witnesses"].setdefault("slope", sample)
+        if opening(a):
+            evidence["cut"] += 1
+            evidence["witnesses"].setdefault("cut", sample)
+        anchors.setdefault(tuple(math.floor(v/4) for v in a["xz"]), sample)
+    if not evidence["linked_changed"]:
+        gaps.append(f"{role}: no matched visible terrain lookup with a changed HDR result")
+    if role.startswith("slope") and not evidence["slope"]:
+        gaps.append(f"{role}: no visible sloping terrain with a measured ground contribution")
+    return evidence, anchors
+
+
+def sampled_seam(on, poses, anchors, cache, gaps):
+    # The same pair of adjacent columns must be observed from both eyes.
+    a, b = (cell(p["eye"]) for p in poses[2:4])
+    axis = 0 if a[0] != b[0] else 1
+    hits = anchors[0].keys() & anchors[1].keys()
+    across = []
+    for left in sorted(hits):
+        if left[axis] != a[axis] or abs(left[1-axis] - a[1-axis]) > 32:
+            continue
+        right = list(left)
+        right[axis] = b[axis]
+        if tuple(right) in hits:
+            across.append((left, tuple(right)))
+    if not across:
+        gaps.append("No same adjacent visible volume columns on both sides of the planned seam")
+        return None
+    pair = min(across, key=lambda x: math.dist(x[0], a))
+    hashes = {tuple(row["tile"]): row["sha256"] for row in cache["tiles"]}
+    witnesses = []
+    for side in anchors:
+        for x, z in pair:
+            sample = side[x, z]
+            tile = x//32, z//32
+            for i, layer in enumerate((math.floor(sample["layer"]), math.ceil(sample["layer"]))):
+                row = wall.inspect(on["folder"], tile, [(x % 32, z % 32)], layer=layer, sha256=hashes.get(tile))
+                require(row["source"] == cache["source"] and row["receivers"][0]["blocked_links"] == sample["links"][i],
+                        "Submitted seam mask differs from cached terrain")
+                hashes[tile] = row["sha256"]
+            witnesses.append(dict(sample, tile_sha256=hashes[tile]))
+    return dict(anchors=pair, samples=witnesses)
+
+
+def verify(enabled, disabled, shots, without_casters=None):
     gaps, rows = [], []
     report = dict(gaps=gaps, poses=rows, cache=None, direct_terrain_shadow="unobserved",
                   terrain_receiver_pixels="unobserved", scope=LIMITS)
@@ -250,6 +414,16 @@ def verify(enabled, disabled, shots):
         on, off = run(Path(enabled), True, sha), run(Path(disabled), False, sha)
         require(all(on[k] == off[k] for k in ("common", "commit", "settings")),
                 "Different commits, settings or launch arguments")
+        omitted = None
+        seams = []
+        if without_casters is not None:
+            omitted = run(Path(without_casters), True, sha)
+            require(all(omitted[k] == on[k] for k in ("common", "commit", "settings"))
+                    and on["terrain"] == off["terrain"] == dict(arm="all", frames=LIGHT_FRAMES)
+                    and omitted["terrain"] == dict(arm="without-casters", frames=LIGHT_FRAMES),
+                    "Missing or mismatched terrain receiver controls")
+        elif on["terrain"] or off["terrain"]:
+            gaps.append("Missing --without-casters control for measured terrain receivers")
         report.update(commit=on["commit"], camera_sha256=sha)
         for role, spec in zip(ROLES, poses):
             a, x = capture(on, spec, True, gaps)
@@ -266,6 +440,16 @@ def verify(enabled, disabled, shots):
             rows.append(dict(role=role, enabled=a, disabled=b,
                              difference_cd_m2=dict(mean_absolute=absolute, mean_signed=(sum(x)-sum(y))/len(x))))
             del x, y
+            if omitted:
+                c, pixels = capture(omitted, spec, True, gaps)
+                del pixels
+                require(all(on[k] == omitted[k] for k in ("defaults", "exe_sha256"))
+                        and all(a[k] == c[k] for k in ("camera", "size", "sun", "time_of_day", "weather", "frame", "frames")),
+                        f"{role} different caster-control camera, binary or frame")
+                evidence, anchors = compare_receivers(role, on, off, omitted, gaps)
+                rows[-1].update(without_casters=c, receivers=evidence)
+                if role.startswith("seam"):
+                    seams.append(anchors)
         require(rows[-2]["enabled"]["sun"] != rows[-1]["enabled"]["sun"], "Unchanged slope sun direction")
         report["exe_sha256"] = on["exe_sha256"]
         if all(row["enabled"]["state"] == "active" for row in rows):
@@ -274,6 +458,22 @@ def verify(enabled, disabled, shots):
                         ("capacity", "terrain_cuts", "plane_blocks", "elevation_cell_m")),
                     "Terrain source changed between poses")
             report["cache"] = linked(on, poses, gaps)
+        if omitted:
+            if report["cache"]:
+                _, depth, source = wall.pins(omitted["folder"], 0)
+                require(depth == wall.LAYERS*2 + wall.LINK_LAYERS
+                        and all(source[k] == report["cache"]["source"][k] for k in ("commit", "level_key", "plane_key")),
+                        "Different caster-control cache")
+                report["seam_receivers"] = sampled_seam(on, poses, seams, report["cache"], gaps)
+            if not any(r["receivers"]["direct"] for r in rows):
+                gaps.append("No matched visible sun and HDR increase with terrain casting excluded")
+            if not any(r["receivers"]["cut"] for r in rows[:2]):
+                gaps.append("No visible submitted receiver below the original height inside an indexed excavation")
+            if not gaps:
+                report.update(direct_terrain_shadow="measured", terrain_receiver_pixels="measured",
+                              scope="Fixed forward samples only. Matched opaque depth and HDR, caster exclusion, "
+                                    "ground contribution on slopes, excavated receivers and seam masks. "
+                                    "This does not establish every pixel, seam quality or hardware ray tracing.")
         report["state"] = "incomplete" if gaps else "observed"
     except FileNotFoundError as exc:
         report["state"] = "incomplete"
@@ -289,6 +489,7 @@ if __name__ == "__main__":
     parser.add_argument("enabled", type=Path)
     parser.add_argument("disabled", type=Path)
     parser.add_argument("--shots", type=Path, required=True)
+    parser.add_argument("--without-casters", type=Path)
     result = verify(**vars(parser.parse_args()))
     print(json.dumps(result, indent=2, allow_nan=False))
     raise SystemExit({"observed": 0, "incomplete": 1, "invalid": 2}[result["state"]])

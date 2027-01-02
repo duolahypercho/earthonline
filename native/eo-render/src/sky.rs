@@ -1273,8 +1273,9 @@ impl SkyGpu {
             let (vol_src, _) = crate::wgsl!("sky_volume.wgsl").split_once("// ---- noise module").expect("noise marker");
             let vm = module("sky_volume.wgsl", volume_source(&common, vol_src));
             let rcm = module("sky_recon.wgsl", recon_source(&common));
-            let rm = module("sky_resolve.wgsl", crate::lumen_haze::receivers::resolve(
-                self.glass_history.reader(resolve_source(&common)), self.haze_receivers.is_some()));
+            let rm = module("sky_resolve.wgsl", crate::ambient::terrain_receivers::resolve(
+                crate::lumen_haze::receivers::resolve(self.glass_history.reader(resolve_source(&common)), self.haze_receivers.is_some()),
+                self.terrain_receivers.is_some()));
             let bm = module("sky_bloom.wgsl", bloom_source());
             let bl = layout("sky-bloom-layout", &self.bloom_bgl);
             let lights_streaks;
@@ -2027,6 +2028,7 @@ pub struct SkyGpu {
     recon_bgl: wgpu::BindGroupLayout,
     recon_pipe: wgpu::ComputePipeline,
     pub(crate) haze_receivers: Option<wgpu::Buffer>,
+    pub(crate) terrain_receivers: Option<wgpu::Buffer>,
     resolve_bgl: wgpu::BindGroupLayout,
     /// (`--room-air`) the rooms about the eye, which the resolve leaves the outdoor air out of.
     room_air: Option<wgpu::Buffer>,
@@ -2269,6 +2271,10 @@ pub struct SkyInit<'a> {
 
 impl SkyGpu {
     pub fn new(device: &wgpu::Device, init: SkyInit) -> Self {
+        Self::new_with_terrain(device, init, None)
+    }
+
+    pub(crate) fn new_with_terrain(device: &wgpu::Device, init: SkyInit, terrain_receivers: Option<wgpu::Buffer>) -> Self {
         let d = device;
         let common = crate::look::look_common_source();
         let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size.max(16).next_multiple_of(16), usage, mapped_at_creation: false });
@@ -2694,13 +2700,22 @@ impl SkyGpu {
                 mapped_at_creation: false,
             })
         });
-        let haze_receivers = crate::lumen_haze::receivers::allocate(d, &mut resolve_entries);
+        let haze_receivers = if terrain_receivers.is_some() {
+            resolve_entries.push(wgpu::BindGroupLayoutEntry {
+                ty: sbuf(false),
+                ..crate::lumen_haze::receivers::entry()
+            });
+            None
+        } else {
+            crate::lumen_haze::receivers::allocate(d, &mut resolve_entries)
+        };
         let resolve_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky-resolve-bgl"),
             entries: &resolve_entries,
         });
-        let rm = module("sky_resolve.wgsl", crate::lumen_haze::receivers::resolve(
-            glass_history.reader(resolve_source(&common)), haze_receivers.is_some()));
+        let rm = module("sky_resolve.wgsl", crate::ambient::terrain_receivers::resolve(
+            crate::lumen_haze::receivers::resolve(glass_history.reader(resolve_source(&common)), haze_receivers.is_some()),
+            terrain_receivers.is_some()));
         let resolve_layout = layout("sky-resolve-layout", &resolve_bgl);
         let (resolve_pipe, resolve_pre_aa_pipe, resolve_post_pipe) = resolve_pipes(d, &resolve_layout, &rm, init.hdr_format, tsr_compiled, sf_init.metalfx || sf_init.tsr || sf_init.taa_polish, post_mrt_built());
         let metalfx_supported = crate::metalfx::supports_device(d);
@@ -2894,6 +2909,7 @@ impl SkyGpu {
             ap_pipe,
             ap_bg,
             haze_receivers,
+            terrain_receivers,
             resolve_bgl,
             room_air,
             resolve_pipe,
@@ -5821,6 +5837,7 @@ impl SkyGpu {
                     entries.push(wgpu::BindGroupEntry { binding: crate::room_air::BINDING, resource: rooms.as_entire_binding() });
                 }
                 crate::lumen_haze::receivers::bind(&self.haze_receivers, &mut entries);
+                crate::lumen_haze::receivers::bind(&self.terrain_receivers, &mut entries);
                 d.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("sky-resolve-bg"),
                     layout: &self.resolve_bgl,

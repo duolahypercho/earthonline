@@ -725,20 +725,39 @@ def path_trace_plan(task, args, frames, fixed_lighting):
     return dict(requested_frames=frames, reference="--pt-reference" in args)
 
 
+def terrain_controls(args, arm):
+    """Allow only an explicit, locked forward shot. Never override play or a ray receiver."""
+    active = ("shots", "play-look", "scene-light-capture", "software-rays-only", "virtual-shadow-maps",
+              "sun-clipmap", "sync-capture", "capture-lock")
+    off = ("rt-gi", "rt-reflect", "rt-shadows", "restir-di", "dynamic-res", "keep-sun-pages")
+    if (arm not in ("all", "without-casters")
+            or any(args.count("--"+k) != 1 or "--no-"+k in args for k in active)
+            or any(args.count("--no-"+k) != 1 or "--"+k in args for k in off)
+            or args.count("--msaa") != 1 or args[args.index("--msaa")+1:][:1] != ["1"]
+            or {"--light-samples", "--lumen-haze", "--lumen", "--play", "--clip", "--bench"} & set(args)
+            or arm == "without-casters" and not {"--ambient-volume", "--ground-bounce"} <= set(args)):
+        raise ValueError("--terrain-receivers needs locked native-resolution forward VSM shots")
+
+
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False,
             editor_check=False, light_check=False, light_reference=False, pt_frames=None, atlas_check=False, region_crossing=False,
-            breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None, sun_receivers=False):
+            breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None, sun_receivers=False, terrain_receivers=None):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     with ExitStack() as lifetime:
         return _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
                         wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing,
-                        breakaway_check, lights_out, clip_light_grid, lamp_series, mask_pair, sun_receivers)
+                        breakaway_check, lights_out, clip_light_grid, lamp_series, mask_pair, sun_receivers, terrain_receivers)
 
 
 def _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
              wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing=False,
-             breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None, sun_receivers=False):
+             breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None, sun_receivers=False, terrain_receivers=None):
     task = mode(args)
+    if terrain_receivers is not None:
+        terrain_controls(args, terrain_receivers)
+        if (light_check or light_reference or lights_out or pt_frames is not None or clip_light_grid
+                or sun_receivers or editor_check or atlas_check or against is not None):
+            raise ValueError("--terrain-receivers must be the only proof observer")
     if sun_receivers:
         # Release strips inherited EO_* toggles. Only a frozen two-level
         # raster comparison or its ordinary cascade control may arm these taps.
@@ -867,6 +886,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             inputs["sun_receivers"] = True
         if contact_source:
             inputs["clip_light_grid"]["contact_source"] = contact_source
+    if terrain_receivers is not None:
+        inputs["terrain_receivers"] = dict(arm=terrain_receivers, frames=LIGHT_FRAMES)
     if light_check or light_reference:
         if task != "--shots" or light_check and light_reference:
             raise ValueError("Select one fixed lighting mode with --shots")
@@ -934,6 +955,9 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                     env["EO_VSM_RECEIVER_EVIDENCE"] = "1"
                 if clip_light_grid:
                     env["EO_LIGHT_SAMPLES"] = str(points.resolve())
+            env.pop("EO_TERRAIN_RECEIVERS", None)
+            if terrain_receivers is not None:
+                env.update(EO_TERRAIN_RECEIVERS=terrain_receivers, EO_SHOT_FRAMES=str(LIGHT_FRAMES))
             if pt:
                 env["EO_SHOT_FRAMES"] = str(pt["requested_frames"])
             if light_check or light_reference:
@@ -1051,6 +1075,8 @@ def run(argv):
                           help="capture the same fixed frame count with --no-restir-di and linear scene light")
     lighting.add_argument("--light-check", action="store_true",
                         help="verify fixed play-look --shots with --restir-di --light-samples --scene-light-capture")
+    lighting.add_argument("--terrain-receivers", choices=("all", "without-casters"),
+                          help="observe visible terrain lighting on fixed forward --shots")
     parser.add_argument("--sun-receivers", action="store_true",
                         help="record raster sun acceptance on the fixed clip light grid")
     parser.add_argument("--clip-light-grid", nargs="?", const=True, default=False, type=Path,
@@ -1075,6 +1101,6 @@ def run(argv):
                        atlas_check=opts.atlas_check, region_crossing=opts.region_crossing,
                        breakaway_check=opts.breakaway_check, lights_out=opts.lights_out,
                        clip_light_grid=opts.clip_light_grid, lamp_series=opts.lamp_series, mask_pair=opts.mask_pair,
-                       sun_receivers=opts.sun_receivers)
+                       sun_receivers=opts.sun_receivers, terrain_receivers=opts.terrain_receivers)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))

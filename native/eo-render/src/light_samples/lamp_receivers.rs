@@ -34,7 +34,12 @@ fn unsupported(limits: &wgpu::Limits, fragment: bool) -> Option<&'static str> {
 
 pub(crate) fn allocate(ctx: &crate::GpuContext) -> Result<Option<Buffer>, &'static str> {
     let clustered = super::clustered::requested();
-    if !requested() && !clustered {
+    use crate::ambient::terrain_receivers as terrain;
+    let terrain = terrain::requested();
+    if terrain && (requested() || clustered) {
+        return Err("conflicting_receiver_checks");
+    }
+    if !requested() && !clustered && !terrain {
         return Ok(None);
     }
     let fragment = ctx
@@ -45,13 +50,14 @@ pub(crate) fn allocate(ctx: &crate::GpuContext) -> Result<Option<Buffer>, &'stat
     if let Some(reason) = unsupported(&ctx.device.limits(), fragment) {
         return Err(reason);
     }
-    let size = if clustered { super::clustered::BYTES } else { BYTES };
+    let size = if terrain { terrain::BYTES } else if clustered { super::clustered::BYTES } else { BYTES };
     if size > ctx.device.limits().max_storage_buffer_binding_size as u64 || size > ctx.device.limits().max_buffer_size {
         return Err("lamp_receiver_buffer_limits");
     }
+    terrain::BOUND.store(terrain, std::sync::atomic::Ordering::Release);
     super::clustered::BOUND.store(clustered, std::sync::atomic::Ordering::Release);
     Ok(Some(ctx.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("lamp receiver samples"),
+        label: Some(if terrain { "terrain receiver samples" } else { "lamp receiver samples" }),
         size,
         mapped_at_creation: false,
         usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,

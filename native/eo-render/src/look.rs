@@ -6537,6 +6537,9 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             "CC0_WORLD_DECALS",
         ]);
     }
+    if single_probe && shadow != ShadowLevels::Far && crate::ambient::terrain_receivers::bound() {
+        return crate::ambient::terrain_receivers::draw(s);
+    }
     s
 }
 
@@ -7338,9 +7341,17 @@ impl LookGpu {
         });
         let ao_dummy = (ao_texture(device, AO_FORMAT, (1, 1)), ao_texture(device, AO_Z_FORMAT, (1, 1)));
         // the sky passes and their resources.
-        let sky = crate::sky::SkyGpu::new(
+        // The same optional slot serves one proof owner. Keep terrain out
+        // of the lamp/people/fog observers even when they are compiled.
+        let (lamp_receivers, terrain_receivers) = if crate::ambient::terrain_receivers::requested() {
+            (None, lamp_receivers)
+        } else {
+            (lamp_receivers, None)
+        };
+        let sky = crate::sky::SkyGpu::new_with_terrain(
             device,
             crate::sky::SkyInit { look_buf: &look_buf, hdr_format: HDR_FORMAT, depth_format: crate::DEPTH_FORMAT, shadow_array: &shadow_array, cmp_sampler: &cmp_sampler },
+            terrain_receivers,
         );
         let window_optics = buffer("empty-window-optics", 16, wgpu::BufferUsages::STORAGE);
         let interior_volumes_buf = crate::interior_volumes::create_buffer(device);
@@ -7513,7 +7524,7 @@ impl LookGpu {
         let meter = scene_meter::SceneMeter::new(device);
         let compiled = shader_features();
         let taau_depth_buf = (compiled.taau || compiled.drs || compiled.ssaa).then(|| buffer("taau-depth-upsample-u", 16, uni));
-        let bytes = meter.bytes + shadow_bytes + draws_bytes + shadow_counters.size() + look_buf.size() + cull_buf.size() + view_buf.size() + sky.bytes + stand_in_bytes + cam_lut.bytes + window_optics.size() + interior_volumes_buf.size() + lamp_receivers.as_ref().map_or(0, |b| b.size()) + canopy.as_ref().map_or(0, |_| crate::canopy::BYTES + 16) + taau_depth_buf.as_ref().map_or(0, |b| b.size()); // sky; + the lighting stand-ins; + the camera look's table; + interior volumes; + (`--canopy-light`) the crowns' map
+        let bytes = meter.bytes + shadow_bytes + draws_bytes + shadow_counters.size() + look_buf.size() + cull_buf.size() + view_buf.size() + sky.bytes + stand_in_bytes + cam_lut.bytes + window_optics.size() + interior_volumes_buf.size() + lamp_receivers.as_ref().or(sky.terrain_receivers.as_ref()).map_or(0, |b| b.size()) + canopy.as_ref().map_or(0, |_| crate::canopy::BYTES + 16) + taau_depth_buf.as_ref().map_or(0, |b| b.size()); // sky; + the lighting stand-ins; + the camera look's table; + interior volumes; + (`--canopy-light`) the crowns' map
         Self {
             guard_move: std::sync::atomic::AtomicU32::new(SHADOW_GUARD_MOVE_M.to_bits()),
             sky, // sky
@@ -7699,7 +7710,7 @@ impl LookGpu {
                 wgpu::BindGroupEntry { binding: B_GROUND_LIGHT, resource: wgpu::BindingResource::TextureView(sky.cloud_ground_light_view()) },
                 wgpu::BindGroupEntry { binding: B_LIQUID_MICRO, resource: wgpu::BindingResource::TextureView(&lighting.liquid_micro) },
         ];
-        if let Some(buffer) = lamp_receivers {
+        if let Some(buffer) = lamp_receivers.or(sky.terrain_receivers.as_ref()) {
             entries.push(wgpu::BindGroupEntry { binding: crate::light_samples::lamp_receivers::DRAW_BINDING,
                 resource: buffer.as_entire_binding() });
         }
@@ -7824,6 +7835,15 @@ impl LookGpu {
     /// The camera of the last `update` (world view-projection, eye, forward, vertical fov in radians).
     pub fn current_camera(&self) -> Option<(glam::Mat4, glam::Vec3, glam::Vec3, f32)> {
         self.state.lock().unwrap().cur_cam
+    }
+
+    fn virtual_casting(&self, regional: bool) -> bool {
+        self.virtual_maps.is_some() && !regional
+    }
+
+    pub(crate) fn terrain_casting(&self, regional: bool) -> bool {
+        self.virtual_casting(regional)
+            && !(self.sky.terrain_receivers.is_some() && crate::ambient::terrain_receivers::omit_casters())
     }
 
     /// True when the solar key light casts shadows this frame (`key_dir.w > 0 && sun.y > -0.02`).
@@ -9880,7 +9900,7 @@ impl LookGpu {
             object_count: self.object_count,
             compact: self.compact as u32,
             mask,
-            terrain: u32::from(self.virtual_maps.is_some() && !regional),
+            terrain: u32::from(self.terrain_casting(regional)),
             light: lb.map(|v| [v[0] as f32, v[1] as f32, v[2] as f32, 0.0]),
             eye_l: [dotl(eye, lb[0]) as f32, dotl(eye, lb[1]) as f32, dotl(eye, lb[2]) as f32, self.bounded as u32 as f32],
             guard,
@@ -9910,7 +9930,8 @@ impl LookGpu {
                 bytes[col * 4..col * 4 + 4].copy_from_slice(&cas.view_proj[col]);
             }
             bytes[16] = copy_step;
-            bytes[19] = p.terrain as f32; // VSM caster coverage, also used by masked agent atlases
+            // A terrain-only exclusion must leave masked agent atlas coverage identical.
+            bytes[19] = u32::from(self.virtual_casting(regional)) as f32;
             queue.write_buffer(&self.view_buf, c as u64 * VIEW_STRIDE, bytemuck::cast_slice(&bytes));
         }
     }

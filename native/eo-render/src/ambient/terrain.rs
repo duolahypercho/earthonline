@@ -3,10 +3,13 @@
 use super::{AmbientGpu, AmbientGround, AmbientInputs, AmbientStats};
 use serde_json::{Value, json};
 
+pub(crate) mod receivers;
+
 #[derive(Default)]
 pub(super) struct Terrain {
     cell: Option<f64>,
     cuts: usize,
+    survey: Option<std::sync::Arc<receivers::Survey>>,
     pub(super) visible: [bool; 2],
 }
 
@@ -20,6 +23,7 @@ impl Terrain {
         Self {
             cell,
             cuts,
+            survey: receivers::Survey::capture(inputs),
             ..Self::default()
         }
     }

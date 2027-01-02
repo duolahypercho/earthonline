@@ -40,6 +40,7 @@ use crate::camera::Camera;
 #[path = "ambient_vehicles.rs"]
 mod vehicles;
 mod terrain;
+pub(crate) use terrain::receivers as terrain_receivers;
 use crate::lighting::{self, Ts};
 use crate::look::{LX_AMBIENT, LX_FLAGS, LookGpu};
 use crate::upload::{Data, Job, Target, UploadQueue, Write};

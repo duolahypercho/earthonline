@@ -1593,6 +1593,7 @@ impl Io<'_> {
         let mut city_bin_draw = Value::Null;
         let mut water_gi = None;
         let mut water_ppr = None;
+        let mut terrain_receivers = None;
         let mut water_mask = None;
         let mut forward_feed = None;
         let observe_lumen = eo_render::rt_scene::lumen_evidence::enabled();
@@ -1696,6 +1697,9 @@ impl Io<'_> {
                         None
                     };
                     if candidate {
+                        self.renderer.arm_terrain_receivers(
+                            [self.color.width(), self.color.height()], frames + 1,
+                        );
                         self.renderer.prepare_light_field_candidate();
                         self.renderer.prepare_clustered_light_candidate(
                             self.ctx, [self.color.width(), self.color.height()],
@@ -1927,6 +1931,7 @@ impl Io<'_> {
                 anyhow::ensure!(fixed == Some(frames) && cold_fences.len() == frames,
                     "cold camera bank frame count does not match the fixed shot");
             }
+            terrain_receivers = self.renderer.read_terrain_receivers(self.ctx, frames)?;
             Ok((img, frames, converged, last, trace, meter_gap, scene_light))
         })();
         // Keep the final counter and candidate copies on the same GPU turn as the shot.
@@ -1961,6 +1966,9 @@ impl Io<'_> {
         }
         if let Some(field) = water_gi {
             receipt["water_gi"] = field;
+        }
+        if let Some(terrain) = terrain_receivers {
+            receipt["terrain_receivers"] = terrain;
         }
         if let Some(ppr) = water_ppr {
             receipt["water_ppr"] = ppr;
