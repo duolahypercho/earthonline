@@ -632,6 +632,8 @@ pub struct LookOptions {
     pub virtual_shadow_maps: bool,
     /// Launch-only fine sun pages for specialized object receivers.
     pub vsm_compact_receivers: bool,
+    /// Launch-only alpha-tested UV0 masks for static sun cascades and pages.
+    pub sun_cutout_shadows: bool,
     /// Smooth clearcoat and shadow normals on the private coupe atlas only.
     pub coupe_reflections: bool,
     /// Use the textured coupe's metallic base coat beneath its clear lacquer.
@@ -1347,6 +1349,7 @@ impl Default for LookOptions {
             stable_car_shadows: true,
             virtual_shadow_maps: false,
             vsm_compact_receivers: false,
+            sun_cutout_shadows: false,
             coupe_reflections: false,
             coupe_metallic: false,
             coupe_lens_glass: false,
@@ -2216,6 +2219,7 @@ pub struct LookGpu {
     /// `--shadow-slope-bias`: the same pass with the slope-scaled caster bias.
     depth_pipeline_sloped: wgpu::RenderPipeline,
     depth_bg: wgpu::BindGroup,
+    shadow_cutout_layers: Vec<u32>,
     pub(crate) sky_pipeline: wgpu::RenderPipeline,
     sky_bg: wgpu::BindGroup,
     pub(crate) post_pipeline: wgpu::RenderPipeline,
@@ -3113,6 +3117,8 @@ pub struct ShaderFeatures {
     pub virtual_shadow_maps: bool,
     /// Launch-only fine sun pages for specialized object receivers.
     pub vsm_compact_receivers: bool,
+    /// Launch-only alpha-tested UV0 masks for static sun cascades and pages.
+    pub sun_cutout_shadows: bool,
     /// Keep the daytime highlight knee above middle grey in shade-dominated frames.
     pub daylight_highlights: bool,
     /// (`--shade-tone`) open shade at street-photo contrast in the photographic camera's display.
@@ -3323,6 +3329,7 @@ impl ShaderFeatures {
         stable_shadows: false,
         virtual_shadow_maps: false,
         vsm_compact_receivers: false,
+        sun_cutout_shadows: false,
         daylight_highlights: false,
         shade_tone: false,
         tree_tone: false,
@@ -3476,6 +3483,7 @@ impl ShaderFeatures {
         stable_shadows: false,
         virtual_shadow_maps: false,
         vsm_compact_receivers: false,
+        sun_cutout_shadows: false,
         daylight_highlights: false,
         shade_tone: false,
         tree_tone: false,
@@ -3694,6 +3702,7 @@ impl ShaderFeatures {
             stable_shadows: false,
             virtual_shadow_maps: o.virtual_shadow_maps,
             vsm_compact_receivers: o.virtual_shadow_maps && o.vsm_compact_receivers,
+            sun_cutout_shadows: o.sun_cutout_shadows,
             daylight_highlights: false,
             shade_tone: false,
             tree_tone: false,
@@ -6779,21 +6788,32 @@ fn shadow_cull_source(model_lods: bool, views: bool) -> String {
 }
 
 /// The sun casters' depth pipelines (plain, slope bias) over `layout`, from the sources in force.
-fn shadow_depth_make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, vertex_stride: u64) -> [wgpu::RenderPipeline; 2] {
+pub(crate) mod shadow_cutouts;
+
+fn shadow_depth_make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, vertex_stride: u64, masks: bool) -> [wgpu::RenderPipeline; 2] {
     let depth_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("look_shadow_draw.wgsl"),
-        source: wgpu::ShaderSource::Wgsl(crate::wgsl!("look_shadow_draw.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(if masks {
+            format!("{}\nconst SUN_MASK_BITS: u32 = {}u;\nconst SUN_BLEND_BIT: u32 = {}u;\n{}",
+                crate::wgsl!("look_shadow_draw.wgsl"), crate::authored::F_UV0_MAPS | crate::authored::F_ALPHA_MASK,
+                crate::authored::F_BLEND, crate::wgsl!("look_shadow_mask.wgsl")).into()
+        } else {
+            crate::wgsl!("look_shadow_draw.wgsl").into()
+        }),
     });
     let pos_only = [wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 }];
+    let with_uv = [pos_only[0], wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Uint32, offset: std::mem::offset_of!(crate::scene::Vertex, color) as u64, shader_location: 1,
+    }];
     let depth_with = |label: &str, bias: wgpu::DepthBiasState| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: &depth_module,
-                entry_point: Some("shadow_vs"),
+                entry_point: Some(if masks { "shadow_mask_vs" } else { "shadow_vs" }),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: vertex_stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &pos_only })],
+                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: vertex_stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: if masks { &with_uv } else { &pos_only } })],
             },
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -6804,7 +6824,9 @@ fn shadow_depth_make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, verte
                 bias,
             }),
             multisample: Default::default(),
-            fragment: None,
+            fragment: masks.then_some(wgpu::FragmentState {
+                module: &depth_module, entry_point: Some("shadow_mask_fs"), compilation_options: Default::default(), targets: &[],
+            }),
             multiview_mask: None,
             cache: None,
         })
@@ -6862,7 +6884,7 @@ impl LookGpu {
                 shadow_depth: {
                     let bgl = self.depth_pipeline.get_bind_group_layout(0);
                     let l = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-depth-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
-                    shadow_depth_make(device, &l, std::mem::size_of::<crate::scene::Vertex>() as u64)
+                    shadow_depth_make(device, &l, std::mem::size_of::<crate::scene::Vertex>() as u64, !self.shadow_cutout_layers.is_empty())
                 },
             }
         })
@@ -7182,11 +7204,11 @@ impl LookGpu {
     }
 
     pub fn new(device: &wgpu::Device, init: LookInit) -> Self {
-        Self::new_with_views(device, init, None, SourceCapture::default(), Ok(None))
+        Self::new_with_views(device, init, None, SourceCapture::default(), Ok(None), None)
     }
 
     pub(crate) fn new_with_views(device: &wgpu::Device, init: LookInit, views: Option<&wgpu::Buffer>, capture: SourceCapture,
-        receivers: std::result::Result<Option<wgpu::Buffer>, &'static str>) -> Self {
+        receivers: std::result::Result<Option<wgpu::Buffer>, &'static str>, cutouts: Option<shadow_cutouts::Maps<'_>>) -> Self {
         let (lamp_receivers, lamp_receivers_unavailable) = match receivers {
             Ok(buffer) => (buffer, None), Err(reason) => (None, Some(reason)),
         };
@@ -7446,26 +7468,9 @@ impl LookGpu {
         });
 
         // Shadow depth.
-        let depth_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("shadow-depth-bgl"),
-            entries: &[
-                entry(0, wgpu::ShaderStages::VERTEX, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: None }),
-                entry(1, wgpu::ShaderStages::VERTEX, sbuf(true)),
-            ],
-        });
-        let depth_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow-depth-bg"),
-            layout: &depth_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &view_buf, offset: 0, size: Some(std::num::NonZeroU64::new(80).unwrap()) }),
-                },
-                wgpu::BindGroupEntry { binding: 1, resource: init.object_buf.as_entire_binding() },
-            ],
-        });
+        let (depth_bgl, depth_bg) = shadow_cutouts::bind(device, &view_buf, init.object_buf, cutouts.as_ref());
         let depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-depth-layout"), bind_group_layouts: &[Some(&depth_bgl)], immediate_size: 0 });
-        let [depth_pipeline, depth_pipeline_sloped] = shadow_depth_make(device, &depth_layout, init.vertex_stride);
+        let [depth_pipeline, depth_pipeline_sloped] = shadow_depth_make(device, &depth_layout, init.vertex_stride, cutouts.is_some());
 
         // Sky (inside the city pass: same targets and sample count).
         // + the sky uniform (moon, stars).
@@ -7585,6 +7590,7 @@ impl LookGpu {
             depth_pipeline,
             depth_pipeline_sloped,
             depth_bg,
+            shadow_cutout_layers: cutouts.map(|m| m.layers).unwrap_or_default(),
             sky_pipeline,
             sky_bg,
             post_pipeline,
