@@ -574,6 +574,10 @@ fn lamps_at(lamps: &[LampPoint], at: Vec3) -> f32 {
     lamps.iter().filter(|l| l.pos.distance_squared(at) < l.range * l.range).map(|l| l.output).sum()
 }
 
+fn lamps_changed(previous: f32, current: f32) -> bool {
+    (current - previous).abs() > 0.1 * previous.max(1.0)
+}
+
 /// A capture under way: the probe, the slot it fills, the next face.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Capture {
@@ -591,8 +595,8 @@ pub struct GridStats {
     pub captures: u64,
     pub recaptures: u64,
     pub faces: u64,
-    /// Faces moved off a heavy frame, captures started again after a camera
-    /// jump, captures dropped (the probe left the set first).
+    /// Faces moved off a heavy frame, captures restarted after a camera
+    /// jump or local lamp change, captures dropped when a probe left the set.
     pub deferred: u64,
     pub restarted: u64,
     pub abandoned: u64,
@@ -610,6 +614,10 @@ pub struct Grid {
     anchors: Anchors,
     probes: Vec<Probe>,
     capture: Option<Capture>,
+    /// The first face owns the output key. The weak pointer identifies the
+    /// latest immutable lamp snapshot checked against it without retaining it.
+    capture_output: f32,
+    checked_lamps: std::sync::Weak<Vec<LampPoint>>,
     /// The face this frame draws (`update`), unless deferred.
     this_frame: Option<Capture>,
     frame: u64,
@@ -626,7 +634,11 @@ fn bucket_of(hour: f64) -> i64 {
 
 impl Grid {
     pub fn new(level: Level, anchors: Anchors) -> Self {
-        Self { lamps: Default::default(), level, anchors, probes: vec![], capture: None, this_frame: None, frame: 0, bucket: i64::MIN, sky_up: f64::NAN, defer_run: 0, stats: GridStats::default() }
+        Self {
+            lamps: Default::default(), level, anchors, probes: vec![], capture: None,
+            capture_output: 0., checked_lamps: Default::default(), this_frame: None,
+            frame: 0, bucket: i64::MIN, sky_up: f64::NAN, defer_run: 0, stats: GridStats::default(),
+        }
     }
 
     pub fn anchors(&self) -> &Anchors {
@@ -656,7 +668,7 @@ impl Grid {
         let lamps = lamps_at(&self.lamps, p.pos);
         match p.captured {
             None => true,
-            Some((b, s)) => b != self.bucket || (self.sky_up - s).abs() > 0.1 * s.abs().max(1e-9) || (lamps - p.lamps).abs() > 0.1 * p.lamps.max(1.0),
+            Some((b, s)) => b != self.bucket || (self.sky_up - s).abs() > 0.1 * s.abs().max(1e-9) || lamps_changed(p.lamps, lamps),
         }
     }
 
@@ -736,6 +748,22 @@ impl Grid {
         if self.capture.is_none() {
             self.capture = self.next_capture(centre);
         }
+        if let Some(c) = &mut self.capture {
+            let snapshot = std::sync::Arc::downgrade(&self.lamps);
+            if c.face == 0 || !snapshot.ptr_eq(&self.checked_lamps) {
+                let output = lamps_at(&self.lamps, c.pos);
+                self.checked_lamps = snapshot;
+                if c.face > 0 && lamps_changed(self.capture_output, output) {
+                    // Keep the previous complete cube visible. Overwrite all
+                    // six faces of the pending slot under the new illumination.
+                    c.face = 0;
+                    c.started = self.frame;
+                    self.stats.restarted += 1;
+                    crate::cache_log::note("probe_cubes", "restarted by lamp change", 6);
+                }
+                if c.face == 0 { self.capture_output = output; }
+            }
+        }
         self.this_frame = self.capture;
         self.this_frame
     }
@@ -793,7 +821,7 @@ impl Grid {
         }
         p.cur = Some(c.slot);
         p.captured = Some((bucket, sky_up));
-        p.lamps = lamps_at(&self.lamps, p.pos);
+        p.lamps = self.capture_output;
         self.stats.captures += 1;
         crate::cache_log::note("probe_cubes", "captured", 6);
         let frames = (frame - c.started + 1) as u32;
@@ -1481,6 +1509,67 @@ mod tests {
             assert!(g.update(DT, eye, fwd, 15.0, 1.0, false).is_none());
         }
         assert_eq!(g.stats.captures, 4);
+    }
+
+    fn nearby_lamp(output: f32) -> LampPoint {
+        LampPoint { pos: Vec3::new(0., 2., 0.), range: 8., output }
+    }
+
+    #[test]
+    fn a_room_switch_before_the_last_face_keeps_the_previous_cube_until_all_six_are_current() {
+        let mut g = Grid::new(level(1).unwrap(), line(1, 32.));
+        let eye = Vec3::new(0., 1.7, 0.);
+        let step = |g: &mut Grid| g.update(DT, eye, Vec3::X, 15., 1., false).unwrap();
+        g.lamps = std::sync::Arc::new(vec![nearby_lamp(100.)]);
+        settle(&mut g, eye, Vec3::X, 15., 400);
+        let old = g.probes()[0].cur.unwrap();
+        g.lamps = std::sync::Arc::new(vec![nearby_lamp(300.)]);
+        for face in 0..5 {
+            assert_eq!(step(&mut g).face, face);
+            assert_eq!(g.face_drawn(), None);
+        }
+        let pending = g.capture().unwrap();
+        assert_eq!(pending.face, 5);
+        assert_ne!(pending.slot, old);
+        g.lamps = Default::default();
+        let restarted = step(&mut g);
+        assert_eq!((restarted.face, restarted.slot), (0, pending.slot));
+        assert!(restarted.started > pending.started);
+        assert!(g.defer());
+        assert_eq!(g.face_drawn(), None);
+        g.hold();
+        for face in 0..6 {
+            assert_eq!(step(&mut g).face, face);
+            assert_eq!(g.probes()[0].cur, Some(old));
+            assert_eq!(g.face_drawn(), (face == 5).then_some(pending.slot));
+        }
+        let p = &g.probes()[0];
+        assert_eq!((p.prev, p.cur, p.lamps), (Some(old), Some(pending.slot), 0.));
+        assert!(!g.stale(p));
+        assert_eq!((g.stats.restarted, g.stats.recaptures), (1, 1));
+    }
+
+    #[test]
+    fn in_flight_probe_compares_local_output_with_the_first_face_and_ignores_remote_edits() {
+        let mut g = Grid::new(level(1).unwrap(), line(1, 32.));
+        let step = |g: &mut Grid| g.update(DT, Vec3::ZERO, Vec3::X, 15., 1., false).unwrap();
+        let remote = LampPoint { pos: Vec3::new(90., 2., 0.), ..nearby_lamp(1000.) };
+        g.lamps = std::sync::Arc::new(vec![nearby_lamp(100.), remote]);
+        assert_eq!(step(&mut g).face, 0);
+        assert_eq!(g.face_drawn(), None);
+        g.lamps = std::sync::Arc::new(vec![nearby_lamp(100.)]);
+        assert_eq!(step(&mut g).face, 1);
+        assert_eq!(g.face_drawn(), None);
+        // Exactly a tenth is within the existing tolerance. A further
+        // small adjustment exceeds the original key and must restart.
+        std::sync::Arc::make_mut(&mut g.lamps)[0].output = 110.;
+        assert_eq!(step(&mut g).face, 2);
+        assert_eq!(g.face_drawn(), None);
+        std::sync::Arc::make_mut(&mut g.lamps)[0].output = 111.;
+        assert_eq!(step(&mut g).face, 0);
+        assert_eq!(g.face_drawn(), None);
+        assert_eq!(step(&mut g).face, 1);
+        assert_eq!(g.stats.restarted, 1);
     }
 
     #[test]
