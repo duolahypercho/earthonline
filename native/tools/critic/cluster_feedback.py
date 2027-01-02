@@ -1080,12 +1080,14 @@ def main():
     p.add_argument("--render-height", type=int, help="internal render height in pixels")
     pair = p.add_mutually_exclusive_group()
     pair.add_argument("--editor-check", action="store_true", help="compare editor-play proof directories")
-    pair.add_argument("--walk-check", action="store_true", help="compare paired third-person player clips")
+    pair.add_argument("--walk-check", action="store_true", help="compare ON ORDINARY [ALL_CASTERS] player clips")
     args = p.parse_args()
     if args.editor_check or args.walk_check:
         mode = "walk-check" if args.walk_check else "editor-check"
-        if len(args.captures) != 2 or args.cache or args.require_mixed or args.render_height is not None:
-            p.error(f"use --{mode} ON_DIR OFF_DIR without capture replay options")
+        choices = (2, 3) if args.walk_check else (2,)
+        if len(args.captures) not in choices or args.cache or args.require_mixed or args.render_height is not None:
+            order = "ON_DIR ORDINARY_DIR [ALL_CASTERS_DIR]" if args.walk_check else "ON_DIR OFF_DIR"
+            p.error(f"use --{mode} {order} without capture replay options")
         import nanite_play
         try:
             compare = nanite_play.compare_walk if args.walk_check else nanite_play.compare

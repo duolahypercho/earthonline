@@ -277,21 +277,30 @@ def run(folder, enabled):
                 views=samples), poses, args
 
 
-def compare_walk(on, off):
+def compare_walk(on, off, all_casters=None):
     """Pair player input, feet, lens and release on every recorded draw."""
     from earth_perf.light_receipts import clip_frame, clip_plan, clip_sequence, count, flag
     switches = ("posed-page-cull", "nanite-lod", "nanite-city")
 
-    def plan(folder, enabled):
+    sides = [(on, "enabled", (True, True, True)), (off, "ordinary", (False, False, False))]
+    if all_casters is not None:
+        if __package__:
+            from . import skin_walk
+        else:
+            import skin_walk
+        sides.append((all_casters, "all_casters", (False, True, True)))
+
+    def plan(folder, expected):
         check_log(folder / "result.log", editor=False)
         specs, vsm, (sha, args, settings) = clip_plan(folder)
-        require(vsm and all(flag(args, key) is enabled for key in switches),
+        require(vsm and tuple(flag(args, key) for key in switches) == expected,
                 "need explicit camera and shadow switches")
         excluded = {"--" + prefix + key for prefix in ("", "no-") for key in switches}
         return specs, sha, [a for a in args if a not in excluded], settings
 
-    inputs = plan(on, True)
-    require(plan(off, False) == inputs, "unmatched walk inputs")
+    inputs = plan(on, sides[0][2])
+    for folder, _, expected in sides[1:]:
+        require(plan(folder, expected) == inputs, "unmatched walk inputs")
     specs, sha, _, _ = inputs
     gaps, walks = set(), {}
     for spec in specs:
@@ -300,11 +309,15 @@ def compare_walk(on, off):
         clocks = []
         counts = dict(live_bounds=0, live_fallback=0, shadow_kept=0, shadow_culled=0,
                       body_frames=0, velocity_available=0, palette_uploads=0)
-        for folder, enabled in ((on, True), (off, False)):
+        audit = skin_walk.Walk(sha) if all_casters is not None else None
+        for folder, side, expected in sides:
+            enabled = expected[0]
             clip = json.loads((folder / (name + ".json")).read_bytes())
-            require(all(flag(clip["command_line"], k) is enabled for k in switches),
+            require(tuple(flag(clip["command_line"], k) for k in switches) == expected,
                     "wrong walk switches")
             step = clip_sequence(spec, clip, sha, True, walking=True)
+            if audit:
+                audit.begin(side, folder, clip)
             for n, row in enumerate(clip["frames"]):
                 view = clip_frame(folder, spec, clip, row, n, n * step, walking=True)
                 image = view.pop("sha256")
@@ -316,10 +329,12 @@ def compare_walk(on, off):
                 pages = status["people_pages"] or []
                 require(status["asked"] is enabled and status["active"] is enabled,
                         "missing requested shadow path")
+                if audit:
+                    audit.frame(n, row, camera)
                 if not enabled:
                     require(route[n]["view"] == view, f"unmatched walk at {view['file']}")
-                    require(camera is None and not pages, "ordinary walk still uses posed lists")
-                    route[n]["ordinary_sha256"] = image
+                    require(not pages and (expected[1] or camera is None), "ordinary walk still uses posed lists")
+                    route[n][side + "_sha256"] = image
                     continue
                 counts["body_frames"] += 1
                 counts["velocity_available"] += int(row["agent_velocity_available"] is True)
@@ -352,6 +367,10 @@ def compare_walk(on, off):
         if counts["live_fallback"]:
             gaps.add(name + " used a fallback pose")
         walks[name] = dict(frames=route, counts=counts, displacement_m=distance)
+        if audit:
+            result = audit.finish()
+            walks[name]["skeletal"] = result
+            gaps.update(name + " " + reason for reason in result["gaps"])
     return dict(commit=sha, clips=walks, gaps=sorted(gaps),
                 scope="Same foot and camera transforms. Camera counts use the reported older palette. "
                       "Shadow counts cover all people. Velocity availability does not establish "
