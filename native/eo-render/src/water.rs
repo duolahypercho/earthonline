@@ -841,7 +841,8 @@ fn water_pipes(d: &wgpu::Device, l: &WaterLayouts, s: &WaterShape) -> LabWaterPi
         source: wgpu::ShaderSource::Wgsl(ppr_src.into()),
     });
     let ppr = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("ppr_project"), layout: Some(&l.ppr), module: &ppr_module, entry_point: Some("ppr_project"), compilation_options: Default::default(), cache: None });
-    let draw_src = draw_source(&common, &s.look);
+    let draw_src = crate::lumen_haze::receivers::water(
+        draw_source(&common, &s.look), crate::lumen_haze::receivers::enabled(d));
     let draw_module = crate::pipeline_threads::module(&d, Some("water.wgsl"), &draw_src);
     let make = |draw_module: &wgpu::ShaderModule, entry: &str, blend: Option<wgpu::BlendState>| {
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1588,6 +1589,9 @@ impl WaterGpu {
             draw_entries.push(entry(23, fs, tex(filt, wgpu::TextureViewDimension::D2)));
         }
         let canopy_view = canopy_map.as_ref().map(|t| t.create_view(&Default::default()));
+        if look.sky.haze_receivers.is_some() {
+            draw_entries.push(crate::lumen_haze::receivers::entry());
+        }
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("water-draw-bgl"), entries: &draw_entries });
         // (ppr) the projection pass: the uniform, the opaque depth, the target buffer.
         let cs = wgpu::ShaderStages::COMPUTE;
@@ -2564,6 +2568,7 @@ impl WaterGpu {
                         entries.push(wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(lut) });
                         entries.push(wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::Sampler(samp) });
                     }
+                    crate::lumen_haze::receivers::bind(&look.sky.haze_receivers, &mut entries);
                     self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("water-draw-bg"), layout: &self.draw_bgl, entries: &entries })
                 });
                 *cache = Some((dt.clone(), scene_view.texture().clone(), g, received)); // one per probe cube

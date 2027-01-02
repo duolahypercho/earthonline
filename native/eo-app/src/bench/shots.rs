@@ -1717,6 +1717,7 @@ impl Io<'_> {
                                 }
                             };
                             if observe_lumen && candidate {
+                                self.renderer.arm_haze_receivers(frames + 1);
                                 lumen_sample = Some(eo_render::rt_scene::lumen_evidence::Candidate::sample(
                                     self.renderer, frames + 1, submit,
                                 ));
@@ -1847,7 +1848,11 @@ impl Io<'_> {
             }
             if observe_lumen {
                 let candidate = lumen_sample.ok_or_else(|| anyhow!("no Lumen candidate for frame {frames}"))?;
-                lumen_receipt = Some(candidate.read(self.ctx, frames)?);
+                let mut evidence = candidate.read(self.ctx, frames)?;
+                if let Some(haze) = self.renderer.read_haze_receivers(self.ctx, frames)? {
+                    evidence["haze_receivers"] = haze;
+                }
+                lumen_receipt = Some(evidence);
             }
             if let Some(a) = car_probe {
                 let commands = if car_slots == 0 { Vec::new() } else { a.commands_readback(self.ctx)? };
