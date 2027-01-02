@@ -551,7 +551,8 @@ impl Samples {
             }
         }
         if let Some(issue) = &self.clustered_issue {
-            result["clustered_receivers"] = match *issue.lock().unwrap() {
+            let key = if clustered::sun::requested() { "sun_receivers" } else { "clustered_receivers" };
+            result[key] = match *issue.lock().unwrap() {
                 Some(reason) => json!({"state":"unavailable","scene_frame":f.serial,"reason":reason}),
                 None => clustered::decode(&bytes[bytes.len() - clustered::READBACK as usize..],
                     f.serial, &self.uv, f.layers.first().map_or([0,0], |l| l.size))?,

@@ -1327,6 +1327,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         }
         let started = sample.as_ref().map(|_| Instant::now());
         io.renderer.update(&io.ctx.queue, &cam);
+        if i % every == 0 && io.renderer.light_samples.get().is_some() {
+            io.renderer.prepare_clustered_light_candidate(io.ctx, [w, h]);
+        }
         let requests = if i % every == 0 { layers.prepare(io.renderer, i)? } else { Vec::new() };
         // Keep changes from the simulation ticks between saved images.
         if let Some(sample) = &mut tracked {

@@ -10,6 +10,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+pub(super) mod sun;
+
 const LIMIT: usize = 16;
 const TAP: usize = 3 + LIMIT * 10;
 pub(super) const BYTES: u64 = (3 + 32 * TAP) as u64 * 4;
@@ -20,7 +22,7 @@ pub(super) const READBACK: u64 = BYTES + receiver_counts::BYTES;
 pub(super) fn requested() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("EO_RESTIR_EVIDENCE").as_deref() == Ok("0")
+        sun::requested() || std::env::var("EO_RESTIR_EVIDENCE").as_deref() == Ok("0")
             && std::env::var_os("EO_SHOT_FRAMES").is_some()
             && !lamp_receivers::requested()
             && [
@@ -55,6 +57,9 @@ pub(crate) fn supported_view() -> bool {
 // The city, props and agents share this operand. Only the opaque people
 // material can reclassify an agent and apply its extra channel attenuation.
 pub(crate) fn instrument(mut src: String, class: u32) -> String {
+    if sun::requested() {
+        return sun::instrument(src, class);
+    }
     if !src.contains("fn sky_local_lights_ao(")
         || !src.contains("out.b = rtg_b;")
         || !src.contains("fn fs_rtg(")
@@ -158,7 +163,7 @@ fn controls(uv: &[[f32; 2]], size: [u32; 2], frame: u64) -> Vec<u32> {
 }
 
 impl crate::Renderer {
-    /// Arm only the final draw of a fixed reference still. The ordinary
+    /// Arm a fixed reference still or a saved sun receiver draw. The ordinary
     /// sample map and the final composite transfer belong to that same draw.
     pub fn prepare_clustered_light_candidate(&self, ctx: &crate::GpuContext, size: [u32; 2]) {
         let Some(samples) = self.light_samples.get() else {
@@ -202,6 +207,12 @@ impl crate::Renderer {
 }
 
 pub(super) fn decode(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2]) -> Result<Value> {
+    decode_as(bytes, frame, uv, size, sun::requested())
+}
+
+fn decode_as(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2], sun_taps: bool) -> Result<Value> {
+    let stride = if sun_taps { sun::WORDS } else { 10 };
+    let capacity = (TAP - 3) / stride;
     ensure!(
         bytes.len() == READBACK as usize && size.iter().all(|&n| n > 0),
         "clustered sample extent"
@@ -235,7 +246,7 @@ pub(super) fn decode(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2]) 
                 "wrong clustered winner"
             );
         }
-        let mut candidates = tap[3..].chunks_exact(10).take(seen).filter(|row| {
+        let mut candidates = tap[3..].chunks_exact(stride).take(seen).filter(|row| {
             (row[1] == 4) == (winner[0] == 1)
                 && row[0] == winner[2]
                 && row[7] == winner[3]
@@ -254,10 +265,11 @@ pub(super) fn decode(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2]) 
                 sample["normal_rgb10"] = winner[3].into();
                 "glass_excluded"
             }
-            _ if seen > LIMIT => "candidate_overflow",
+            _ if seen > capacity => "candidate_overflow",
             1 if first.is_none() => "unsupported_people",
             _ if first.is_none() => "no_matching_fragment",
             _ if candidates.next().is_some() => "ambiguous_fragment",
+            _ if sun_taps => sun::decode(&mut sample, first.unwrap())?,
             _ => {
                 let row = first.unwrap();
                 let class = match row[1] {
@@ -303,6 +315,10 @@ pub(super) fn decode(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2]) 
         };
         sample["state"] = state.into();
         samples.push(sample);
+    }
+    if sun_taps {
+        return Ok(json!({"state":"recorded", "scene_frame":frame, "size":size, "capacity":capacity,
+            "samples":samples, "scope":"Opaque C0 shadow map visibility before cloud, material and contact shading. Unique depth, normal and response match to the saved composite."}));
     }
     Ok(
         json!({"state":"recorded","scene_frame":frame,"size":size,"capacity":LIMIT,
