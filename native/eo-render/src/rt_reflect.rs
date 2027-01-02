@@ -29,7 +29,7 @@ pub const LUMEN_REFLECTION_SWITCH: &str = "--lumen-reflections";
 pub const NO_LUMEN_REFLECTION_SWITCH: &str = "--no-lumen-reflections";
 pub const LUMEN_REFLECTION_SWITCHES: [&str; 2] = [LUMEN_REFLECTION_SWITCH, NO_LUMEN_REFLECTION_SWITCH];
 use crate::lighting;
-use crate::rt_gi::lumen::hit_cache::{ViewLightHistory, LocalSources, local_sources};
+use crate::rt_gi::lumen::hit_cache::{ViewLightHistory, ViewSources, LocalSources, local_sources};
 use crate::rt_gi::lumen::screen;
 use crate::rt_gi::lumen::waves::Shared;
 use crate::rt_scene::RtScene;
@@ -821,11 +821,12 @@ impl RtReflect {
     /// for the composite (and populates `glass_view()`), or None when nothing was traced.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, look: &crate::look::LookGpu, depth: &wgpu::TextureView, gb_n: &wgpu::TextureView, gb_c: &wgpu::TextureView, gb_d: &wgpu::TextureView, ts: lighting::Ts<'_>) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
-        self.encode_with_screen(enc, scene, look, depth, gb_n, gb_c, gb_d, ts, None, None, local_sources(look, scene.regional))
+        let sources = ViewSources::new(local_sources(look, scene.regional));
+        self.encode_with_screen(enc, scene, look, depth, gb_n, gb_c, gb_d, ts, None, None, &sources)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn encode_with_screen(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, look: &crate::look::LookGpu, depth: &wgpu::TextureView, gb_n: &wgpu::TextureView, gb_c: &wgpu::TextureView, gb_d: &wgpu::TextureView, ts: lighting::Ts<'_>, probe_ts: lighting::Ts<'_>, screen: Option<&screen::Frame>, sources: LocalSources) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
+    pub(crate) fn encode_with_screen(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, look: &crate::look::LookGpu, depth: &wgpu::TextureView, gb_n: &wgpu::TextureView, gb_c: &wgpu::TextureView, gb_d: &wgpu::TextureView, ts: lighting::Ts<'_>, probe_ts: lighting::Ts<'_>, screen: Option<&screen::Frame>, view_sources: &ViewSources) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
         let t0 = std::time::Instant::now();
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
@@ -925,16 +926,9 @@ impl RtReflect {
             st.frame_bgs.len() - 1
         };
         st.frame = st.frame.wrapping_add(1);
-        // A primary screen hit can still see a changed lamp when secondary
-        // ray lighting is disabled. In this case local_sources skipped the
-        // sky snapshot, so obtain it only if we can sample the old HDR.
-        let sources = if !scene.regional && !look.options.rt_local_lights
-            && ((screen.is_some() && self.lumen_screen_trace_active()) || (self.hybrid_reflect && ssr_on)
-                || prev_hdr.texture().mip_level_count() > 2)
-        {
-            let (editor, room) = look.sky.local_sources();
-            LocalSources { editor, room }
-        } else { sources };
+        let previous_color = (screen.is_some() && self.lumen_screen_trace_active())
+            || (self.hybrid_reflect && ssr_on) || prev_hdr.texture().mip_level_count() > 2;
+        let sources = view_sources.for_pass(look, scene.regional, previous_color);
         let cur = Cam { vp, eye, fwd, prev_half: st.active_size.map(|_| size) };
         let prev = match st.prior_reflection(cur, sources) {
             Ok(camera) => Some(camera),

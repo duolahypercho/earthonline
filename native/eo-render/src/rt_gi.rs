@@ -440,6 +440,12 @@ struct State {
     last_probes: Option<lumen::probe_filter::Submission>,
 }
 
+// The legacy trace rejects a 1x1 stand-in. Lumen replaces its candidate
+// and also requires the shared screen-depth hierarchy for this view.
+fn reads_previous_color(lumen: bool, hierarchy: bool, extent: Option<(u32, u32)>) -> bool {
+    (!lumen || hierarchy) && extent.is_some_and(|(w, h)| w > 1 && h > 1)
+}
+
 impl State {
     // Only an actual GI draw consumes the snapshot. An editor or room edit
     // invalidates reprojection and the probe guide together, without
@@ -1093,8 +1099,8 @@ impl RtGi {
         rc_bg: Option<&wgpu::BindGroup>,
         ts: lighting::Ts<'_>,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
-        let sources = lumen::hit_cache::local_sources(look, scene.regional);
-        self.encode_with_finish(enc, scene, look, depth, gb_n, None, rc_bg, ts, None, None, None, None, None, sources)
+        let sources = lumen::hit_cache::ViewSources::new(lumen::hit_cache::local_sources(look, scene.regional));
+        self.encode_with_finish(enc, scene, look, depth, gb_n, None, rc_bg, ts, None, None, None, None, None, &sources)
     }
 
     /// The opaque reflection buffer holds the final perceptual roughness.
@@ -1114,7 +1120,7 @@ impl RtGi {
         samples: Option<&crate::light_samples::Samples>,
         object_epoch: Option<[u64; 2]>,
         groom_start: Option<(&crate::people_strands::PeopleStrandsGpu, u64)>,
-        sources: lumen::hit_cache::LocalSources,
+        view_sources: &lumen::hit_cache::ViewSources,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
         let t0 = std::time::Instant::now();
         let mut guard = self.state.lock().unwrap();
@@ -1209,6 +1215,9 @@ impl RtGi {
             st.frame_bg[bg_slot] = Some((key, bg));
         }
         st.frame = st.frame.wrapping_add(1);
+        let previous_color = reads_previous_color(screen_bound.is_some(), screen.is_some(),
+            prev_hdr.as_ref().map(|view| (view.texture().width(), view.texture().height())));
+        let sources = view_sources.for_pass(look, scene.regional, previous_color);
         let prev = match st.prior_gather(cur, sources) {
             Ok(old) => Some(old),
             Err(reason) => {
@@ -1463,6 +1472,18 @@ mod bench;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gi_history_previous_image_requires_the_live_trace_inputs() {
+        let real = Some((640, 360));
+        assert!(reads_previous_color(false, false, real), "legacy screen trace");
+        assert!(reads_previous_color(true, true, real), "Lumen screen trace");
+        assert!(!reads_previous_color(true, false, real), "unavailable hierarchy");
+        for size in [None, Some((1, 1)), Some((640, 1)), Some((1, 360))] {
+            assert!(!reads_previous_color(false, false, size));
+            assert!(!reads_previous_color(true, true, size));
+        }
+    }
 
     #[test]
     fn gi_history_static_camera_follows_editor_and_room_light_changes_once() {

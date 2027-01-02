@@ -415,6 +415,38 @@ pub(crate) fn local_sources(look: &crate::look::LookGpu, regional: bool) -> Loca
     LocalSources { editor, room }
 }
 
+/// The two view passes share one frame snapshot. Even without local lights
+/// on secondary rays, the previous lit image can contain their direct light.
+/// Fetch that metadata only if a live pass can sample the previous image.
+/// World caches keep the original, ray-only snapshot.
+pub(crate) struct ViewSources {
+    rays: LocalSources,
+    image: std::cell::OnceCell<LocalSources>,
+}
+
+impl ViewSources {
+    pub(crate) fn new(rays: LocalSources) -> Self {
+        Self { rays, image: Default::default() }
+    }
+
+    pub(crate) fn for_pass(&self, look: &crate::look::LookGpu, regional: bool, previous_color: bool) -> LocalSources {
+        self.resolve(regional, look.options.rt_local_lights, previous_color, || look.sky.local_sources())
+    }
+
+    fn resolve(
+        &self, regional: bool, ray_lights: bool, previous_color: bool,
+        read: impl FnOnce() -> (EditorSources, u64),
+    ) -> LocalSources {
+        if regional { return LocalSources::default(); }
+        if ray_lights { return self.rays.clone(); }
+        if !previous_color { return LocalSources::default(); }
+        self.image.get_or_init(|| {
+            let (editor, room) = read();
+            LocalSources { editor, room }
+        }).clone()
+    }
+}
+
 /// Each cache remembers its last update independently. A skipped update must
 /// not consume another cache's edit. Ignore revisions, traffic and DI samples.
 #[derive(Default)]
@@ -1032,6 +1064,57 @@ pub(crate) fn with_test_mode<R>(mode: TestMode, body: impl FnOnce() -> R) -> R {
     }
     let _restore = Restore(MODE.with(|s| s.replace(Some(mode))));
     body()
+}
+
+#[test]
+fn view_sources_previous_image_shares_edits_but_not_history_clocks() {
+    use crate::sky::GpuLight;
+    let lamp = GpuLight {
+        pos: [1., 3., 1.], intensity: 200., color: [1., 0.6, 0.25], range: 8.,
+        ..Default::default()
+    };
+    let moved = GpuLight { pos: [4., 3., 1.], ..lamp };
+    let mut gi = ViewLightHistory::default();
+    let mut reflection = ViewLightHistory::default();
+    let mut world = World::default();
+    let mut draw = |lights, room, reflect: bool| {
+        let view = ViewSources::new(LocalSources::default());
+        let gi_sources = view.resolve(false, false, true, || (GpuLight::editor_sources(lights), room));
+        let gi_result = gi.previous(gi_sources, Some(1), |_| true);
+        let reflection_result = reflect.then(|| {
+            let sources = view.resolve(false, false, true, || panic!("read the sky twice"));
+            reflection.previous(sources, Some(2), |_| true)
+        });
+        // Neither the ray cache nor a pass with no previous image can see
+        // a primary-only edit, even after a screen consumer read the sky.
+        assert!(!world.change_lights(view.rays.clone()));
+        let unlit = view.resolve(false, false, false, || unreachable!());
+        assert!(unlit.editor.is_none() && unlit.room == 0);
+        (gi_result, reflection_result)
+    };
+    let edit = Err("editor lights changed");
+    let switched = Err("room lights changed");
+    assert_eq!(draw(vec![], 0, true), (Ok(1), Some(Ok(2))));
+    assert_eq!(draw(vec![lamp], 0, true), (edit, Some(edit)));
+    assert_eq!(draw(vec![lamp], 0, true), (Ok(1), Some(Ok(2))));
+    assert_eq!(draw(vec![moved], 0, false), (edit, None));
+    assert_eq!(draw(vec![moved], 0, true), (Ok(1), Some(edit)));
+    assert_eq!(draw(vec![moved], 1, true), (switched, Some(switched)));
+    assert_eq!(draw(vec![], 2, true), (edit, Some(edit)));
+    assert_eq!(draw(vec![], 2, true), (Ok(1), Some(Ok(2))));
+}
+
+#[test]
+fn view_sources_previous_image_skips_ineligible_and_already_observed_reads() {
+    let view = ViewSources::new(LocalSources { editor: None, room: 8 });
+    for (regional, rays, previous, expected) in [
+        (true, true, true, 0), (true, false, true, 0), (false, false, false, 0),
+        (false, true, false, 8), (false, true, true, 8),
+    ] {
+        let source = view.resolve(regional, rays, previous, || panic!("unexpected sky read"));
+        assert_eq!(source.room, expected);
+    }
+    assert!(view.image.get().is_none());
 }
 
 #[test]

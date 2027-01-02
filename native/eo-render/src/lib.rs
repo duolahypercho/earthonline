@@ -6873,12 +6873,13 @@ impl Renderer {
                 }
                 Some(depths.encode(enc, active_depth, active_size, pre_vel.as_ref(), probe_ts, samples))
             });
+            let view_sources = rt_gi::lumen::hit_cache::ViewSources::new(sources);
             let gi = match gi_inputs {
                 Some((g, n)) => {
                     let finish = environment.as_ref().filter(|_| g.directional);
                     g.encode_with_finish(enc, scene, &self.look, active_depth, n, finish, rc_bg, lts, probe_ts,
                         lumen_screen.as_ref(), samples,
-                        (self.planet.is_none() && g.history_active()).then(|| [self.vis_writes(), self.vis_added()]), groom_start, sources.clone())
+                        (self.planet.is_none() && g.history_active()).then(|| [self.vis_writes(), self.vis_added()]), groom_start, &view_sources)
                 }
                 None if pt.is_some() => None,
                 None => {
@@ -6891,7 +6892,7 @@ impl Renderer {
                 grid_cells = self.rt_gi.as_ref().and_then(rt_gi::lumen::hit_cache::grid_lookup);
             }
             let refl = match reflection_inputs {
-                Some((r, n, c, d)) => r.encode_with_screen(enc, scene, &self.look, active_depth, n, c, &d, lts, probe_ts, lumen_screen.as_ref(), sources),
+                Some((r, n, c, d)) => r.encode_with_screen(enc, scene, &self.look, active_depth, n, c, &d, lts, probe_ts, lumen_screen.as_ref(), &view_sources),
                 None if pt_spec_ran => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_GLASS, "rt-glass (pt-spec)");
                     None
