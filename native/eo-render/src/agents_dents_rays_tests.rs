@@ -77,7 +77,7 @@ fn a_vertex_no_dent_reaches_is_the_same_bytes() {
 }
 
 fn car(model: u32) -> RtAgentInstance {
-    RtAgentInstance { pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, model, color: 0, flags: 0 }
+    RtAgentInstance { pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0], scale: 1.0, model, color: 0, flags: 0, card_actor: None }
 }
 
 /// Models 3 (caged, mesh 0), 4 (no cage, mesh 1).

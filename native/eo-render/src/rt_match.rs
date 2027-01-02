@@ -254,6 +254,8 @@ impl SkinSources {
 /// One agent this frame that the slots could pose (agents.rs `upload`, only with the part on).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinCand {
+    /// Stable owner of this body's surface cards across uploads.
+    pub card_actor: Option<crate::agents::CardActor>,
     /// Camera tier origin for a player on its dedicated live palette.
     pub player_center: Option<[f32; 3]>,
     /// Its index in this frame's agent buffer (the entry `ag_pose` takes).
@@ -343,6 +345,8 @@ impl SkinLayout {
 /// One posed body this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinPick {
+    /// Follows the selected body when camera order or the pose slot changes.
+    pub card_actor: Option<crate::agents::CardActor>,
     // (map word offset, dynamic hero vertex base), only for a current live dispatch.
     live: Option<(u32, u32)>,
     pub slot: u32,
@@ -423,7 +427,11 @@ pub fn select(eye: Vec3, cands: &[SkinCand], src: &SkinSources, layout: &SkinLay
             }
         }
         if let Some((slot, l, key)) = chosen {
-            picks.push(SkinPick { live: None, slot: slot as u32, agent: c.agent, model: c.model, lod: l, key, pos: c.pos, radius: body_r.max(0.5), color_flags: c.color_flags });
+            let card_actor = c.card_actor.filter(|a| !creature && matches!(a, crate::agents::CardActor::Walker(_)));
+            picks.push(SkinPick {
+                card_actor, live: None, slot: slot as u32, agent: c.agent, model: c.model, lod: l, key,
+                pos: c.pos, radius: body_r.max(0.5), color_flags: c.color_flags,
+            });
         }
     }
     picks
@@ -798,7 +806,7 @@ mod tests {
         let l = SkinLayout { hero_slots: 1, near_slots: 2, hero_v: 9000, hero_i: 36000, near_v: 3000, near_i: 12000 };
         let ped = [6.0, 34.0, 145.0, 240.0];
         let cre = [1.5, 6.0, 20.0, 60.0];
-        let c = |agent, model, x: f32| SkinCand { player_center: None, agent, model, pos: [x, 0.0, 0.0], scale: 1.0, color_flags: [1., 1., 1., if model == 0 { agent as f32 } else { 0. }] };
+        let c = |agent, model, x: f32| SkinCand { card_actor: None, player_center: None, agent, model, pos: [x, 0.0, 0.0], scale: 1.0, color_flags: [1., 1., 1., if model == 0 { agent as f32 } else { 0. }] };
         let cands = [c(5, 0, 20.0), c(1, 0, 2.0), c(2, 0, 3.0), c(3, 1, 4.0), c(4, 0, 50.0), c(6, 2, 1.0)];
         let picks = select(Vec3::ZERO, &cands, &src, &l, ped, cre);
         let got: Vec<(u32, u32, u32)> = picks.iter().map(|p| (p.agent, p.slot, p.lod)).collect();
@@ -809,6 +817,35 @@ mod tests {
         assert_eq!(picks.iter().map(|p| p.color_flags[3]).collect::<Vec<_>>(), vec![1., 2., 0.]);
         assert_eq!(got, vec![(1, 0, 0), (2, 1, 1), (3, 2, 0)]);
         assert!(select(Vec3::ZERO, &cands, &src, &SkinLayout::default(), ped, cre).is_empty());
+    }
+
+    #[test]
+    fn card_actor_follows_the_body_across_pose_slots_without_changing_gpu_jobs() {
+        use crate::agents::CardActor::{Vehicle, Walker};
+        let src = sources();
+        let layout = SkinLayout { hero_slots: 1, near_slots: 3, hero_v: 9000, hero_i: 36000, near_v: 3000, near_i: 12000 };
+        let body = |agent, model, x, actor| SkinCand {
+            card_actor: Some(actor), player_center: None, agent, model,
+            pos: [x, 0., 0.], scale: 1., color_flags: [1.; 4],
+        };
+        let actors = [body(0, 0, 3., Walker(90)), body(1, 0, 1., Walker(50)),
+                      body(2, 0, 2., Vehicle(90)), body(3, 1, 4., Walker(10))];
+        let choose = |eye| select(eye, &actors, &src, &layout, [6., 34., 145., 240.], [1.5, 6., 20., 60.]);
+        let left = choose(Vec3::ZERO);
+        let right = choose(Vec3::X * 5.);
+        let hero = |picks: &[SkinPick]| picks.iter().find(|p| p.slot == 0).unwrap().card_actor;
+        assert_eq!(hero(&left), Some(Walker(50)));
+        assert_eq!(hero(&right), Some(Walker(90)));
+        for picks in [&left, &right] {
+            assert_eq!(picks.len(), 4);
+            for p in picks {
+                let actor = match p.agent { 0 => Some(Walker(90)), 1 => Some(Walker(50)), _ => None };
+                assert_eq!(p.card_actor, actor);
+                let job = SkJobGpu::new(p, &layout);
+                let anonymous = SkJobGpu::new(&SkinPick { card_actor: None, ..*p }, &layout);
+                assert_eq!(bytemuck::bytes_of(&job), bytemuck::bytes_of(&anonymous));
+            }
+        }
     }
 
     #[test]
@@ -838,13 +875,14 @@ mod tests {
         src.map_fitted_actor(0, 140, 88, &[3, 5, 14, 72, 14]);
         let map = src.portrait.unwrap();
         let layout = SkinLayout::plan(&src, SKIN_REGION_WORDS, SKIN_MAX_VERTS);
-        let walker = SkinCand { player_center: None, agent: 32, model: 0, pos: [1., 2., -3.], scale: 1., color_flags: [1., 1., 1., 0.] };
+        let walker = SkinCand { card_actor: Some(crate::agents::CardActor::Walker(72)), player_center: None, agent: 32, model: 0, pos: [1., 2., -3.], scale: 1., color_flags: [1., 1., 1., 0.] };
         let pick = select(Vec3::ZERO, &[walker], &src, &layout, [6., 34., 145., 240.], [0.; 4])[0];
         let inst = eo_agents::HeroInstanceData {
             mesh_slice: [140, 88, 1000, walker.agent], pos_scale: [1., 2., -3., 1.], ..Default::default()
         };
         let mut accepted = pick;
         accepted.use_live_mesh(map, inst);
+        assert_eq!(accepted.card_actor, walker.card_actor);
         let job = SkJobGpu::new(&accepted, &layout);
         let start = job.map_offset as usize;
         assert_eq!(accepted.live_vertex_count(), 3);

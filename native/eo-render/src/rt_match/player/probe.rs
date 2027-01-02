@@ -450,7 +450,7 @@ fn rt_player_lod_witness_joins_only_the_unique_flagged_person_on_this_upload() {
     let hand_prop = GpuAgent { model: 0, flags: AGENT_PLAYER, scale: 1., ..Default::default() };
     let player = GpuAgent { model: 1, pos: [0., 1., 2.], ..hand_prop };
     let models = [Role::Other, Role::Person(Some([0, 1])), Role::Person(None)];
-    let picked = SkinCand { agent: 1, model: player.model, scale: player.scale, pos: player.pos,
+    let picked = SkinCand { card_actor: None, agent: 1, model: player.model, scale: player.scale, pos: player.pos,
         player_center: Some(player.pos), color_flags: [1.; 4] };
     let upload = [hand_prop, player, GpuAgent { flags: 0, ..player }, hand_prop];
     let selection = Selection::from_upload(&upload, &models);

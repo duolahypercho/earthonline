@@ -474,6 +474,7 @@ mod tests {
             ..Default::default()
         });
         let candidates = [0, 1].map(|agent| SkinCand {
+            card_actor: None,
             player_center: None,
             agent,
             model: 0,
@@ -492,6 +493,7 @@ mod tests {
         };
         frame.velocity(stamp, true, &[[1.; 4]; 3], &[[0.; 4]; 3]);
         let ray = SkinPick {
+            card_actor: None,
             live: None,
             slot: 6,
             agent: 0,

@@ -32,6 +32,44 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use wgpu::util::DeviceExt;
 
+/// Stable actor behind a moving surface card. Kept on the CPU across pose and LOD selection.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CardActor {
+    Vehicle(u64),
+    Walker(u64),
+}
+
+struct AgentUpload<'a> {
+    agents: std::borrow::Cow<'a, [GpuAgent]>,
+    actors: &'a [Option<CardActor>],
+}
+
+impl<'a> AgentUpload<'a> {
+    fn new(agents: &'a [GpuAgent], claimed: &[u32], actors: &'a [Option<CardActor>]) -> Self {
+        let n = agents.len().min(AGENT_CAPACITY as usize);
+        // Validate the original list before truncation. A stale list may happen to match the cap.
+        let actors = if actors.len() == agents.len() { &actors[..n] } else { &[] };
+        let mut agents = std::borrow::Cow::Borrowed(&agents[..n]);
+        if !claimed.is_empty() && n != 0 {
+            let marked = agents.to_mut();
+            for &idx in claimed {
+                if let Some(a) = marked.get_mut(idx as usize) {
+                    a.flags |= eo_agents::AGENT_HERO_CLAIMED;
+                }
+            }
+        }
+        Self { agents, actors }
+    }
+
+    fn vehicle(&self, index: usize) -> Option<CardActor> {
+        self.actors.get(index).copied().flatten().filter(|a| matches!(a, CardActor::Vehicle(_)))
+    }
+
+    fn walker(&self, index: usize) -> Option<CardActor> {
+        self.actors.get(index).copied().flatten().filter(|a| matches!(a, CardActor::Walker(_)))
+    }
+}
+
 /// Agents the buffers hold.
 pub const AGENT_CAPACITY: u32 = 32_768;
 /// Views: the camera and three cascades.
@@ -2659,6 +2697,17 @@ fn rail_door_offset(group: usize, phase: f32) -> glam::Vec3 {
     glam::Vec3::new(side * 0.064 * smooth(0., 0.18), 0., slide * smooth(0.12, 1.))
 }
 
+fn rail_leaf(instance: crate::rt_scene::RtAgentInstance, model: u32, offset: glam::Vec3, lamp_owners: bool) -> crate::rt_scene::RtAgentInstance {
+    crate::rt_scene::RtAgentInstance {
+        model,
+        pos: (glam::Vec3::from(instance.pos) + offset).to_array(),
+        // The body owns both the lights and the card. Leaves only contribute geometry.
+        flags: instance.flags | if lamp_owners { FLAG_PARKED } else { 0 },
+        card_actor: None,
+        ..instance
+    }
+}
+
 const RAIL_DOOR_KINDS: usize = rail_lrv4::SLIDES.len();
 
 /// The descriptor of one map of a rail material (gltf_maps.wgsl `pbr_core`).
@@ -4883,7 +4932,18 @@ impl AgentsGpu {
 
     /// This frame's agents (at most `AGENT_CAPACITY`; the rest are dropped).
     pub fn upload(&self, queue: &wgpu::Queue, agents: &[GpuAgent]) -> usize {
-        let n = agents.len().min(AGENT_CAPACITY as usize);
+        self.upload_identified(queue, agents, &[])
+    }
+
+    /// Optional actor identities follow the full input order. An empty or misaligned list binds none.
+    pub fn upload_identified(&self, queue: &wgpu::Queue, agents: &[GpuAgent], actors: &[Option<CardActor>]) -> usize {
+        self.upload_claimed(queue, agents, &[], actors)
+    }
+
+    fn upload_claimed(&self, queue: &wgpu::Queue, agents: &[GpuAgent], claimed: &[u32], actors: &[Option<CardActor>]) -> usize {
+        let upload = AgentUpload::new(agents, claimed, actors);
+        let agents = upload.agents.as_ref();
+        let n = agents.len();
         if let Some(g) = &self.dents {
             g.invalidate(); // (`--car-damage`) no car dented until `set_dents` names this list's
         }
@@ -4976,19 +5036,14 @@ impl AgentsGpu {
                         model: a.model,
                         color: if rail { 0xffffffff } else { a.color },
                         flags: rt_flags,
+                        card_actor: upload.vehicle(agent_i),
                     };
                     rt_v.push(instance);
                     if rail {
                         let rotation = glam::Quat::from_array(a.rot);
                         for (group, model) in self.rail_leaves(a.model) {
                             let offset = rotation * rail_door_offset(group, a.clip_phase) * a.scale;
-                            rt_v.push(crate::rt_scene::RtAgentInstance {
-                                model,
-                                pos: (glam::Vec3::from(a.pos) + offset).to_array(),
-                                // the car's lamps are the car's: each door leaf threw its own pair
-                                flags: instance.flags | if lamp_owners { FLAG_PARKED } else { 0 },
-                                ..instance
-                            });
+                            rt_v.push(rail_leaf(instance, model, offset, lamp_owners));
                         }
                     }
                     if let Some(of) = &mut rt_of {
@@ -5005,6 +5060,7 @@ impl AgentsGpu {
                         color_flags: self.rt_wardrobe.color_flags(a.color, a.model, self.portrait_model(a.model)),
                         flags: a.flags,
                         agent: agent_i as u32,
+                        card_actor: upload.walker(agent_i),
                     });
                 }
             }
@@ -5020,7 +5076,10 @@ impl AgentsGpu {
                 if a.scale > 0.0 && (src.keys.contains_key(&(a.model, 0)) || src.keys.contains_key(&(a.model, 1))) {
                     let color_flags = self.rt_wardrobe.color_flags(a.color, a.model, self.portrait_model(a.model));
                     let player_center = src.player.and_then(|p| p.camera_center(a));
-                    cands.push(crate::rt_match::SkinCand { player_center, agent: agent_i as u32, model: a.model, pos: a.pos, scale: a.scale, color_flags });
+                    let card_actor = upload.walker(agent_i).filter(|_| src.creature.get(a.model as usize) == Some(&false));
+                    cands.push(crate::rt_match::SkinCand {
+                        player_center, agent: agent_i as u32, model: a.model, pos: a.pos, scale: a.scale, color_flags, card_actor,
+                    });
                 }
             }
             if let Some(probe) = &self.player_probe {
@@ -5061,20 +5120,31 @@ impl AgentsGpu {
     /// camera view and the first cascade (the hero draws both) and keeps the far cascades.
     /// Returns the agents uploaded and the heroes. Without the hero renderer: `upload`.
     pub fn upload_with_heroes(&self, queue: &wgpu::Queue, agents: &[GpuAgent], hero_frame: crate::people_hero::HeroFrameUpload<'_>) -> (usize, usize) {
+        self.upload_with_heroes_identified(queue, agents, hero_frame, &[])
+    }
+
+    fn upload_with_heroes_identified(
+        &self, queue: &wgpu::Queue, agents: &[GpuAgent], hero_frame: crate::people_hero::HeroFrameUpload<'_>, actors: &[Option<CardActor>],
+    ) -> (usize, usize) {
         let Some(h) = &self.hero else {
-            return (self.upload(queue, agents), 0);
+            return (self.upload_identified(queue, agents, actors), 0);
         };
         let nh = h.upload_crowd_frame(queue, hero_frame, agents);
-        (self.upload_claimed(queue, agents, &h.claimed_agent_indices()), nh)
+        (self.upload_claimed(queue, agents, &h.claimed_agent_indices(), actors), nh)
     }
 
     /// (`--npc-hero`) `upload_with_heroes` with no new hero frame: the agents marked with the
     /// heroes' claims as the last frame wrote them, the heroes' own buffers left as they are
     /// (nothing of theirs changed). Without the hero renderer: `upload`.
     pub fn upload_keeping_heroes(&self, queue: &wgpu::Queue, agents: &[GpuAgent]) -> usize {
+        self.upload_keeping_heroes_identified(queue, agents, &[])
+    }
+
+    /// Refresh this frame's identities while retaining the previous hero claims.
+    pub fn upload_keeping_heroes_identified(&self, queue: &wgpu::Queue, agents: &[GpuAgent], actors: &[Option<CardActor>]) -> usize {
         match &self.hero {
-            Some(h) => self.upload_claimed(queue, agents, &h.claimed_agent_indices()),
-            None => self.upload(queue, agents),
+            Some(h) => self.upload_claimed(queue, agents, &h.claimed_agent_indices(), actors),
+            None => self.upload_identified(queue, agents, actors),
         }
     }
 
@@ -5084,24 +5154,16 @@ impl AgentsGpu {
         self.hero.as_ref().is_some_and(|h| h.selection_changed(&hero.instances))
     }
 
-    /// `upload`, each of the `claimed` people marked `AGENT_HERO_CLAIMED`.
-    fn upload_claimed(&self, queue: &wgpu::Queue, agents: &[GpuAgent], claimed: &[u32]) -> usize {
-        if claimed.is_empty() || agents.is_empty() {
-            return self.upload(queue, agents);
-        }
-        let n = agents.len().min(AGENT_CAPACITY as usize);
-        let mut marked: Vec<GpuAgent> = agents[..n].to_vec();
-        for &idx in claimed {
-            if let Some(a) = marked.get_mut(idx as usize) {
-                a.flags |= eo_agents::AGENT_HERO_CLAIMED;
-            }
-        }
-        self.upload(queue, &marked)
-    }
-
     /// (`--npc-hero`) `upload_with_heroes` from the feed's own output.
     pub fn upload_hero_output(&self, queue: &wgpu::Queue, agents: &[GpuAgent], hero: &eo_agents::HeroFrameOutput) -> (usize, usize) {
-        self.upload_with_heroes(queue, agents, crate::people_hero::HeroFrameUpload::from_output(hero))
+        self.upload_hero_output_identified(queue, agents, hero, &[])
+    }
+
+    /// Attach actor identities to a newly selected hero frame and its crowd.
+    pub fn upload_hero_output_identified(
+        &self, queue: &wgpu::Queue, agents: &[GpuAgent], hero: &eo_agents::HeroFrameOutput, actors: &[Option<CardActor>],
+    ) -> (usize, usize) {
+        self.upload_with_heroes_identified(queue, agents, crate::people_hero::HeroFrameUpload::from_output(hero), actors)
     }
 
     /// (`--npc-hero`) Bind the hero probe's street reflection cube and its SH9 bounce.
@@ -6079,6 +6141,51 @@ mod enclosed_agent_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn card_actor_upload_keeps_original_rows_across_claims_and_capacity() {
+        use super::{AGENT_CAPACITY, AgentUpload, CardActor};
+        let cap = AGENT_CAPACITY as usize;
+        let agents = vec![eo_agents::GpuAgent::default(); cap + 1];
+        let mut actors = vec![None; agents.len()];
+        actors[0] = Some(CardActor::Vehicle(0));
+        actors[cap - 1] = Some(CardActor::Walker(u64::MAX));
+        let claimed = [cap as u32 - 1, cap as u32];
+        for claims in [&[][..], &claimed[..]] {
+            let upload = AgentUpload::new(&agents, claims, &actors);
+            assert_eq!(upload.agents.len(), cap);
+            assert_eq!(upload.vehicle(0), actors[0]);
+            assert_eq!(upload.walker(cap - 1), actors[cap - 1]);
+            assert_eq!(upload.walker(0), None);
+            assert_eq!(upload.vehicle(cap - 1), None);
+            assert_eq!(upload.walker(1), None);
+            assert_eq!(upload.walker(cap), None);
+            let marked = upload.agents[cap - 1].flags & eo_agents::AGENT_HERO_CLAIMED != 0;
+            assert_eq!(marked, !claims.is_empty());
+            for invalid in [&[][..], &actors[..cap]] {
+                let unbound = AgentUpload::new(&agents, claims, invalid);
+                assert_eq!(unbound.vehicle(0), None);
+                assert_eq!(unbound.walker(cap - 1), None);
+            }
+            assert_eq!(AgentUpload::new(&agents[..cap], claims, &actors).vehicle(0), None);
+        }
+        assert_eq!(agents[cap - 1].flags & eo_agents::AGENT_HERO_CLAIMED, 0);
+    }
+
+    #[test]
+    fn card_actor_rail_leaves_do_not_duplicate_the_vehicle() {
+        let body = crate::rt_scene::RtAgentInstance {
+            card_actor: Some(super::CardActor::Vehicle(91)), model: 7, flags: 0, color: 0,
+            pos: [1., 2., 3.], rot: [0., 0., 0., 1.], scale: 1.,
+        };
+        for lamps in [true, false] {
+            let leaf = super::rail_leaf(body, 8, glam::Vec3::X, lamps);
+            assert_eq!(leaf.card_actor, None);
+            assert_eq!(leaf.pos, [2., 2., 3.]);
+            assert_eq!(leaf.model, 8);
+            assert_eq!(leaf.flags & super::FLAG_PARKED != 0, lamps);
+        }
+    }
+
     #[test]
     fn people_room_light_shaders() {
         use crate::look::{ShaderFeatures, with_shader_features};
