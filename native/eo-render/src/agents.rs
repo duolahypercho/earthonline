@@ -4604,7 +4604,7 @@ impl AgentsGpu {
         if !self.active.load(Ordering::Relaxed) { return }
         let Some(inputs) = self.rt_skin_inputs() else { return };
         if let Some(record) = scene.player_trace(&inputs) {
-            probe.encode(enc, &self.cmds, record);
+            probe.encode(enc, &self.cmds, record, self.camera_spans.as_ref());
         }
     }
 
@@ -4991,7 +4991,17 @@ impl AgentsGpu {
                 }
             }
             if let Some(probe) = &self.player_probe {
-                probe.upload(&agents[..n], &cands);
+                // Read the same valid history rows just uploaded for this batch.
+                let tracker = self.prev_tracker.lock().unwrap();
+                probe.upload(&agents[..n], &cands, |i| {
+                    self.vel_prev_buf.as_ref()?;
+                    let p = tracker.out.get(i).filter(|p| p.valid != 0)?;
+                    Some((GpuAgent {
+                        pos: p.pos, rot: p.rot, anim: p.anim, steer: p.steer,
+                        clip_phase: p.clip_phase, clip: p.clip, speed: p.speed, scale: p.scale,
+                        ..agents[i]
+                    }, p.prev_live_base))
+                });
             }
         }
         n
@@ -5900,6 +5910,10 @@ impl AgentsGpu {
             pass.set_vertex_buffer(0, self.vbuf.slice(..));
             pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             pass.multi_draw_indexed_indirect(&self.cmds, 0, self.mesh_count);
+            if let Some(probe) = &self.player_probe {
+                let hist = self.live_palette_hist.lock().unwrap();
+                probe.velocity(self.vel_prev_bg.is_some(), &hist.cur_hero, &hist.prev_hero);
+            }
             if let Some(pg) = &self.velocity_glass && self.glass_end != 0 {
                 pass.set_pipeline(pg);
                 pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.glass_end);

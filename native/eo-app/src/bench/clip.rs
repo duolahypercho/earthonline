@@ -1404,6 +1404,14 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 // sample carries its own age and palette, unlike the current
                 // shadow counters. Keep it even for an ordinary-path control.
                 record["posed_page_cull"] = io.renderer.posed_page_cull_status();
+                if std::env::var("EO_RT_PLAYER_WITNESS").is_ok_and(|s| s == "1") {
+                    record["player_trace_sample"] = io.renderer.agents.get()
+                        .filter(|a| a.enabled() && io.renderer.trace_camera_supported())
+                        .and_then(|a| a.player_trace_sample())
+                        .unwrap_or_else(|| json!({"state":"unavailable","skeletal":null,
+                            "reason":if eo_render::rt_match::skin() { "player_or_trace_probe_unavailable" }
+                                     else { "scene_skin_disabled" }}));
+                }
                 record["agent_velocity_available"] = json!(
                     io.renderer.agents.get().is_some_and(|a| a.has_live_velocity())
                 );

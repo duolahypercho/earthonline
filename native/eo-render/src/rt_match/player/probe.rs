@@ -5,7 +5,10 @@ use super::{Pair, SkinCand, SkinLayout, SkinPick, Source, admission::{Offer, Pub
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, atomic::{AtomicU8, AtomicU64, Ordering}};
 
-const HEADER: u64 = 4 + 2 * crate::DRAW_ARGS_BYTES;
+mod submission;
+use crate::agents::page_cull::CameraCull;
+
+const RECORD: u64 = 4;
 const VISIBLE: u64 = crate::agents::AGENT_CAPACITY as u64 * 4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,6 +70,7 @@ impl Selection {
 
 pub(crate) struct Probe {
     models: Vec<Role>,
+    catalog: submission::Catalog,
     records: wgpu::Buffer,
     visible: wgpu::Buffer,
     staging: wgpu::Buffer,
@@ -85,6 +89,7 @@ pub(super) struct Stamp {
 #[derive(Default)]
 struct Data {
     current: Stamp,
+    frame: submission::Frame,
     body: Option<SkinCand>,
     submitted: Option<Arc<Published>>,
     origin: &'static str,
@@ -164,7 +169,9 @@ impl Probe {
         data.current.epoch = next_epoch();
         let staging = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("player-camera-scatter"),
-            size: HEADER + VISIBLE,
+            // One player record, the same visible scatter and the opaque
+            // indirect list (at most 511 commands in an agent library).
+            size: RECORD + VISIBLE + lib.meshes.len() as u64 * crate::DRAW_ARGS_BYTES,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -175,7 +182,7 @@ impl Probe {
             let ids = [m.meshes[0], m.meshes[1]];
             Role::Person(ids.iter().all(|&id| (id as usize) < lib.meshes.len()).then_some(ids))
         }).collect();
-        Self { models, records: records.clone(), visible: visible.clone(), staging, done: Arc::default(), data: Mutex::new(data) }
+        Self { models, catalog: submission::Catalog::new(lib), records: records.clone(), visible: visible.clone(), staging, done: Arc::default(), data: Mutex::new(data) }
     }
 
     pub(crate) fn bytes(&self) -> u64 {
@@ -188,11 +195,19 @@ impl Probe {
         data.completed = None;
     }
 
-    pub(crate) fn upload(&self, agents: &[eo_agents::GpuAgent], picks: &[SkinCand]) {
+    pub(crate) fn velocity(&self, history: bool, current: &[[f32; 4]], previous: &[[f32; 4]]) {
+        let mut data = self.data.lock().unwrap();
+        let stamp = data.current;
+        data.frame.velocity(stamp, history, current, previous);
+    }
+
+    pub(crate) fn upload(&self, agents: &[eo_agents::GpuAgent], picks: &[SkinCand],
+        previous: impl Fn(usize) -> Option<(eo_agents::GpuAgent, u32)>) {
         let selection = Selection::from_upload(agents, &self.models);
         let (body, origin) = selection.subject(agents, picks);
         let mut data = self.data.lock().unwrap();
         data.current.upload += 1;
+        data.frame.upload(agents, picks, previous);
         data.selection = selection;
         data.body = body;
         data.origin = origin;
@@ -222,8 +237,23 @@ impl Probe {
         data.rejected = Some(s.stamp);
         if status == 1 {
             if data.accept(&s) && let Ok(raw) = self.staging.slice(..).get_mapped_range() {
-                let (header, visible) = raw.split_at(HEADER as usize);
-                data.completed = Some((s.stamp, s.decode(bytemuck::pod_read_unaligned(header), visible)));
+                let (record, rest) = raw.split_at(RECORD as usize);
+                let (visible, commands) = rest.split_at(VISIBLE as usize);
+                let mut words = [0u32; 11];
+                words[0] = bytemuck::pod_read_unaligned(record);
+                for (i, mesh) in s.meshes.iter().enumerate() {
+                    let offset = *mesh as usize * crate::DRAW_ARGS_BYTES as usize;
+                    let cmd: [u32; 5] = bytemuck::pod_read_unaligned(&commands[offset..offset + 20]);
+                    words[1 + i * 5..][..5].copy_from_slice(&cmd);
+                }
+                let mesh = words[0] >> 23;
+                let canonical = s.meshes.iter().position(|&id| id == mesh)
+                    .and_then(|i| self.catalog.source(mesh, &words[1 + i * 5..][..5], &data.frame));
+                let mut decoded = s.decode_source(words, visible, canonical);
+                if let Some(published) = &data.submitted {
+                    decoded["skeletal"] = self.catalog.report(&data.frame, published, commands, visible);
+                }
+                data.completed = Some((s.stamp, decoded));
             }
             self.staging.unmap();
         }
@@ -237,7 +267,7 @@ impl Probe {
     }
 
     pub(crate) fn encode(&self, enc: &mut wgpu::CommandEncoder, cmds: &wgpu::Buffer,
-        submitted: Arc<Published>) {
+        submitted: Arc<Published>, camera: Option<&CameraCull>) {
         let mut data = self.data.lock().unwrap();
         self.harvest(&mut data);
         if submitted.offer.stamp != data.current || submitted.offer.subject != data.body { return; }
@@ -254,11 +284,9 @@ impl Probe {
         data.pending = Some(Sample { stamp: data.current, rt_frame: submitted.frame, meshes,
             source, body, trace: submitted.subject_pick() });
         enc.copy_buffer_to_buffer(&self.records, u64::from(body.agent) * crate::agents::VIEWS * 4, &self.staging, 0, 4);
-        for (lod, mesh) in meshes.into_iter().enumerate() {
-            let n = crate::DRAW_ARGS_BYTES;
-            enc.copy_buffer_to_buffer(cmds, u64::from(mesh) * n, &self.staging, 4 + lod as u64 * n, n);
-        }
-        enc.copy_buffer_to_buffer(&self.visible, 0, &self.staging, HEADER, VISIBLE);
+        data.frame.pages = camera.and_then(CameraCull::page_map);
+        enc.copy_buffer_to_buffer(&self.visible, 0, &self.staging, RECORD, VISIBLE);
+        enc.copy_buffer_to_buffer(cmds, 0, &self.staging, RECORD + VISIBLE, self.staging.size() - RECORD - VISIBLE);
         let done = self.done.clone();
         enc.map_buffer_on_submit(&self.staging, wgpu::MapMode::Read, .., move |r| {
             done.store(if r.is_ok() { 1 } else { 2 }, Ordering::Release);
@@ -267,7 +295,12 @@ impl Probe {
 }
 
 impl Sample {
+    #[cfg(test)]
     fn decode(self, words: [u32; 11], visible: &[u8]) -> Value {
+        self.decode_source(words, visible, None)
+    }
+
+    fn decode_source(self, words: [u32; 11], visible: &[u8], canonical: Option<u32>) -> Value {
         let record = words[0];
         let lod = (record >> 21) & 3;
         let mesh = record >> 23;
@@ -286,7 +319,7 @@ impl Sample {
             });
         let trace = self.trace.filter(|p| p.agent == self.body.agent && p.model == self.body.model && p.pos == self.body.pos);
         let matched = draw.zip(trace).map(|((cmd, entry), p)| {
-            entry == (p.agent | (p.lod << 28)) && p.key.index_count == cmd[0] && p.key.first_index == cmd[2]
+            entry == (p.agent | (p.lod << 28)) && p.key.index_count == cmd[0] && p.key.first_index == canonical.unwrap_or(cmd[2])
                 && i64::from(p.key.src_first) + i64::from(p.key.index_shift) == i64::from(cmd[3] as i32)
                 && p.live.is_none()
         });
@@ -296,6 +329,7 @@ impl Sample {
             "palette": live.then_some(self.source.palette), "joints": live.then_some(self.source.joints),
             "pose": if live { "ag_pose_live_palette" } else { "ordinary_agent_mesh" },
             "camera": draw.map(|(cmd, entry)| json!({"lod":lod, "mesh":mesh, "indices":cmd[0], "first_index":cmd[2],
+                "source_first_index":canonical,
                 "base_vertex":cmd[3] as i32, "instance":cmd[4] + slot, "scatter_entry":entry})),
             "trace":trace.map(|p| json!({"slot":p.slot, "lod":p.lod, "vertices":p.key.vcount,
                 "indices":p.key.index_count, "first_index":p.key.first_index})),

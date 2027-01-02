@@ -393,6 +393,10 @@ impl CameraCull {
         }
     }
 
+    pub(crate) fn page_map(&self) -> Option<residency::PageMap> {
+        self.pool.as_ref().map(|pool| pool.lock().unwrap().page_map())
+    }
+
     // The readback is captured before clearing both views at the next
     // camera begin. A busy ring can report the same serial repeatedly.
     pub(crate) fn upload_pages(&self, queue: &wgpu::Queue, indices: &wgpu::Buffer) {

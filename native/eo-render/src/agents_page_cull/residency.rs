@@ -25,6 +25,32 @@ struct Section {
     page: usize,
 }
 
+/// Immutable translation for the submitted camera list. Never resolve a
+/// delayed readback using a newer frame's physical slot assignments.
+pub(crate) struct PageMap {
+    pub(crate) generation: u32,
+    prefix: u32,
+    slots: Vec<u32>,
+    first_page: Vec<Option<usize>>,
+}
+
+impl PageMap {
+    pub(crate) fn offset(&self, mesh: usize, first: u32, count: u32) -> Option<u32> {
+        let physical = first.checked_sub(self.prefix)? as usize;
+        let slot = physical / PAGE_INDICES;
+        let page = *self.slots.get(slot)?;
+        let relative = (page as usize).checked_sub((*self.first_page.get(mesh)?)?)?;
+        let end = physical.checked_add(count.checked_sub(1)? as usize)? / PAGE_INDICES;
+        for (j, &id) in self.slots.get(slot..=end)?.iter().enumerate() {
+            if id == MISSING || page.checked_add(j as u32)? != id {
+                return None;
+            }
+        }
+        let offset = relative.checked_mul(PAGE_INDICES)?.checked_add(physical % PAGE_INDICES)?;
+        u32::try_from(offset).ok()
+    }
+}
+
 pub(crate) struct Pool {
     sections: Vec<Option<Section>>,
     pages: Vec<Box<[u32]>>,
@@ -304,6 +330,15 @@ impl Pool {
         }
     }
 
+    pub(crate) fn page_map(&self) -> PageMap {
+        PageMap {
+            generation: self.generation,
+            prefix: self.prefix,
+            slots: self.published.clone(),
+            first_page: self.sections.iter().map(|s| s.as_ref().map(|s| s.page)).collect(),
+        }
+    }
+
     pub(crate) fn status(&self) -> Value {
         json!({
             "pages":self.pages.len(), "capacity":self.published.len(),
@@ -348,6 +383,18 @@ impl Pool {
         json!({"generation":words[7], "unsupported_camera":words[8], "unsupported_sun":words[9],
             "camera":views(0), "sun":views(VIEW)})
     }
+}
+
+#[test]
+fn skeletal_clip_resolves_only_contiguous_pages_from_the_submission_generation() {
+    let stride = PAGE_INDICES as u32;
+    let map = PageMap { generation: 7, prefix: 120, slots: vec![3,4,6,MISSING], first_page: vec![Some(3),None] };
+    assert_eq!(map.offset(0,120+stride-1,3),Some(stride-1));
+    assert_eq!(map.offset(0,120+2*stride-1,3),None);
+    assert_eq!(map.offset(0,120+3*stride,3),None);
+    assert_eq!(map.offset(1,120,3),None);
+    assert_eq!(map.offset(0,119,3),None);
+    assert_eq!(map.offset(0,120,0),None);
 }
 
 #[cfg(test)]
