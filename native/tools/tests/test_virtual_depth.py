@@ -116,6 +116,29 @@ class VirtualSun(unittest.TestCase):
         self.assertEqual((posed["pixels"], posed["nearer"], posed["gained"], posed["lost"]), (32, 1, 1, 1))
         self.assertEqual(cell["posed"]["max_abs_depth_delta"], 5/65535)
 
+    def test_terrain_attribution_requires_an_exclusive_redraw_with_real_depth(self):
+        # Old and new slot zero have different world cells. The full arm's
+        # three covered samples in slot five have no fresh terrain command.
+        result = self.verify()
+        self.assertEqual(result["totals"]["culled_exclusive_terrain_pixels"], 0)
+        for doc, folder in ((self.culled, self.on), (self.full, self.off)):
+            src = layer(doc)["vsm"]["caster_feedback"]["source_classes"]
+            src["static"]["single_range"] = dict(candidates=0, accepted=0, rejected=0)
+            save(folder / "cross.json", doc)
+        result = self.verify()
+        row, = result["clips"]["cross"]
+        on, = [c for c in row["cells"] if c["culled_slot"] == 0]
+        off, = [c for c in row["cells"] if c["full_slot"] == 0]
+        self.assertEqual(on["terrain_depth"]["culled"], dict(state="observed", pixels=3))
+        self.assertEqual(off["terrain_depth"]["full"], dict(state="clear", pixels=0))
+        self.assertEqual(result["totals"]["culled_exclusive_terrain_pixels"], 3)
+        self.assertEqual(result["totals"]["full_exclusive_terrain_pixels"], 0)
+        # A future source class must not silently inherit terrain ownership.
+        src = layer(self.culled)["vsm"]["caster_feedback"]["source_classes"]
+        src["static"]["unknown"] = dict(candidates=1, accepted=1, rejected=0)
+        save(self.on / "cross.json", self.culled)
+        self.assertEqual(self.verify()["totals"]["culled_exclusive_terrain_pixels"], 0)
+
     def test_same_submit_overflow_excludes_both_halves_without_borrowing_old_receipt(self):
         doc = self.culled
         pages = deepcopy(frame(doc)["virtual_shadow_maps"])

@@ -131,6 +131,23 @@ def interior(depth, width, tile, slot, posed):
         yield from depth[begin:begin + side]
 
 
+def terrain_depth(image, slot, covered):
+    """Only a freshly cleared static tile can witness exclusive terrain depth."""
+    receipt = image["vsm"]["caster_feedback"]
+    src = receipt["source_classes"]
+    classes = src["static"]
+    bit = 1 << slot
+    if set(classes) != set(casters.STATIC):
+        return dict(state="unknown_classes")
+    if not src["static_redraw_mask"] & bit:
+        return dict(state="retained")
+    if not (receipt["redraw_commands"][slot] and classes["terrain"]["accepted"] & bit):
+        return dict(state="no_terrain")
+    if any(row["candidates"] & bit for name, row in classes.items() if name != "terrain"):
+        return dict(state="mixed")
+    return dict(state="observed" if covered else "clear", pixels=covered)
+
+
 def compare(folders, key, saved):
     _, _, start, end = key
     pair = [arm.get(key) for arm in saved]
@@ -169,6 +186,11 @@ def compare(folders, key, saved):
         for posed, name in enumerate(("static", "posed")):
             values = [interior(depth, a["width"], tile, slot, posed) for depth, slot in zip(data, slots)]
             sample[name] = layers.depth_stats(info, zip(*values))
+        sample["terrain_depth"] = {
+            role: terrain_depth(image, slot, sample["static"][field])
+            for image, slot, role, field in zip(images, slots, ("culled", "full"),
+                                                ("trimmed_covered", "ordinary_covered"))
+        }
         row["cells"].append(sample)
     return row
 
@@ -210,6 +232,8 @@ def verify(culled, full):
             totals["compared_cells"] += row["compared_cells"]
             for cell in row["cells"]:
                 totals["evaluated_cells"] += int(cell["culling_evaluated"])
+                for role, proof in cell["terrain_depth"].items():
+                    totals[role + "_exclusive_terrain_pixels"] += proof.get("pixels", 0)
                 for kind in depth:
                     depth[kind].update({k: v for k, v in cell[kind].items() if count(v)})
     if not totals["evaluated_cells"]:
@@ -222,7 +246,9 @@ def verify(culled, full):
                 scope="World cell is [level, x, y]. Trimmed is posed-page-cull, ordinary is the full C0 list. "
                       "Both still use virtual pages. Gained and lost compare non-clear D16 texels in matched "
                       "interiors after excluding overflow on either side. Depth differences are normalized. "
-                      "Commands do not identify the winning caster, alpha, material or visual quality.")
+                      "Exclusive terrain pixels require a fresh static tile whose only source class was terrain. "
+                      "They do not measure shadowing on a particular receiver. Mixed commands do not identify "
+                      "the winning caster, alpha, material or visual quality.")
 
 
 def main():
