@@ -1,9 +1,9 @@
 """Check current skeletal submissions in a native walk triplet, without rendering."""
 from collections import Counter
 import json
-from pathlib import Path
 
 from earth_perf.light_receipts import count, finite, flag, require, xyz
+from earth_perf.sun_reuse import clip_command
 
 
 def positive(n):
@@ -188,7 +188,7 @@ class Walk:
         self.errors = set()
         self.runs = {}
         self.reference = {}
-        self.binary = None
+        self.launch = {}
 
     def gap(self, reason):
         self.errors.add(self.side + ": " + reason)
@@ -203,23 +203,10 @@ class Walk:
         if meta.get("skin_clip_evidence") is not True:
             self.gap("missing diagnostic skin capture gate")
         else:
-            build = clip["build"]
-            executable = build.get("exe_sha256")
-            require(build.get("commit") == self.revision and isinstance(executable, str) and len(executable) == 64
-                    and all(c in "0123456789abcdef" for c in executable)
-                    and self.binary in (None, executable), "unmatched compiled walk release")
-            self.binary = executable
+            # The worker adds play defaults before the explicit request and
+            # pins the camera below --out. All three runs must share the prefix.
+            clip_command(folder, clip, self.revision, self.launch)
             args = meta["args"]
-            recorded = clip["command_line"]
-            if recorded and not recorded[0].startswith("--"):
-                recorded = recorded[1:]
-            if recorded[-2:-1] == ["--out"]:
-                recorded = recorded[:-2]
-            require(args.count("--clip") == recorded.count("--clip") == 1, "unmatched recorded walk command")
-            i = args.index("--clip") + 1
-            require(recorded[:i] == args[:i] and recorded[i+1:] == args[i+1:]
-                    and Path(recorded[i]).parts[-2:] == ("capture", "clip.json"),
-                    "unmatched recorded walk command")
             for key in ("hero-locomotion", "rt-scene-match", "rt-player-lod", "taa-polish", "cluster-view",
                         "devlogs", "scene-light-capture", "nanite-pages"):
                 if flag(args, key) is not True:
@@ -375,7 +362,7 @@ class Walk:
                     self.gap("no " + key)
         missing = ["velocity pixels unmeasured", "ray intersections unmeasured",
                    "per-actor shadow pixels unmeasured", "final image parity unverified"]
-        return dict(runs=self.runs, exe_sha256=self.binary, submission_gaps=sorted(self.errors),
+        return dict(runs=self.runs, exe_sha256=self.launch.get("exe_sha256"), submission_gaps=sorted(self.errors),
                     velocity_pixels=None, ray_intersections=None, shadow_pixels=None,
                     gaps=sorted(self.errors) + missing,
                     scope="Current opaque command inputs and delayed page activity. The page witness identifies "

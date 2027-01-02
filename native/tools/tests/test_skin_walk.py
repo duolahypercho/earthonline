@@ -81,7 +81,8 @@ def fixture(folder, camera, sun):
     replace(folder / "inputs.json", lambda d: d.update(args=flags, skin_clip_evidence=True,
             camera=dict(path="capture/clip.json", sha256=hashlib.sha256(path.read_bytes()).hexdigest())))
     doc = json.loads((folder / "road.json").read_bytes())
-    doc.update(command_line=["eo-app", "--clip", str(path), *flags[2:], "--out", str(folder)],
+    doc.update(command_line=["eo-app", "--hex-weight-skip", "--sealed-rooms", "--measured-defaults",
+                             "--clip", str(path), *flags[2:], "--out", str(folder)],
                settle_at_start=dict(settled=True))
     doc["build"].update(commit="a"*40, exe_sha256="f"*64)
     for n, row in enumerate(doc["frames"]):
@@ -105,6 +106,7 @@ class SkeletalWalk(unittest.TestCase):
     def test_triplet_is_input_evidence_only(self):
         result = self.compare()
         self.assertEqual(result["submission_gaps"], [])
+        self.assertEqual(result["exe_sha256"], "f"*64)
         self.assertIsNone(result["velocity_pixels"])
         self.assertIsNone(result["ray_intersections"])
         self.assertIn("velocity pixels unmeasured", result["gaps"])
@@ -116,6 +118,40 @@ class SkeletalWalk(unittest.TestCase):
         self.assertEqual(out.returncode, 2, out.stderr)
         self.assertEqual(json.loads(out.stdout)["clips"]["road"]["skeletal"], result)
         self.assertNotIn("skeletal", nanite_play.compare_walk(self.on, self.off)["clips"]["road"])
+
+    def test_defaults_must_be_explicitly_disabled_to_omit_the_prefix(self):
+        for folder in self.folders:
+            path = folder / "road.json"
+            doc = json.loads(path.read_bytes())
+            args = doc["command_line"]
+            del args[1:args.index("--clip")]
+            save(path, doc)
+        with self.assertRaisesRegex(ValueError, "invalid measured defaults"):
+            self.compare()
+        for folder in self.folders:
+            replace(folder / "inputs.json", lambda meta: meta["args"].append("--no-measured-defaults"))
+            replace(folder / "road.json", lambda d: d["command_line"].insert(-2, "--no-measured-defaults"))
+        self.assertEqual(self.compare()["submission_gaps"], [])
+
+    def test_default_prefix_must_match_and_cannot_supply_explicit_controls(self):
+        originals = {folder / "road.json": (folder / "road.json").read_bytes() for folder in self.folders}
+        for mode in ("changed", "override", "duplicate_marker", "negative", "missing_suffix"):
+            for path, initial in originals.items():
+                doc = json.loads(initial)
+                args = doc["command_line"]
+                if mode == "changed" and path.parent == self.all:
+                    args[1] = "--glass-by-material"
+                elif mode == "override":
+                    args[1] = "--rt-scene-match"
+                elif mode == "duplicate_marker":
+                    args[1] = "--measured-defaults"
+                elif mode == "negative":
+                    args[1] = "--no-hex-weight-skip"
+                elif mode == "missing_suffix":
+                    args.remove("--rt-player-lod")
+                save(path, doc)
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                self.compare()
 
     def test_contradictory_owners_stale_clocks_and_wrong_control_are_rejected(self):
         path = self.all / "road.json"
@@ -158,7 +194,8 @@ class SkeletalWalk(unittest.TestCase):
             elif mode == "sim":
                 row["sim_frame"] += 1
             elif mode == "route":
-                doc["command_line"][2] = "unregistered.json"
+                args = doc["command_line"]
+                args[args.index("--clip")+1] = str(self.off / "capture/clip.json")
             elif mode == "palette":
                 row["posed_page_cull"]["skinned_camera"]["live_palette"]["uploads"] += 1
             elif mode == "motion":
