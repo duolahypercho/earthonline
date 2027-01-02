@@ -87,7 +87,7 @@ fn dispatch(
     });
     let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
         label,
-        timestamp_writes: None,
+        timestamp_writes: crate::pass_stamps::stamp("Nanite unculled clip reference").compute(),
     });
     pass.set_pipeline(pipe);
     pass.set_bind_group(0, &bind, &[]);

@@ -159,7 +159,7 @@ impl Hybrid {
         let (pipeline, group) = &self.passes[pass];
         let mut p = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Nanite tiny triangle visibility"),
-            ..Default::default()
+            timestamp_writes: crate::pass_stamps::stamp("Nanite tiny triangle visibility").compute(),
         });
         p.set_pipeline(pipeline);
         p.set_bind_group(0, group, &[]);

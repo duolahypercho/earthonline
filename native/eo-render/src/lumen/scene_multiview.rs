@@ -469,7 +469,7 @@ impl Pass {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: crate::pass_stamps::stamp("Nanite multiview card visibility").render(),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

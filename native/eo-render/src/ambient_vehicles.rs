@@ -318,7 +318,7 @@ impl Pass {
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("ambient road vehicle visibility"),
-                timestamp_writes: None,
+                timestamp_writes: crate::pass_stamps::stamp("ambient road vehicle visibility").compute(),
             });
             pass.set_pipeline(&self.trace);
             pass.set_bind_group(0, &self.input, &[]);

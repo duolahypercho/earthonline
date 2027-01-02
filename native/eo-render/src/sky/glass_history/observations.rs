@@ -86,7 +86,7 @@ pub(crate) fn report(ctx: &GpuContext, r: &Renderer, active: Option<(u32, u32)>)
     {
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label,
-            timestamp_writes: None,
+            timestamp_writes: crate::pass_stamps::stamp("saved layered glass observations").compute(),
         });
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &group, &[]);

@@ -4502,6 +4502,7 @@ impl Renderer {
         let separate = self.look.sky.glass_history.counted() && observe_front;
         enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("glass-hit clear"),
+            timestamp_writes: crate::pass_stamps::stamp("glass-hit clear").render(),
             color_attachments: &[Some(clear(&g.view)), g.front.as_ref().map(clear)]
                 [..1 + usize::from(observe_front && !separate)],
             ..Default::default()
@@ -4509,6 +4510,7 @@ impl Renderer {
         if separate && let Some(front) = &g.front {
             enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("glass front clear"),
+                timestamp_writes: crate::pass_stamps::stamp("glass front clear").render(),
                 color_attachments: &[Some(clear(front))],
                 ..Default::default()
             });
@@ -5208,7 +5210,7 @@ impl Renderer {
                     enc.clear_buffer(&self.counter_buf, 0, None);
                     let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("city draw count recovery"),
-                        timestamp_writes: None,
+                        timestamp_writes: crate::pass_stamps::stamp("city draw count recovery").compute(),
                     });
                     self.cull_city_objects(&mut pass);
                     return;

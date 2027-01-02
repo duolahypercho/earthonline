@@ -102,7 +102,7 @@ fn compare(
     enc.clear_buffer(buffers[8], 0, None);
     let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
         label,
-        timestamp_writes: None,
+        timestamp_writes: crate::pass_stamps::stamp("Nanite measured visibility and camera depth").compute(),
     });
     pass.set_pipeline(pipe);
     pass.set_bind_group(0, &group, &[]);
@@ -134,6 +134,7 @@ impl CameraProof<'_> {
         for pipeline in &gpu.passes {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Nanite full hardware reference"),
+                timestamp_writes: crate::pass_stamps::stamp("Nanite full hardware reference").render(),
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &full.depth,
                     depth_ops: Some(wgpu::Operations {

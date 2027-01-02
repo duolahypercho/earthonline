@@ -61,7 +61,7 @@ pub(crate) fn encode(
     {
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("shot-lamp-sources"),
-            timestamp_writes: None,
+            timestamp_writes: crate::pass_stamps::stamp("shot-lamp-sources").compute(),
         });
         pass.set_pipeline(pipe);
         pass.set_bind_group(0, scene, &[]);
