@@ -468,6 +468,88 @@ fn a_cabin_keeps_its_windows_light_from_the_traced_passes() {
     assert!(at("ag_dg_person(lit_g, c.rgb") < at("seat = vec3<f32>(1.0 - in_cabin, in_cabin * (share.x + share.y), 1.0);") && at("seat = vec3<f32>(1.0 - in_cabin") < at("// SEAT_RECEIVER_KEEP"));
 }
 
+/// Change the three live records in one assembled material. Only the sky
+/// lookup and shadow map are fixed inputs. Window, bounce and seat lighting
+/// run together, including the zero-window and opaque-glass limits.
+#[test]
+fn a_cabin_and_seat_stay_finite_at_live_opening_limits() {
+    let mut s = shader(&[
+        ("const AG_CG_OPEN_SHARE:", "var<private> AG_CG_OPEN_SHARE:"),
+        ("const AG_CG_SEAT_OPEN:", "var<private> AG_CG_SEAT_OPEN:"),
+        ("const AG_DG_SEAT_T:", "var<private> AG_DG_SEAT_T:"),
+    ]);
+    s.stub("lk_sh", V::vec(&[0.; 3]));
+    s.stub("lk_phys", V::F(0.));
+    s.stub("lk_shadow_tent", V::F(0.));
+    let put = |obj: V, field: usize, value: V| {
+        let V::L(mut l) = obj else { unreachable!() };
+        l[field] = value;
+        V::L(l)
+    };
+    let normal = V::vec(&[0., 0., 1.]);
+    let mut surface = s.zeros("Surface");
+    for (k, v) in [("albedo", V::vec(&[1.; 3])), ("n", normal.clone()), ("ao", V::F(1.))] {
+        surface = put(surface, s.member("Surface", k), v);
+    }
+    let mut g = s.zeros("AgSurf");
+    for (k, v) in [("s", surface), ("n", normal.clone()), ("ng", normal)] {
+        g = put(g, s.member("AgSurf", k), v);
+    }
+    let mut look = s.zeros("Look");
+    for k in ["hemi_sky", "hemi_ground"] {
+        look = put(look, s.member("Look", k), V::vec(&[1.; 4]));
+    }
+    let turn = V::vec(&[0., 0., 0., 1.]);
+    let near = |got: f32, want: f32| assert!((got - want).abs() < 1e-5, "got {got}, want {want}");
+    let rho = s.named("AG_CG_CABIN_RHO").f();
+    let inner = s.named("AG_CG_GLASS_INNER").f();
+    for mean in [0., 0.23, 1.] {
+        s.store(&s.global("AG_CG_OPEN_SHARE"), V::F(mean));
+        // The bore uses the mean. With local geometry a window keeps its
+        // own opening and returns the remaining transmission to the sun.
+        let part = |name: &str, marked, turned| {
+            s.call(name, vec![V::B(marked), V::F(turned), V::B(false), V::F(0.75)]).unwrap().floats()
+        };
+        let coarse = part("ag_dg_cabin", true, 0.);
+        near(coarse[0], mean * 0.75);
+        near(coarse[0] + coarse[1], 0.75);
+        for open in [0., 0.2, 1.] {
+            let at = |marked, turned| {
+                let p = part("ag_dg_panel", marked, turned);
+                s.call("ag_dg_at", vec![V::vec(&p[..2]), V::F(p[2]), V::F(open)]).unwrap().floats()
+            };
+            let dash = at(true, 0.);
+            near(dash[0], open * 0.75);
+            near(dash[0] + dash[1], 0.75);
+            near(at(false, 0.)[0], 1.);
+            near(at(false, 0.5)[0], (0.5 + 0.5 * 0.23 * 0.75) * (0.5 + 0.5 * open / 0.23));
+        }
+        for open in [0., 0.30, 1.] {
+            s.store(&s.global("AG_CG_SEAT_OPEN"), V::F(open));
+            for t in [0., 0.75, 1.] {
+                s.store(&s.global("AG_DG_SEAT_T"), V::F(t));
+                let share = s.call("ag_dg_seat", vec![]).unwrap().floats();
+                near(share[0], open * t);
+                near(share[0] + share[1], t);
+                let reflectance = (1. - mean) * rho + mean * inner;
+                let bounce = mean * t * rho / (1. - reflectance) * s.named("AG_DG_PERSON_FILL").f() / std::f32::consts::PI;
+                for sun in [-1., 1.] {
+                    let frame = put(look.clone(), s.member("Look", "sun"), V::vec(&[0., sun, 0., 0.]));
+                    s.store(&s.global("look"), frame);
+                    let directional = s.call("ag_dg_openings", vec![g.clone(), turn.clone()]).unwrap().floats();
+                    assert!(directional[0] > 0.);
+                    let lit = s.call("ag_dg_person", vec![g.clone(), V::vec(&[1.; 3]), V::vec(&[0.; 3]),
+                        V::vec(&share), turn.clone()]).unwrap().floats();
+                    for (got, sky) in lit.into_iter().zip(directional) {
+                        let day = sky * s.named("AG_DG_PERSON_LIFT").f() * (open * t / (0.30 * 0.75));
+                        near(got, bounce + if sun > 0. { day } else { open * t });
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Where the shader gives a cabin's materials their look.
 fn at_role(text: &str) -> usize {
     text.find("// The cabin in its own shade; the screen dark in a parked car.").unwrap()

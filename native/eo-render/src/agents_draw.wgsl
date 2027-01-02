@@ -4944,7 +4944,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     // they face, at every level of detail (eo-agents glass.rs `tag_cabin`)
     if (paint || role == 0u || role == AG_ROLE_TRIM) {
         let turned = smoothstep(0.05, 0.25, -dot(normalize(in.normal), (*g).v)) * smoothstep(1.3, 1.6, arch);
-        let lit = ag_dg_cabin(in.glass_pane == 8u, turned, paint, ag_cg_cabin(ag_cg_frame(a.model), hs, local.z));
+        let lit = ag_dg_panel(in.glass_pane == 8u, turned, paint, ag_cg_cabin(ag_cg_frame(a.model), hs, local.z));
         k.cg = lit.x;
         ag_dg_sun = lit.y;
         ag_dg_in = lit.z;
@@ -5436,7 +5436,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             ag_cf_cabin = select(AG_CF_CABIN, vec3<f32>(dot(AG_CF_GLASS_T, vec3<f32>(0.2126, 0.7152, 0.0722))), ag_cg_eye_inside(a));
 // sf:CAR_DAY_GLASS+
             // (`--car-day-glass`) and of all of it but the sun's, only what the windows leave open
-            let inside = ag_dg_cabin(true, 0.0, false, k.cg);
+            let inside = ag_dg_panel(true, 0.0, false, k.cg);
             k.cg = inside.x;
             ag_dg_sun = inside.y;
             ag_dg_in = inside.z;
@@ -6253,23 +6253,34 @@ const AG_DG_SEAT_T: f32 = 0.75;
 // roof in its way otherwise), so nothing here knows whether it is day, night or a garage.
 // `marked`: inside the cabin. The back of an outer panel (`turned`) is lit by its street side's
 // normal, and lacquer (`lacquered`) mirrors a sky no shadow holds back: neither gets the sun back.
-fn ag_dg_cabin(marked: bool, turned: f32, lacquered: bool, t: f32) -> vec3<f32> {
+fn ag_dg_cabin_share(marked: bool, turned: f32, lacquered: bool, t: f32, open: f32) -> vec3<f32> {
     let part = select(0.0, 1.0, marked);
     let shell = max(turned, select(0.0, part, lacquered));
     let within = max(part, shell);
-    return vec3<f32>(mix(1.0, AG_CG_OPEN_SHARE * t, within), (1.0 - AG_CG_OPEN_SHARE) * t * part * (1.0 - shell), within);
+    return vec3<f32>(mix(1.0, open * t, within), (1.0 - open) * t * part * (1.0 - shell), within);
 }
 
-// `ag_dg_cabin`'s scale and sun share (`lit` x, y) for a part whose own open share is `open`:
-// the sun still comes back whole where its shadow lets it in.
+// The bore has no window geometry and uses the live fleet mean.
+fn ag_dg_cabin(marked: bool, turned: f32, lacquered: bool, t: f32) -> vec3<f32> {
+    return ag_dg_cabin_share(marked, turned, lacquered, t, AG_CG_OPEN_SHARE);
+}
+
+// ag_dg_windows measures the local opening directly. Its angular blend
+// for a half-turned shell was calibrated to the measured fleet mean of
+// 0.23. Keep that normalization fixed when editing the mean for bounce.
+const AG_DG_WINDOW_MEAN: f32 = 0.23;
+fn ag_dg_panel(marked: bool, turned: f32, lacquered: bool, t: f32) -> vec3<f32> {
+    return ag_dg_cabin_share(marked, turned, lacquered, t, AG_DG_WINDOW_MEAN);
+}
+
 fn ag_dg_at(lit: vec2<f32>, within: f32, open: f32) -> vec2<f32> {
-    return vec2<f32>(lit.x * mix(1.0, open / AG_CG_OPEN_SHARE, within), lit.y * (1.0 - open) / (1.0 - AG_CG_OPEN_SHARE));
+    return vec2<f32>(lit.x * mix(1.0, open / AG_DG_WINDOW_MEAN, within), lit.y * (1.0 - open) / (1.0 - AG_DG_WINDOW_MEAN));
 }
 
-// One seated: x of all the light, y of the sun's own that is added back.
+// The seat has its own opening. Window and direct sun shares sum to
+// the glass transmission, even at either limit of the fleet mean.
 fn ag_dg_seat() -> vec2<f32> {
-    let cabin = ag_dg_cabin(true, 0.0, false, AG_DG_SEAT_T);
-    return ag_dg_at(cabin.xy, cabin.z, AG_CG_SEAT_OPEN);
+    return vec2<f32>(AG_CG_SEAT_OPEN, 1.0 - AG_CG_SEAT_OPEN) * AG_DG_SEAT_T;
 }
 
 // Only the opaque DI receiver reads this. The material later scales the
@@ -6430,8 +6441,13 @@ fn ag_dg_person(g: AgSurf, c: vec3<f32>, roof: vec3<f32>, share: vec2<f32>, rot:
     let fog = look.fog_color.xyz * lk_fog_out;
     let kept = vec3<f32>(1.0 - lk_fog_out);
     let lit = c - fog;
-    let windows = mix(lit * share.x, ag_dg_openings(g, rot) * kept * AG_DG_PERSON_LIFT, ag_dg_seat_day());
-    let bounce = ag_dg_bounce(g, roof, share.x * AG_CG_OPEN_SHARE / AG_CG_SEAT_OPEN) * kept * AG_DG_PERSON_FILL;
+    // The directional weights were calibrated at the wheel with a 0.30
+    // opening and 0.75 transmission. Only the seated share is affected.
+    let daylight = ag_dg_openings(g, rot) * kept * AG_DG_PERSON_LIFT * (share.x / (0.30f * 0.75f));
+    let windows = mix(lit * share.x, daylight, ag_dg_seat_day());
+    // Reflected light comes from the whole cabin, even if this surface
+    // faces away from every window.
+    let bounce = ag_dg_bounce(g, roof, AG_DG_SEAT_T * AG_CG_OPEN_SHARE) * kept * AG_DG_PERSON_FILL;
     let direct = ag_dg_direct(g, lit, vec3<f32>(1.0 - lk_fog_out));
     // cl:proof if (share.y > 0.0 && any((cl_base * cl_scale > vec3f(0.)) & (lit - cl_base * cl_scale < direct))) { cl_submitted = false; }
     return fog + direct * share.y + windows + bounce;
