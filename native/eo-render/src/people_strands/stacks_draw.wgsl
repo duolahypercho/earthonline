@@ -349,6 +349,11 @@ fn strand_record_radiance(r: StrandRecord) -> vec4<f32> {
     let v = normalize(hframe.cam_pos.xyz - r.world);
     // Only the measured draw matching the live DOM slot can record a stack.
     let dom = h_strand_dom_u.params.z;
-    let portrait = dom >= 2.0 && hero_is_portrait(h_instances[u32(dom) - 2u].rig_info.y);
+    var portrait = false;
+    if (dom >= 2.0 && dom < 2.0 + f32(arrayLength(&h_instances))) {
+        // The deferred fragment needs the same bounce owner as the ordered draw.
+        let slot = hero_slot(u32(dom) - 2u);
+        portrait = hero_is_portrait(h_instances[slot].rig_info.y);
+    }
     return vec4<f32>(strand_measured_radiance(r.world, tan, v, r.color, unpack2x16unorm(r.optics), portrait), r.alpha);
 }

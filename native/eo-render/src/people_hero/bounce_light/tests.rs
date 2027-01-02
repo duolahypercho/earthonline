@@ -72,6 +72,58 @@ fn hero_bounce_light_shaders_validate_and_leave_the_off_source_alone() {
     });
 }
 
+#[test]
+fn hero_bounce_light_stacked_strand_variants_validate() {
+    with_cache(|| {
+        for enabled in [false, true] {
+            let source = built_with(enabled, || {
+                crate::people_strands::stacks_draw_source(HeroPeopleFeatures::ALL, 64)
+            });
+            module("stacked strands", &source);
+            module("stacked strands with lamp taps",
+                &crate::light_samples::lamp_receivers::hero(source, true, true));
+        }
+    });
+}
+
+#[test]
+fn hero_bounce_light_stacked_strand_uses_the_measured_owner() {
+    use crate::wgsl_cpu::{Shader, V};
+
+    let source = with_cache(|| built_with(true, || {
+        crate::people_strands::stacks_draw_source(HeroPeopleFeatures::ALL, 64)
+    }));
+    let mut shader = Shader::new(module("stacked bounce", &source));
+    // Stop at shading, then read the actual bounce term separately so
+    // neither sky nor direct lamps can hide selection of the wrong actor.
+    shader.stub("strand_measured_radiance", V::vec(&[0.; 3]));
+    let field = |ty: &str, name: &str, value: V| {
+        let mut fields = shader.zeros(ty).list().to_vec();
+        fields[shader.member(ty, name)] = value;
+        V::L(fields)
+    };
+    let first = V::vec(&[0.25, 0., 0., 1.]);
+    let next = V::vec(&[0., 0., 0.75, 1.]);
+    let samples = (HEIGHTS * DIRECTIONS) as usize;
+    let probes = [vec![first.clone(); samples], vec![next.clone(); samples]].concat();
+    shader.store(&shader.global("h_bounce"), V::L(probes));
+    shader.store(&shader.global("h_instances"), V::L(vec![shader.zeros("HeroInstance"); 2]));
+    shader.store(&shader.global("hframe"), field("HeroFrame", "cam_pos", V::vec(&[0., 0., 1., 1.])));
+    let normal = V::vec(&[1., 0., 0.]);
+    let record = field("StrandRecord", "tan", normal.clone());
+    let empty = V::vec(&[0.; 4]);
+    let initial = shader.load(&shader.global("hb_slot"));
+    for (dom, expected) in [(2., first), (3., next), (1., empty.clone()), (4., empty)] {
+        // Each invocation starts with its own private variables.
+        shader.store(&shader.global("hb_slot"), initial.clone());
+        let uniform = field("HeroStrandDomUniform", "params", V::vec(&[0., 0., dom, 0.]));
+        shader.store(&shader.global("h_strand_dom_u"), uniform);
+        shader.call("strand_record_radiance", vec![record.clone()]).unwrap();
+        let bounce = shader.call("hb_light", vec![V::vec(&[0.; 3]), normal.clone()]).unwrap();
+        assert_eq!(bounce, expected, "DOM code {dom}");
+    }
+}
+
 /// A game launched without the switch keeps its shaders and layout whatever a job toggles: the
 /// layout has no binding for the buffer.
 #[test]
