@@ -5,9 +5,9 @@
 //! and cars, and the predicted local player.
 //!
 //!   eo-app --connect ADDR [--name NAME] [--spawn X,Z,YAW] [--net-sim RTT,JITTER,LOSS]
-//!       window: walk and drive online (the `--play` controls); the HUD shows the
-//!       connection state, ping and players near; `--connect local` starts a
-//!       server in this process (127.0.0.1) and joins it.
+//!       Walk and drive online with the `--play` controls. The Net channel
+//!       records timing and ping with `--devlogs-filter net`.
+//!       `--connect local` starts a server in this process (127.0.0.1) and joins it.
 //!   eo-app --connect ADDR|local --net-bench [--seconds 40] [--bots N] [--net-sim ...]
 //!       offscreen: the scripted walk and drive of eo-server's prediction bench,
 //!       measuring the network layer's main-thread time per frame and the whole frame.
@@ -411,6 +411,10 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         }
         if let Some(n) = tier.take(s, it.as_slice().first().map(String::as_str))? {
             it.by_ref().take(n).for_each(drop); // the value it took, if any
+            continue;
+        }
+        if let Some(n) = crate::diagnostics::take(s, it.as_slice().first().map(String::as_str))? {
+            it.by_ref().take(n).for_each(drop);
             continue;
         }
         let mut val = || it.next().cloned().ok_or_else(|| anyhow!("{s} needs a value"));
@@ -2014,18 +2018,22 @@ impl NetSession {
                 return ("Fast travel".to_string(), note.clone());
             }
         }
-        let st = self.client.status();
-        let title = match st.phase {
-            Phase::Connected if self.joined() => "Online".to_string(),
-            Phase::Connected => "Joining".to_string(),
-            p => p.label().to_string(),
-        };
-        let sub = if st.phase == Phase::Connected {
-            format!("Ping {:.0} ms · {} player{} near", st.rtt_ms, self.players_near, if self.players_near == 1 { "" } else { "s" })
-        } else {
-            format!("{} · {}", st.phase.label(), self.client.config().server)
-        };
-        (title, sub)
+        connection_objective(
+            self.client.status().phase,
+            self.joined(),
+            self.players_near,
+            self.client.config().server,
+        )
+    }
+}
+
+fn connection_objective(phase: Phase, joined: bool, nearby: usize, server: std::net::SocketAddr) -> (String, String) {
+    if phase == Phase::Connected {
+        let title = if joined { phase.label() } else { "Joining" };
+        let unit = if nearby == 1 { "player" } else { "players" };
+        (title.into(), format!("{nearby} {unit} near"))
+    } else {
+        (phase.label().into(), format!("{} · {server}", phase.label()))
     }
 }
 
@@ -2594,7 +2602,7 @@ fn capture(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
             g.ctx.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("{e}"))?;
             std::thread::sleep(Duration::from_millis(15));
         }
-        // The HUD: connection state and ping.
+        // Use the same connection information as the online window.
         if o.hud {
             let (title, sub) = s.hud();
             let p = s.pred.as_ref().unwrap();
@@ -2914,7 +2922,7 @@ mod window {
             }
             self.interaction.present(&mut selection, g.ui.settings.player.interaction_key(), HOLD_SECONDS);
             selection.apply(&mut g.ui.hud);
-            // HUD: the connection state and ping in the objective chip.
+            // The objective describes the connection and nearby players.
             let (title, sub) = s.hud();
             if let Some(p) = s.pred.as_ref() {
                 let f = p.player.position(&p.cw);
@@ -3636,6 +3644,48 @@ mod resident_tests;
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn online_diagnostics_share_validation_without_consuming_game_options() {
+        crate::switch_census::isolated_test("net::tests::online_diagnostics_share_validation_without_consuming_game_options", || {
+            for flags in [
+                "--devlogs --devlogs-filter net",
+                "--devlogs net.log --no-devlogs-hud --perf-log --perf-interval-ms 100",
+                "--no-devlogs --no-perf-log",
+            ] {
+                let line = format!("--connect local {flags} --name Driver --bots 2");
+                let (_, opts) = parse(&line.split_whitespace().map(String::from).collect::<Vec<_>>()).unwrap();
+                assert!(opts.mode == super::Mode2::Window);
+                assert_eq!(opts.connect, "local");
+                assert_eq!(opts.name, "Driver");
+                assert_eq!(opts.bots, 2);
+            }
+            for flags in ["--devlogs-filter --name Driver", "--perf-interval-ms 1"] {
+                let line = format!("--connect local {flags}");
+                assert!(parse(&line.split_whitespace().map(String::from).collect::<Vec<_>>()).is_err());
+            }
+        });
+    }
+
+    #[test]
+    fn online_objective_reports_connection_and_nearby_players_without_timings() {
+        use super::{Phase, connection_objective};
+        let server = "127.0.0.1:9000".parse().unwrap();
+        for (joined, count, title, text) in [
+            (false, 0, "Joining", "0 players near"),
+            (true, 1, "Online", "1 player near"),
+            (true, 2, "Online", "2 players near"),
+        ] {
+            let (heading, subtitle) = connection_objective(Phase::Connected, joined, count, server);
+            assert_eq!(heading, title);
+            assert_eq!(subtitle, text);
+        }
+        for phase in [Phase::Connecting, Phase::Reconnecting, Phase::Denied(1), Phase::Closed] {
+            let (heading, subtitle) = connection_objective(phase, false, 0, server);
+            assert_eq!(heading, phase.label());
+            assert_eq!(subtitle, format!("{} · {server}", phase.label()));
+        }
+    }
 
     #[test]
     fn connected_capture_options_keep_the_session_and_selected_shots() {
