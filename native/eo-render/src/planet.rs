@@ -313,6 +313,81 @@ fn nanite_surveyed_bend_keeps_source_and_support_across_cell_changes() -> anyhow
 }
 
 #[test]
+fn nanite_surveyed_spline_matches_selected_chords_across_rebases_and_opt_out() -> anyhow::Result<()> {
+    let relief = Relief::load(&eo_data::DataPaths::discover()?)?;
+    let terrain = Terrain::new(relief, 0.)?.with_sea_surface();
+    let mut stream = Stream::globe(TileStore::new(terrain, None))?;
+    let survey = LocalFrame::at(GeoPos::new(-35.278, 149.1186, 0.).unwrap());
+    let points = [[-30.,0.],[-10.,0.],[10.,3.],[30.,9.]];
+    let mut previous = None;
+    let mut cells = Vec::new();
+    for lon in [149.1186, 149.1216, 149.1186] {
+        let eye = GeoPos::new(-35.278, lon, 806.).unwrap();
+        let focus = CellId::at(eye, DETAIL_LEVEL).unwrap();
+        cells.push(focus);
+        assert!(stream.pump(eye, focus, 1280)?.settled);
+        let frame = LocalFrame::at(eye);
+        let base = Scene::new(&stream, frame, previous, &[], None)?.with_surface_detail(&stream);
+        previous = Some(frame);
+        let mesh = base.indices.clone();
+        let way = || vec![SurveyedPath {
+            key: 17, points: &points, width_m: 2., finish: PathFinish::Gravel,
+        }];
+        let scene = base.with_surveyed_ground(survey, way(), vec![], vec![], vec![], None, Some(true))
+            .with_regional_clusters(None);
+        assert_eq!(scene.indices, mesh);
+        let plan = scene.terrain_plan.as_ref().unwrap();
+        assert_eq!(plan.count() as usize, scene.terrain_indices);
+        let mut slots = Vec::new();
+        for leaf in &plan.leaves {
+            slots.extend([leaf.coarse_count, 1, leaf.coarse_first, 0, 0]);
+        }
+        let proof = scene.terrain_path_receipt(bytemuck::cast_slice(&slots))?;
+        let sample = &proof["spline_sample"];
+        assert!(proof["selected_spline_leaves"].as_u64().unwrap() > 0, "{proof}");
+        assert_eq!(sample["way"], 17);
+        assert_eq!(sample["width_m"], 2.);
+        let segment = sample["segment"].as_u64().unwrap() as usize;
+        let spline = &sample["spline"];
+        let control: [[f64; 2]; 4] = serde_json::from_value(spline["control_xz_m"].clone())?;
+        assert_eq!(control[0], points[segment]);
+        assert_eq!(control[3], points[segment + 1]);
+        let count = spline["chords"].as_u64().unwrap();
+        let chord = spline["chord"].as_u64().unwrap();
+        assert!(chord < count && count > 1);
+        for (key, step) in [("from_xz_m", chord), ("to_xz_m", chord + 1)] {
+            let t = step as f64 / count as f64;
+            let u = 1. - t;
+            for i in 0..2 {
+                let expected = u.powi(3) * control[0][i] + 3.*u*u*t * control[1][i]
+                    + 3.*u*t*t * control[2][i] + t.powi(3) * control[3][i];
+                assert!((expected - sample[key][i].as_f64().unwrap()).abs() < 1e-5);
+            }
+        }
+        let slot = sample["slot"].as_u64().unwrap() as usize;
+        let mut one = vec![0u32; slots.len()];
+        one[slot*5..slot*5+5].copy_from_slice(&slots[slot*5..slot*5+5]);
+        let selected = scene.terrain_path_receipt(bytemuck::cast_slice(&one))?;
+        assert_eq!(selected["selected_spline_leaves"], 1);
+        assert_eq!(&selected["spline_sample"], sample);
+        one.fill(0);
+        assert!(scene.terrain_path_receipt(bytemuck::cast_slice(&one))?["spline_sample"].is_null());
+        let direct = scene.with_surveyed_ground(survey, way(), vec![], vec![], vec![], None, Some(false));
+        assert_eq!(direct.indices, mesh);
+        let mut chords = Vec::new();
+        for leaf in &direct.terrain_plan.as_ref().unwrap().leaves {
+            chords.extend([leaf.coarse_count, 1, leaf.coarse_first, 0, 0]);
+        }
+        let original = direct.terrain_path_receipt(bytemuck::cast_slice(&chords))?;
+        assert_eq!(original["selected_spline_leaves"], 0);
+        assert!(original["spline_sample"].is_null());
+    }
+    assert_ne!(cells[0], cells[1]);
+    assert_eq!(cells[0], cells[2]);
+    Ok(())
+}
+
+#[test]
 fn planet_glass_never_decodes_paint_as_room_dimensions() {
     use crate::facade::{RUN_AGE, RUN_FACADE_GLASS, RUN_ROOMS};
     let ordinary = RUN_AGE | RUN_FACADE_GLASS;

@@ -421,6 +421,15 @@
       }
     },
     {
+      "id": "geometry/footways",
+      "master": "setting",
+      "source": "derived: eo-render regional surveyed path interpolation",
+      "note": "On-grade paths with a surveyed width and finish. The camera and traced terrain use the same centreline.",
+      "params": {
+        "splines": {"value": 1, "bounds": [0, 1], "unit": "switch", "scopes": ["world"], "apply": "restart", "note": "With --planet-footways, 0.5 and above fits smooth runs through the surveyed points. Lower values keep straight chords. Sharp turns and unsupported paths keep their measured segments."}
+      }
+    },
+    {
       "id": "geometry/nanite",
       "master": "setting",
       "source": "derived: eo-render cluster_draw shared physical page pool",

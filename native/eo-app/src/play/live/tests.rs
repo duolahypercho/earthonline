@@ -1427,6 +1427,7 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!((read("building/b1"), eo_assets::material_live::scoped_revision()), (own, 0));
     // Keep edits to the process's shared settings store in one test.
     check_nanite_page_capacity();
+    check_footway_spline_control();
 
     crate::scoped_settings::store().unwrap().set_drawn("lighting/cards");
     for key in ["lighting/cards.shared_lights", "lighting/cards.multiview"] {
@@ -1453,6 +1454,36 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!(settings::page(&format!("setting.{key}@world"), 0, None).unwrap()["value"], 0.0);
     edit(&mut s, &set("at.world", json!({(key): null}))).unwrap();
     assert_eq!(settings::page(&format!("setting.{key}@world"), 0, None).unwrap()["value"], 1.0);
+}
+
+fn check_footway_spline_control() {
+    let key = "geometry/footways.splines";
+    assert_eq!(crate::planet::footway_splines(None), Some(true));
+    let mut scene = scene();
+    let features = settings::features();
+    let row = features["list"].as_array().unwrap().iter().find(|v| v["name"] == key).unwrap();
+    assert_eq!(row["apply"], "restart");
+    assert_eq!(row["range"], json!([0.0, 1.0]));
+    assert_eq!(row["default"], 1.);
+    assert_eq!(row["scopes"], json!(["world"]));
+    assert_eq!(row["unit"], "switch");
+    let mut edit = |scope: &str, value: Value| -> Result<()> {
+        let done = scene.apply("a", &scene.revision(), &set(scope, json!({(key): value})))?;
+        settings::send(&done);
+        Ok(())
+    };
+    assert!(edit("at.city/sf", json!(0)).is_err());
+    assert!(edit("at.world", json!(-1)).is_err());
+    edit("at.world", json!(0)).unwrap();
+    let pending = || settings::features()["waiting_restart"].as_array().unwrap()
+        .contains(&json!(format!("{key} at world")));
+    assert!(pending());
+    let saved = crate::scoped_settings::store().unwrap().layer().text().unwrap();
+    let layer = eo_data::scoped::Layer::parse(&saved).unwrap();
+    assert_eq!(crate::planet::footway_splines(None), Some(true), "pending edits do not change a new cut");
+    assert_eq!(crate::planet::footway_splines(Some(&layer)), Some(false));
+    edit("at.world", Value::Null).unwrap();
+    assert!(!pending());
 }
 
 fn check_nanite_page_capacity() {

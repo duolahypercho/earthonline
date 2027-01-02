@@ -161,6 +161,7 @@ struct Cook {
     clusters: bool,
     surface_detail: bool,
     footways: bool,
+    splines: Option<bool>,
     cover: bool,
     parking: bool,
     turf: bool,
@@ -208,6 +209,20 @@ fn regional_path(w: &osm::Footway) -> Option<eo_render::planet::SurveyedPath<'_>
     Some(SurveyedPath { key: w.key, points: &w.points, width_m, finish })
 }
 
+// Each regional cut, including re-entry, must use the same startup
+// layer. A pending editor change must not bend just the next cut.
+pub(crate) fn footway_splines(start: Option<&eo_data::scoped::Layer>) -> Option<bool> {
+    use eo_assets::material_record::Value;
+    let mut store = crate::scoped_settings::store().ok()?;
+    let key = "geometry/footways.splines";
+    let (_, param) = store.setting(key)?;
+    let layer = eo_data::scoped::Layer::default();
+    let value = start.unwrap_or(&layer).resolve(key, param, &eo_data::scoped::Here::default(), &Value::Number(1.)).value;
+    let Value::Number(value) = value else { return None };
+    store.set_drawn("geometry/footways");
+    Some(value >= 0.5)
+}
+
 impl Cook {
     fn new(options: &Options, shared: Option<Arc<Terrain>>) -> Result<Self> {
         eo_render::planet::set_trees_wanted(options.trees);
@@ -243,6 +258,7 @@ impl Cook {
             clusters: options.clusters,
             surface_detail: options.surface_detail,
             footways: options.footways,
+            splines: if options.footways { footway_splines(crate::scoped_settings::start()) } else { Some(false) },
             cover: options.cover,
             parking: options.parking,
             turf: options.surveyed_turf(),
@@ -404,27 +420,21 @@ impl Cook {
                 }).collect();
                 let parking = lots.iter().map(|a| (a.key, a.ring.as_slice())).collect();
                 let grass = catalog.turf();
-                let detailed = if self.turf && !grass.areas.is_empty() {
-                    let ground = eo_render::planet::SurveyedTurf {
-                        source_sha256: &source.sha256,
-                        bounds: &grass.bounds,
-                        areas: grass.areas.iter().map(|(k, p)| (*k, p.as_slice())).collect(),
-                        exclusions: grass.exclusions.iter().map(|(k, p)| (*k, p.as_slice())).collect(),
-                        uncertain_paths: grass.uncertain_paths.iter()
-                            .map(|(k, p, r)| (*k, p.as_slice(), *r)).collect(),
-                    };
-                    let cut = detailed.with_surveyed_turf(
-                        survey, paths, roads, exclusions, parking, ground,
-                    );
-                    if cut.surveyed_turf_ways().len() != grass.areas.len() {
-                        eprintln!("planet: declined grass survey, preserving existing ground finishes");
-                    }
-                    cut
-                } else {
-                    detailed.with_surveyed_finishes_masks_and_parking(
-                        survey, paths, roads, exclusions, parking,
-                    )
-                };
+                let ground = (self.turf && !grass.areas.is_empty()).then(|| eo_render::planet::SurveyedTurf {
+                    source_sha256: &source.sha256,
+                    bounds: &grass.bounds,
+                    areas: grass.areas.iter().map(|(k, p)| (*k, p.as_slice())).collect(),
+                    exclusions: grass.exclusions.iter().map(|(k, p)| (*k, p.as_slice())).collect(),
+                    uncertain_paths: grass.uncertain_paths.iter()
+                        .map(|(k, p, r)| (*k, p.as_slice(), *r)).collect(),
+                });
+                let turf_requested = ground.is_some();
+                let detailed = detailed.with_surveyed_ground(
+                    survey, paths, roads, exclusions, parking, ground, self.splines,
+                );
+                if turf_requested && detailed.surveyed_turf_ways().len() != grass.areas.len() {
+                    eprintln!("planet: declined grass survey, preserving existing ground finishes");
+                }
                 if detailed.surveyed_asphalt_parking().len() != lots.len() {
                     eprintln!("planet: {} surveyed parking areas failed geometry or grid admission", lots.len());
                 }

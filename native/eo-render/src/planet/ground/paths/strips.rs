@@ -1,7 +1,7 @@
 //! Give surveyed, on-grade paths their own camera leaves. Their mesh is
-//! the existing stitched terrain. The authored piecewise-linear centreline
-//! and round joins are the same metric capsules as paths_query.wgsl.
-//! Never add a second depth surface or smooth a surveyed corner.
+//! the existing stitched terrain. The cooked centreline and round joins
+//! use the same metric capsules as paths_query.wgsl. Never introduce a
+//! second depth surface or infer a join between unrelated survey knots.
 use super::{MAX_PER_CELL, MAX_SEGMENTS, Paths, SIDE, Scene, Stroke, Vec2};
 use crate::planet::clusters::terrain::Strip;
 use eo_data::planet::INTERVALS;
@@ -273,6 +273,12 @@ impl Scene {
         Some(runs)
     }
 
+    pub(in crate::planet) fn curved_strip(&self, id: u16) -> Option<bool> {
+        let paths = self.surface.as_ref()?.paths.as_ref()?;
+        let control = paths.controls.get(id as usize)?;
+        Some(paths.splines.curved(*paths.ways.get(control.way as usize)?, control.segment))
+    }
+
     pub(in crate::planet) fn strip_source(&self, id: u16, bend: bool) -> Option<Value> {
         let paths = self.surface.as_ref()?.paths.as_ref()?;
         let i = id as usize;
@@ -281,9 +287,10 @@ impl Scene {
         if bend && line.next.is_none() {
             return None;
         }
+        let way = *paths.ways.get(control.way as usize)?;
+        let (segment, spline) = paths.splines.sample(way, control.segment);
         Some(json!({
-            "way":paths.ways.get(control.way as usize)?,
-            "segment":control.segment,
+            "way":way, "segment":segment, "spline":spline,
             "width_m":2.*line.radius,"bend":bend,
             "from_xz_m":line.a.to_array(),"to_xz_m":line.b.to_array(),
             "next_xz_m":line.next.map(|v|v.to_array())

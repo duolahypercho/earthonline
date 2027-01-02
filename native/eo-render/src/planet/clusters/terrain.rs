@@ -147,6 +147,8 @@ impl Terrain {
         let mut tags = self.strips.iter().peekable();
         let (mut count, mut bends, mut triangles) = (0usize, 0usize, 0u32);
         let mut sample = Value::Null;
+        let mut spline_sample = Value::Null;
+        let mut curves = 0usize;
         for (slot, (leaf, cmd)) in self
             .leaves
             .iter()
@@ -167,21 +169,29 @@ impl Terrain {
             let Some(tag) = tag else { continue };
             count += 1;
             triangles += leaf.coarse_count / 3;
-            if sample.is_null() || (tag.bend && bends == 0) {
-                sample = scene
+            let curved = scene.curved_strip(tag.control).context("path control changed")?;
+            curves += usize::from(curved);
+            let first = sample.is_null() || (tag.bend && bends == 0);
+            if first || (curved && spline_sample.is_null()) {
+                let mut row = scene
                     .strip_source(tag.control, tag.bend)
                     .context("path control changed")?;
-                sample["slot"] = json!(slot);
-                sample["first_index"] = json!(leaf.coarse_first);
-                sample["index_count"] = json!(leaf.coarse_count);
-                sample["min"] = json!(leaf.min);
-                sample["max"] = json!(leaf.max);
+                row["slot"] = json!(slot);
+                row["first_index"] = json!(leaf.coarse_first);
+                row["index_count"] = json!(leaf.coarse_count);
+                row["min"] = json!(leaf.min);
+                row["max"] = json!(leaf.max);
+                if curved && spline_sample.is_null() {
+                    spline_sample = row.clone();
+                }
+                if first { sample = row; }
             }
             bends += usize::from(tag.bend);
         }
         ensure!(tags.next().is_none(), "path tag escaped resident terrain");
         Ok(json!({
             "selected_leaves":count,"selected_bend_leaves":bends,"selected_triangles":triangles,
+            "selected_spline_leaves":curves, "spline_sample":spline_sample,
             "sample":sample, "scope":"Selected stitched triangles touching the metric ribbons. Does not imply a winning textured pixel."
         }))
     }

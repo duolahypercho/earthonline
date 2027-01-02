@@ -7,6 +7,7 @@ use eo_data::planet::LocalFrame;
 use glam::Vec2;
 use wgpu::util::DeviceExt;
 
+mod splines;
 mod strips;
 mod trace;
 pub(in crate::planet) use trace::{TraceFinishTail, TraceFinishUpload, published_means};
@@ -328,6 +329,7 @@ pub(super) struct Paths {
     // One reference per accepted linear segment into the existing grid.
     // Keep source order through cell duplication and exclude area masks.
     controls: Vec<strips::Control>,
+    splines: splines::Report,
     asphalt: Vec<u64>,
     parking: Vec<u64>,
     inferred: Vec<u64>,
@@ -892,6 +894,7 @@ impl Paths {
             bytes,
             ways,
             controls,
+            splines: Default::default(),
             segments,
             asphalt,
             parking: lots,
@@ -910,6 +913,7 @@ impl Paths {
         self.bytes.len()
             + size_of_val(&self.ways[..])
             + size_of_val(&self.controls[..])
+            + self.splines.bytes()
             + size_of_val(&self.asphalt[..])
             + size_of_val(&self.parking[..])
             + size_of_val(&self.inferred[..])
@@ -990,6 +994,7 @@ impl Paths {
             .collect::<Vec<_>>();
         serde_json::json!({
             "ways": self.ways, "segments": self.segments,
+            "splines": self.splines.status(bound),
             "asphalt_areas": self.asphalt,
             "asphalt_parking": self.parking,
             "asphalt_exclusion_rings": self.masks,
@@ -1145,45 +1150,58 @@ impl Scene {
     /// on-grade asphalt parking ways in strictly increasing ID order, with
     /// closed east/south rings in the same metre survey as the road outlines.
     pub fn with_surveyed_finishes_masks_and_parking(
-        mut self,
+        self,
         survey: LocalFrame,
-        mut paths: Vec<SurveyedPath<'_>>,
+        paths: Vec<SurveyedPath<'_>>,
         areas: Vec<(u64, &[[f64; 2]], &[u64], bool)>,
         masks: Vec<(u64, u64, bool, &[[f64; 2]])>,
         parking: Vec<(u64, &[[f64; 2]])>,
     ) -> Self {
-        if let Some(surface) = &mut self.surface {
-            paths.sort_unstable_by_key(|p| p.key);
-            surface.paths_requested = paths.len();
-            surface.paths = Paths::with_parking(
-                self.frame, survey, &paths, &areas, &masks, &parking,
-            );
-        }
-        self.refresh_path_clusters();
-        self
+        self.with_surveyed_ground(survey, paths, areas, masks, parking, None, Some(false))
     }
 
     /// Optional positive turf on the same terrain and survey chart; no
     /// blade roots beyond its positive coverage. The caller supplies an authenticated source and a
     /// conservative extent. Existing surveyed material priorities prevail.
     pub fn with_surveyed_turf(
+        self,
+        survey: LocalFrame,
+        paths: Vec<SurveyedPath<'_>>,
+        areas: Vec<Asphalt<'_>>,
+        masks: Vec<Exclusion<'_>>,
+        parking: Vec<Parking<'_>>,
+        turf: SurveyedTurf<'_>,
+    ) -> Self {
+        self.with_surveyed_ground(survey, paths, areas, masks, parking, Some(turf), Some(false))
+    }
+
+    /// Cook the selected centreline once for both the ordinary and clustered
+    /// terrain. An unavailable setting or an over-budget fit keeps the survey.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_surveyed_ground(
         mut self,
         survey: LocalFrame,
         mut paths: Vec<SurveyedPath<'_>>,
         areas: Vec<Asphalt<'_>>,
         masks: Vec<Exclusion<'_>>,
         parking: Vec<Parking<'_>>,
-        turf: SurveyedTurf<'_>,
+        turf: Option<SurveyedTurf<'_>>,
+        splines: Option<bool>,
     ) -> Self {
         if let Some(surface) = &mut self.surface {
             paths.sort_unstable_by_key(|p| p.key);
             surface.paths_requested = paths.len();
-            surface.paths = Paths::with_turf(
-                self.frame, survey, &paths, &areas, &masks, &parking, &turf,
-            );
-        }
-        if let Some(paths) = self.surface.as_mut().and_then(|s| s.paths.as_mut()).filter(|p| p.has_turf()) {
-            paths.blade_bounds = Some(turf_bounds(&turf));
+            let pack = |lines: &[SurveyedPath<'_>]| match &turf {
+                Some(grass) => Paths::with_turf(self.frame, survey, lines, &areas, &masks, &parking, grass),
+                None => Paths::with_parking(self.frame, survey, lines, &areas, &masks, &parking),
+            };
+            surface.paths = splines::cook(&paths, splines, pack, |grid| {
+                grid.asphalt.len() == areas.len() && grid.masks.len() == masks.len()
+                    && grid.parking.len() == parking.len() && grid.has_turf() == turf.is_some()
+            });
+            if let Some(grass) = &turf && let Some(grid) = surface.paths.as_mut().filter(|p| p.has_turf()) {
+                grid.blade_bounds = Some(turf_bounds(grass));
+            }
         }
         self.refresh_path_clusters();
         self
