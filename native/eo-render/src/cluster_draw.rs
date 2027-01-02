@@ -101,6 +101,14 @@ pub(crate) fn cull_source(src: &str, active: bool, paged: bool) -> std::borrow::
                 "if (atomicLoad(&cluster_route[i]) > 1u) { atomicStore(&cluster_route[i], 1u); }",
             )
             .replace(
+                "// CLUSTER_PARENT_CUT",
+                "if (!visible) { parent_cut(i, select(select(1u, 2u, ls.x == 1u), 3u, inside)); }",
+            )
+            .replace(
+                "// CLUSTER_PARENT_DEPTH",
+                "if (was == 0u || (o.kind & BLEND_BIT) != 0u) { parent_cut(i, 4u); }",
+            )
+            .replace(
                 "// VIRTUAL_DRAW",
                 "if (virtual_draw(i, o, slot, first, count)) { return; }",
             )
@@ -123,8 +131,24 @@ pub(crate) fn cull_source(src: &str, active: bool, paged: bool) -> std::borrow::
         ));
         src.push_str(r#"
 @group(0) @binding(12) var<storage, read_write> cluster_route: array<atomic<u32>>;
+// The optional clip suffix starts after both registration rows and the
+// camera bitmap. Each registered parent can reach just one terminal cut:
+// LOD/disabled, frustum, size, late HZB, or the retained ordinary draw.
+// Defer to the late pass for a first appearance. An early draw stands
+// even when that object's new HZB result says to skip it next frame.
+fn parent_cut(i: u32, code: u32) {
+    let n = params.object_count;
+    // Index from the end so cluster traversal needs no object-count binding.
+    let word = arrayLength(&cluster_route) - 1u - i / 8u;
+    if (arrayLength(&cluster_route) == n * 2u + (n + 31u) / 32u + (n + 7u) / 8u &&
+        atomicLoad(&cluster_route[i]) != 0u) {
+        atomicOr(&cluster_route[word], code << ((i % 8u) * 4u));
+    }
+}
+
 fn virtual_draw(i: u32, o: Object, slot: u32, first: u32, count: u32) -> bool {
     if (first != o.first_index || count != o.index_count || (o.kind & BLEND_BIT) != 0u) {
+        parent_cut(i, select(5u, 6u, (o.kind & BLEND_BIT) != 0u));
         return false;
     }
     // Only the camera stream allocates this suffix. Include unassigned
@@ -242,11 +266,26 @@ pub struct ClusterSample {
     pub error_px: f32,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq)]
 pub struct RejectedCandidate {
     pub cluster_id: u32,
     pub object_id: u32,
+    pub min: [f32; 3],
+    pub max: [f32; 3],
     pub reason: &'static str,
+    pub parent_reason: Option<&'static str>,
+}
+
+fn parent_reason(code: u32) -> &'static str {
+    match code {
+        1 => "object LOD or disabled",
+        2 => "object outside frustum",
+        3 => "object below pixel threshold",
+        4 => "occluded by HZB",
+        5 => "ordinary index range",
+        6 => "ordinary blend",
+        _ => "unknown",
+    }
 }
 
 #[derive(Debug, Default, Copy, Clone)]
@@ -398,6 +437,7 @@ pub struct ClusterDraw {
     diagnostics: std::sync::atomic::AtomicBool,
     reference_requested: std::sync::atomic::AtomicBool,
     sample_stride: u32,
+    parent_causes: bool,
     streaming: Option<Streaming>,
     traversal: Option<traversal::Traversal>,
     pub(crate) raster: Option<raster::Raster>,
@@ -445,8 +485,27 @@ fn admit_slot(id: u32, dest: u32, count: u32) -> bool { return true; }
 }
 
 impl ClusterDraw {
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
+        ctx: &GpuContext,
+        cooked: Cooked,
+        objects: &Buffer,
+        cull: &Buffer,
+        city_counts: &Buffer,
+        slot_budget: usize,
+        max_uploads: usize,
+        tolerance_px: f32,
+        counts: Option<&Arc<counted::Counts>>,
+        arena: Option<arena::Arena>,
+        scene: Option<&crate::RendererInit<'_>>,
+    ) -> Result<Self> {
+        Self::new_with_clip(ctx, cooked, objects, cull, city_counts, slot_budget, max_uploads,
+            tolerance_px, counts, arena, scene, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_clip(
         ctx: &GpuContext,
         mut cooked: Cooked,
         objects: &Buffer,
@@ -458,6 +517,7 @@ impl ClusterDraw {
         counts: Option<&Arc<counted::Counts>>,
         arena: Option<arena::Arena>,
         scene: Option<&crate::RendererInit<'_>>,
+        capture_parents: bool,
     ) -> Result<Self> {
         let paged = arena.is_some();
         ensure!(
@@ -632,6 +692,14 @@ impl ClusterDraw {
         };
         if camera && raster.is_some() {
             mask.resize(mask.len() + (bitmap_bytes / 4) as usize, 0);
+        }
+        // No extra binding or readback. One nibble per parent in a diagnostic
+        // clip only. Preserve the original route allocation when at capacity.
+        let cause_words = object_count.div_ceil(8);
+        let parent_causes = capture_parents && camera && raster.is_some()
+            && (mask.len() as u64 + cause_words) * 4 <= storage_limit.min(d.limits().max_buffer_size);
+        if parent_causes {
+            mask.resize(mask.len() + cause_words as usize, 0);
         }
         let routes = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cluster routes"),
@@ -901,6 +969,7 @@ impl ClusterDraw {
             diagnostics: std::sync::atomic::AtomicBool::new(false),
             reference_requested: std::sync::atomic::AtomicBool::new(false),
             sample_stride: stride as u32,
+            parent_causes: parent_causes && camera,
             streaming: prepared.streaming,
             traversal,
             raster,
@@ -1065,7 +1134,10 @@ impl ClusterDraw {
                     stream.rejected.push(RejectedCandidate {
                         cluster_id: sample.cluster_id,
                         object_id: sample.object_id,
+                        min: sample.min,
+                        max: sample.max,
                         reason,
+                        parent_reason: (code == 6).then(|| parent_reason(entry[1])),
                     });
                     continue;
                 }
@@ -1199,7 +1271,8 @@ impl ClusterDraw {
                 | (u32::from(crate::pbr_pipeline::cluster_hzb()) << 16)
                 | (u32::from(crate::pbr_pipeline::screen_cull()) << 17)
                 | (u32::from(self.camera_bytes() != 0) << 18)
-                | (u32::from(self.adaptive_charts) << 19),
+                | (u32::from(self.adaptive_charts) << 19)
+                | (u32::from(diagnostics && self.parent_causes) << 20),
             sample_info: [
                 if diagnostics {
                     self.sample_stride
@@ -1226,6 +1299,11 @@ impl ClusterDraw {
     }
     pub fn snapshot(&self) -> Vec<ClusterSample> {
         self.stream.lock().unwrap().snapshot.clone()
+    }
+
+    /// Clip storage was available and candidate readback is enabled.
+    pub fn parent_rejection_causes(&self) -> bool {
+        self.parent_causes && self.diagnostics.load(Ordering::Relaxed)
     }
 
     /// Same sampling stride, serial and generation checks as visible samples.
@@ -1861,7 +1939,11 @@ mod tests {
         ctx.queue.write_buffer(&params, 0, bytemuck::bytes_of(&cull));
         frame(&reference, 2, 100);
         let rejected = reference.rejected_candidates();
-        assert_eq!(rejected, [RejectedCandidate { cluster_id: 3, object_id: 1, reason: "outside frustum" }]);
+        let bounds = fixture().clusters[3];
+        assert_eq!(rejected, [RejectedCandidate {
+            cluster_id: 3, object_id: 1, reason: "outside frustum", parent_reason: None,
+            min: bounds.min, max: bounds.max,
+        }]);
         let mut ids: Vec<_> = reference.snapshot().iter().map(|s| s.cluster_id).collect();
         ids.extend(rejected.iter().map(|s| s.cluster_id));
         ids.sort_unstable();
@@ -1871,6 +1953,7 @@ mod tests {
         let rejected = reference.rejected_candidates();
         assert_eq!(rejected.len(), 5);
         assert!(rejected.iter().all(|s| s.reason == "inactive object"));
+        assert!(rejected.iter().all(|s| s.parent_reason == Some("unknown")));
         reference.park();
         assert!(reference.rejected_candidates().is_empty());
 

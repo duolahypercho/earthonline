@@ -73,9 +73,20 @@ fn reject_candidate(id: u32, reason: u32) {
         let row = projection.sample_info.y + 2u * (id / stride);
         // One clear covers the early and late culls. A route reset for
         // the second pass must not erase the first pass's actual result.
-        if (reason != REJECT_ROUTE || atomicLoad(&feedback[row]) == 0u) {
-            atomicStore(&feedback[row], reason);
+        if (reason == REJECT_ROUTE) {
+            let prior = atomicLoad(&feedback[row]);
+            if (prior != 0u && prior != REJECT_ROUTE) { return; }
+            // A deferred early parent can be rejected by the late depth test.
+            // Reuse the projected-error word only on inactive candidate rows.
+            var cause = 0u;
+            if (!UNCULLED && (projection.page_and_cull & (1u << 20u)) != 0u) {
+                let owner = clusters[id].object_id;
+                let word = routes[arrayLength(&routes) - 1u - owner / 8u];
+                cause = (word >> ((owner % 8u) * 4u)) & 15u;
+            }
+            atomicStore(&feedback[row + 1u], cause);
         }
+        atomicStore(&feedback[row], reason);
     }
 }
 

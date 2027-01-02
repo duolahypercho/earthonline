@@ -2143,7 +2143,8 @@ impl Renderer {
         let cluster_draw = clusters.map(|c| {
                 let arena = virtual_plan.map(|p| p.bind(&vertex_buf, &index_buf, &draw_buf));
                 let slots = if arena.is_some() { cluster_draw::arena::SLOTS } else { 32 };
-                cluster_draw::ClusterDraw::new(ctx, c, &object_buf, &cull_params_buf, &counter_buf, slots, 4, 1.0, counts.as_ref(), arena, Some(init))
+                cluster_draw::ClusterDraw::new_with_clip(ctx, c, &object_buf, &cull_params_buf,
+                    &counter_buf, slots, 4, 1.0, counts.as_ref(), arena, Some(init), capture_secondary)
             })
             .transpose()?;
         if let Some(lists) = &main_lists && cluster_draw.as_ref().is_some_and(|c| c.raster.is_some()) {

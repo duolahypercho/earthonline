@@ -26,7 +26,16 @@ fn nanite_camera_gpu_model_pages_follow_hlod_and_return_to_footprint() {
     camera_gpu_cull(false, true);
 }
 
+#[test]
+fn nanite_camera_gpu_records_parent_cuts_without_changing_early_or_late_ownership() {
+    camera_gpu_cull_with_causes(false, true, true);
+}
+
 fn camera_gpu_cull(pressure: bool, authored: bool) {
+    camera_gpu_cull_with_causes(pressure, authored, false);
+}
+
+fn camera_gpu_cull_with_causes(pressure: bool, authored: bool, causes: bool) {
     let opts = crate::GpuOptions::default();
     let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
         Ok(ctx) => ctx,
@@ -227,7 +236,7 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
     let secondary = crate::cluster_geometry::shared::views::table(
         d, &cooked, &objects, false, |_, _, _| {},
     ).unwrap();
-    let draw = ClusterDraw::new(
+    let draw = ClusterDraw::new_with_clip(
         &ctx,
         cooked,
         &ob,
@@ -239,9 +248,12 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
         None,
         Some(plan.bind(&vb, &ib, &commands)),
         Some(&init),
+        causes,
     )
     .unwrap();
     assert!(draw.material_layout().is_some());
+    assert_eq!(draw.parent_causes, causes);
+    draw.set_diagnostics(causes);
     draw.attach_secondary_views(&secondary);
     let groups = buffer(bytemuck::bytes_of(&group), rw);
     let history = buffer(bytemuck::cast_slice(&[0u32; N]), rw);
@@ -404,6 +416,12 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
                 && row["model_cook"]["asset"]["resolved_material"] == 0
         }));
         assert_eq!(frame(1, 0, 0), (ordinary(footprint, BOX), 1));
+        if causes {
+            let rejected = draw.rejected_candidates();
+            assert!(!rejected.is_empty());
+            assert!(rejected.iter().all(|s| s.object_id == MODEL as u32
+                && s.parent_reason == Some("object LOD or disabled")));
+        }
         if crate::hlod::HlodOptions::from_env().on {
             assert_eq!(frame(1, 0, 1), ([0; 5], 1), "resident far cell suppresses both city roles");
             let (fade, route) = frame(1, 0, 1 | 4);
@@ -425,6 +443,107 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
         wanted.sort_unstable();
         assert_eq!(got, wanted);
         assert_eq!(view_header(), cold_header);
+        if causes {
+            let hzb = crate::occlusion::OcclusionGpu::new(d, N as u32, 1);
+            let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[Some(&bgl), Some(&hzb.late_bgl)],
+                immediate_size: 0,
+            });
+            let late = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some("cull_late"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let depth = d.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            }).create_view(&Default::default());
+            let two_phase = |was: u32, z: f32, yaw: f32| {
+                let cam = Camera::new(Vec3::ZERO, yaw, 0., 1.);
+                let p = CullParams {
+                    planes: crate::frustum_planes(cam.view_proj()).map(|v| v.to_array()),
+                    view_proj: cam.view_proj().to_cols_array_2d(),
+                    object_count: N as u32,
+                    compact: 1,
+                    group_count: 1,
+                    blend_base: (2 * N) as u32,
+                    occ: [1, N as u32, 0, 0],
+                    ..CullParams::zeroed()
+                };
+                q.write_buffer(&params, 0, bytemuck::bytes_of(&p));
+                q.write_buffer(&history, MODEL as u64 * 4, bytemuck::bytes_of(&was));
+                draw.update(q, &cam, 1024);
+                let mut enc = d.create_command_encoder(&Default::default());
+                draw.clear(&mut enc);
+                enc.clear_buffer(&commands, 0, None);
+                enc.clear_buffer(&counts, 0, None);
+                {
+                    let mut pass = enc.begin_compute_pass(&Default::default());
+                    pass.set_pipeline(&cull);
+                    pass.set_bind_group(0, &bg, &[]);
+                    pass.dispatch_workgroups((N as u32).div_ceil(64), 1, 1);
+                    draw.encode(&mut pass);
+                }
+                // A uniform reversed depth makes the late visibility decision deterministic.
+                drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(z),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                }));
+                {
+                    let mut pass = enc.begin_compute_pass(&Default::default());
+                    hzb.build(&mut pass, &depth, |pass, pyramid| {
+                        pass.set_pipeline(&late);
+                        pass.set_bind_group(0, &bg, &[]);
+                        pass.set_bind_group(1, pyramid, &[]);
+                        pass.dispatch_workgroups((N as u32).div_ceil(64), 1, 1);
+                        draw.encode(pass);
+                    });
+                }
+                draw.feedback(&mut enc);
+                for (dst, index) in [0, N].into_iter().enumerate() {
+                    enc.copy_buffer_to_buffer(&commands, index as u64 * DRAW_ARGS_BYTES, &staging,
+                        dst as u64 * 4, 4);
+                }
+                q.submit([enc.finish()]);
+                let bytes = crate::read_mapped(&ctx, &staging).unwrap();
+                draw.take_feedback(q);
+                assert_eq!(draw.stats().submitted_serial, draw.stats().consumed_serial);
+                bytemuck::pod_read_unaligned::<[u32; 2]>(&bytes[..8])
+            };
+            let rejected_by = |cause| {
+                let rows = draw.rejected_candidates();
+                assert!(!rows.is_empty());
+                assert!(rows.iter().all(|s| s.object_id == MODEL as u32 && s.parent_reason == Some(cause)));
+                assert!(draw.snapshot().is_empty());
+            };
+            assert_eq!(two_phase(0, 1., 0.), [0, 0]);
+            rejected_by("occluded by HZB");
+            let [early, late] = two_phase(0, 0., 0.);
+            assert!(early == 0 && late > 0 && !draw.snapshot().is_empty());
+            assert!(draw.rejected_candidates().iter().all(|s| s.parent_reason.is_none()));
+            let [early, late] = two_phase(1, 1., 0.);
+            assert!(early > 0 && late == 0 && !draw.snapshot().is_empty());
+            assert!(draw.rejected_candidates().iter().all(|s| s.parent_reason.is_none()));
+            assert_eq!(two_phase(1, 0., std::f32::consts::PI), [0, 0]);
+            rejected_by("object outside frustum");
+        }
         draw.remove_model(q, MODEL as u32);
         assert_eq!(view_header(), [0;4]);
         let (_, coverage) = draw.gameplay_coverage();

@@ -619,7 +619,9 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (ls.x == 1u && params.guard.z == 1.0) {
         count_guards(o, blend);
     }
-    var visible = ls.x == 1u && in_frustum(o) && !screen_size_culled(o);
+    let inside = ls.x == 1u && in_frustum(o);
+    var visible = inside && !screen_size_culled(o);
+    // CLUSTER_PARENT_CUT
     let first = ls.y;
     let count = ls.z;
     let list = select(0u, 1u, blend);
@@ -696,6 +698,7 @@ fn cull_late(@builtin(global_invocation_id) gid: vec3<u32>) {
         visible_last[i] = now;
     }
     if (occluded) {
+        // CLUSTER_PARENT_DEPTH
         atomicAdd(&counters[14], 1u);
         return;
     }
