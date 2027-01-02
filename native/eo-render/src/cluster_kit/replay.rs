@@ -705,6 +705,13 @@ struct PendingModel {
 }
 
 impl PendingModel {
+    fn upload_bindings(&self) -> BTreeMap<u32, Option<(Primitive, [u8; 32])>> {
+        self.parts.iter().filter_map(|(id, source)| {
+            let binding = source.registration.as_ref().map(|b| (b.primitive.clone(), b.signature));
+            (binding.is_some() || source.check.reason == "changed_upload").then_some((*id, binding))
+        }).collect()
+    }
+
     fn prepare(
         base: u32, objects: &[GpuObject], vertices: &[Vertex], indices: &[u32], base_i: u32,
         pages: Option<ModelPages>, opaque: impl Fn(u32) -> bool,
@@ -1391,6 +1398,14 @@ impl ClusterDraw {
         catalog.queue_model(base, pending);
     }
 
+    /// Only the clip upload observer reads these. Copy the signatures which
+    /// prepare() has already checked against the final relocated buffers.
+    /// A rejected worker binding must never appear as an ordinary sibling.
+    pub(crate) fn pending_model_bindings(&self, base: u32) -> BTreeMap<u32, Option<(Primitive, [u8; 32])>> {
+        let stream = self.stream.lock().unwrap();
+        stream.kit.catalog.pending.get(&base).map(PendingModel::upload_bindings).unwrap_or_default()
+    }
+
     pub fn model_resident(&self, base: u32) {
         self.model_resident_in_scene(base, None);
     }
@@ -1737,6 +1752,14 @@ mod tests {
         );
         assert_eq!(budget.load(Relaxed), 0);
         assert_eq!(prepared.parents.len(), 2);
+        let verified = prepared.upload_bindings();
+        assert_eq!(verified.len(), 2);
+        for part in [1usize, 2] {
+            let id = 10 + part as u32;
+            let (primitive, signature) = verified[&id].as_ref().unwrap();
+            assert_eq!(primitive.scene_id, id);
+            assert_eq!(Some(*signature), up.secondary_signature(part, 900));
+        }
         let mut roster = Roster::with_camera(&[], 1);
         roster.view(&Camera::new(Vec3::ZERO, 0., 0., 1.));
         prepared.publish(&mut roster, 10, 5);
@@ -1771,6 +1794,9 @@ mod tests {
         assert_eq!(changed.parents[0].object, 81);
         assert_eq!(changed.parts[1].1.check.reason, "changed_upload");
         assert!(changed.parts[1].1.registration.is_none());
+        let verified = changed.upload_bindings();
+        assert!(verified[&81].is_some());
+        assert!(verified[&82].is_none());
         assert_eq!(changed.parts[1].1.draw_count(), sibling.index_count);
         up.objects[2].material = 1;
 

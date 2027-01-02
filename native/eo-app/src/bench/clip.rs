@@ -58,7 +58,7 @@ use eo_sky::Kind;
 use glam::DVec3;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -445,7 +445,13 @@ impl ModelCapture {
             row["record"] = json!(b.record_key);
             row["source"] = json!(b.asset.url);
             row["revision"] = json!(b.asset.sha256);
-            row["state"] = json!(format!("{:?}", io.models.model_state[track.index]));
+            let state = io.models.model_state[track.index];
+            row["state"] = json!(format!("{state:?}"));
+            row["upload"] = if state == crate::models::ModelState::Resident && row["ready"] == true {
+                io.models.tracked_upload(io.renderer, b).unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
             row["changes"] = Value::Array(std::mem::take(&mut track.changes));
         }
         receipt["view_gated"] = json!(io.models.model_gated);
@@ -643,9 +649,27 @@ fn camera_at(c: &Clip, t: f64, far: f32, aspect: f32, car: Option<eo_agents::Gpu
 
 /// The camera the bench streams in at: the first clip's first frame.
 pub fn first_camera(path: &Path, far: f32, aspect: f32) -> Result<Option<Camera>> {
+    opening(path, far, aspect, None)
+}
+
+fn selected_uploads(clips: &[Clip], selected: impl Fn(&str) -> bool) -> BTreeSet<String> {
+    clips.iter().filter(|c| selected(&c.name)).flat_map(|c| c.track_models.iter().cloned()).collect()
+}
+
+// A model requested in a later sequence can already be resident at the first
+// settle. Collect the union before the first upload, in the existing plan read.
+pub(super) fn opening(
+    path: &Path, far: f32, aspect: f32,
+    targets: Option<&mut BTreeSet<String>>,
+) -> Result<Option<Camera>> {
+    let clips = load(path)?;
+    if let Some(targets) = targets {
+        *targets = selected_uploads(&clips, shots::wanted);
+    }
     // Trains load with the agent library, after this provisional stream-in.
     // Settle at the real first car pose in one() before any frame is written.
-    Ok(load(path)?.first().filter(|c| c.train_car.is_none()).map(|c| camera_at(c, c.keys[0].t, far, aspect, None)))
+    Ok(clips.first().filter(|c| c.train_car.is_none())
+        .map(|c| camera_at(c, c.keys[0].t, far.max(20000.0), aspect, None)))
 }
 
 pub fn run(io: &mut Io, path: &PathBuf, dir: &Path, timeout: f64) -> Result<()> {
@@ -1836,6 +1860,22 @@ mod tests {
             clip["track_models"] = bad;
             assert!(parse(clip.clone()).is_err());
         }
+    }
+
+    #[test]
+    fn tracked_model_uploads_include_later_selected_views_once() {
+        let keys = json!([
+            {"t":0, "eye":[0,2,0], "look_at":[0,2,-1]},
+            {"t":1, "eye":[0,2,0], "look_at":[1,2,-1]}
+        ]);
+        let clips = parse(json!([
+            {"name":"approach", "keys":keys},
+            {"name":"inside", "keys":keys, "track_models":["a","b"]},
+            {"name":"exit", "keys":keys, "track_models":["a"]},
+            {"name":"other", "keys":keys, "track_models":["c"]}
+        ])).unwrap();
+        assert_eq!(selected_uploads(&clips, |name| name != "other"), BTreeSet::from(["a".into(), "b".into()]));
+        assert!(selected_uploads(&clips, |name| name == "approach").is_empty());
     }
 
     #[test]

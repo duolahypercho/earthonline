@@ -2357,6 +2357,8 @@ pub struct ModelRuntime {
     /// every Blender building's model state (both modes), and
     /// whether the view gates them (else all load at start, as before).
     pub model_state: Vec<ModelState>,
+    /// Requested clip placements only. Empty for normal gameplay.
+    pub(crate) tracked_uploads: std::collections::BTreeSet<String>,
     pub model_gated: bool,
     pub residency: ModelResidency,
     model_hold: eo_render::view_detail::ViewHold<usize>,
@@ -2522,6 +2524,14 @@ impl ModelRuntime {
         std::mem::swap(&mut self.model_hold, other);
     }
 
+    pub(crate) fn tracked_upload(
+        &self, renderer: &eo_render::Renderer, building: &eo_render::authored::AuthoredBuilding,
+    ) -> Option<serde_json::Value> {
+        self.tracked_uploads.contains(&building.id).then_some(())?;
+        let object = self.bases.models.object.checked_add(building.slot.object_offset)?;
+        renderer.tracked_model_upload(building, object)
+    }
+
     pub fn start(world: &mut World, args: &Args, bases: Bases, camera: Vec3, process_start: Instant) -> Self {
         Self::start_with_prefetch(world, args, bases, camera, process_start, false)
     }
@@ -2683,6 +2693,7 @@ impl ModelRuntime {
             fit_light_generation: 0,
             open_lamps_for: (vec![], 0),
             model_state: vec![ModelState::Absent; world.authored.buildings.len()],
+            tracked_uploads: Default::default(),
             model_gated,
             residency: Default::default(),
             model_hold: Default::default(),
@@ -2932,8 +2943,13 @@ impl ModelRuntime {
                         let base_i = self.bases.models.index + ai;
                         let base_o = self.bases.models.object + b.slot.object_offset;
                         if let Some(draw) = &renderer.cluster_draw {
-                            renderer.queue_secondary_model(b, &up, base_o, base_v, base_i);
                             draw.queue_model_for_scene(base_o, &mut up, base_v, base_i, renderer.rt_scene());
+                        }
+                        // The camera has already checked its worker signatures.
+                        // Ordinary clips can still observe a requested placement.
+                        let tracked = self.tracked_uploads.contains(&b.id);
+                        if tracked || renderer.cluster_draw.is_some() {
+                            renderer.queue_secondary_model(b, &up, base_o, base_v, base_i, tracked);
                         }
                         let vs = std::mem::size_of::<Vertex>() as u64;
                         let os = std::mem::size_of::<GpuObject>() as u64;
@@ -3053,9 +3069,9 @@ impl ModelRuntime {
                 let i = (tag & 0xffff_ffff) as usize;
                 if let Some(b) = world.authored.buildings.get(i) {
                     self.model_state[i] = ModelState::Resident;
+                    let object = self.bases.models.object + b.slot.object_offset;
+                    renderer.publish_secondary_model(object, self.tracked_uploads.contains(&b.id));
                     if let Some(draw) = &renderer.cluster_draw {
-                        let object = self.bases.models.object + b.slot.object_offset;
-                        renderer.publish_secondary_model(object);
                         draw.model_resident_in_scene(object, renderer.rt_scene());
                     }
                     let r = &mut self.residency;
@@ -3380,9 +3396,10 @@ impl ModelRuntime {
                 self.models_in_queue -= 1;
                 self.model_state[i] = ModelState::Absent;
                 self.residency.cancelled += 1;
+                let b = &set.buildings[i];
+                let object = self.bases.models.object + b.slot.object_offset;
+                renderer.retire_secondary_model(object, self.tracked_uploads.contains(&b.id));
                 if let Some(draw) = &renderer.cluster_draw {
-                    let object = self.bases.models.object + set.buildings[i].slot.object_offset;
-                    renderer.retire_secondary_model(object);
                     draw.remove_model_from_scene(&ctx.queue, object, renderer.rt_scene());
                 }
                 self.stats.triangles_resident -= set.buildings[i].counts.indices as u64 / 3;
@@ -3392,9 +3409,9 @@ impl ModelRuntime {
         let mut bytes = 0;
         for i in evict {
             let b = &set.buildings[i];
+            let object = self.bases.models.object + b.slot.object_offset;
+            renderer.retire_secondary_model(object, self.tracked_uploads.contains(&b.id));
             if let Some(draw) = &renderer.cluster_draw {
-                let object = self.bases.models.object + b.slot.object_offset;
-                renderer.retire_secondary_model(object);
                 draw.remove_model_from_scene(&ctx.queue, object, renderer.rt_scene());
             }
             renderer.write(&ctx.queue, Target::Group, b.group as u64 * std::mem::size_of::<GpuLodGroup>() as u64 + 16, bytemuck::bytes_of(&0u32));

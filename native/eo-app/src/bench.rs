@@ -955,7 +955,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         None => (&color_view, None),
     };
     let aspect = w as f32 / h as f32;
-    let skip_segments = shots::requested().is_some() || args.capture_park;
+    let capture_mode = shots::requested();
+    let skip_segments = capture_mode.is_some() || args.capture_park;
     let t_s = Instant::now();
     let mut segs = if skip_segments { Vec::new() } else { segments(&world, args, aspect, args.far) };
     // the night, rain and fog paths (the same cameras under another hour or weather).
@@ -1054,8 +1055,18 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     }
     anyhow::ensure!(!segs.is_empty() || skip_segments, "no matching benchmark path");
     // `--shots` / `--scene-cards`: stream in at the first shot, not at the first path.
-    let first_cam = if args.capture_park { crate::park::cameras(&world, aspect, args.far)[0].1 } else { shots::first_camera(&world, args, aspect)?.unwrap_or_else(|| (segs[0].camera)(0, args.warmup + segs[0].frames)) };
+    let mut tracked_uploads = Default::default();
+    let first_cam = if args.capture_park {
+        crate::park::cameras(&world, aspect, args.far)[0].1
+    } else {
+        let first = match &capture_mode {
+            Some(shots::Mode::Clip(path)) => clip::opening(path, args.far, aspect, Some(&mut tracked_uploads))?,
+            _ => shots::first_camera(&world, args, aspect)?,
+        };
+        first.unwrap_or_else(|| (segs[0].camera)(0, args.warmup + segs[0].frames))
+    };
     let mut models = ModelRuntime::start(&mut world, args, bases, first_cam.eye, process_start);
+    models.tracked_uploads = tracked_uploads;
     // the simulation, feed and agent library, live while the paths run.
     let mut agents = crate::agents::AgentRuntime::start(&world, args, crate::agents::AgentRuntime::focus_of(first_cam.eye, first_cam.forward()));
     let mut props = crate::props::PropsRuntime::start(&world, args); // props
@@ -1196,7 +1207,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         eprintln!("  model failed: {id}: {e}");
     }
     // `--shots FILE.json` and `--scene-cards` write their settled shots instead of the timing.
-    if let Some(mode) = shots::requested() {
+    if let Some(mode) = capture_mode {
         let dir = args.out_dir.clone().unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../bench-out").join(mode.default_dir()));
         let mut io = shots::Io { ctx: &ctx, renderer: &renderer, world: &world, models: &mut models, props: &mut props, agents: &mut agents, args, color: &color, attach, resolve, targets: &targets };
         return shots::run(&mut io, mode, &dir);
