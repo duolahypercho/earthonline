@@ -1141,7 +1141,8 @@ impl Flags {
                 | "--nanite-groves" | "--no-nanite-groves"
                 | "--grove-transmission" | "--no-grove-transmission"
                 | "--grove-ovate" | "--no-grove-ovate" | "--grove-voxels" | "--no-grove-voxels"
-                | "--nanite-city" | "--no-nanite-city" => {}
+                | "--nanite-city" | "--no-nanite-city"
+                | "--nanite-displacement" | "--no-nanite-displacement" => {}
                 "--signals" | "--no-signals" => args.set_signals(s == "--signals"),
                 s if args.props2.parse_flag(s) => {}
                 s if eo_render::transport::is_switch(s) => {}
