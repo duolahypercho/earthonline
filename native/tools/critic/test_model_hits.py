@@ -37,6 +37,14 @@ def upload(key, group, active, offset=0):
     return u
 
 
+SOURCE_LIMIT, BANK_BASE, BANK_STRIDE = 8192, 12288, 49152
+MATERIAL_DELTA = BANK_BASE + 16*BANK_STRIDE - SOURCE_LIMIT
+
+
+def origin(bank, obj, owner):
+    return dict(bank=bank, object=obj, first_serial=7, material_owner=owner)
+
+
 def issued(u, active):
     p = u["parts"][2]
     # Both cameras submit the same source part, even when the control
@@ -44,7 +52,8 @@ def issued(u, active):
     word = 0 if active else 10
     command = dict(word=word, slot=1, scene_id=p["scene_id"], instance_count=1,
                    index_count=3 if active else p["index_count"],
-                   first_index=7000 if active else p["first_index"], base_vertex=u["base_vertex"])
+                   first_index=BANK_BASE+MATERIAL_DELTA if active else p["first_index"],
+                   base_vertex=u["base_vertex"])
     return dict(status="measured", lists=[dict(word=word, count=2, bound=3, copied=3)], commands=[command])
 
 
@@ -133,6 +142,10 @@ class ModelHits(unittest.TestCase):
                     row["cluster_geometry"] = dict(roster=off, nanite_pages=dict(coverage=off))
                     continue
                 c = row["cluster_geometry"]
+                row["tracked_models"]["opaque_draws"]["camera_origins"] = dict(
+                    serial=c["submitted_serial"], source_limit=SOURCE_LIMIT, bank_base=BANK_BASE,
+                    stride=BANK_STRIDE, material_delta=MATERIAL_DELTA, object_count=4096,
+                    index_capacity=SOURCE_LIMIT+2*MATERIAL_DELTA, banks=[origin(0, 22, 4098), origin(1, 23, 0)])
                 # The second active part is registered but not present in the camera sample.
                 c["rejected_samples"] = [dict(id=128, object=23, reason="outside frustum")]
                 for report, field in ((c["roster"], "model_cook"), (c["nanite_pages"]["coverage"], None)):
@@ -269,7 +282,7 @@ class ModelHits(unittest.TestCase):
             c["visible"] += 1
             c[sample["level"]] += 1
             commands = row["tracked_models"]["opaque_draws"]["commands"]
-            commands.append(dict(commands[0], scene_id=23, first_index=7400, slot=0, index_count=0))
+            commands.append(dict(commands[0], scene_id=23, first_index=BANK_BASE+BANK_STRIDE, slot=0, index_count=0))
         house = check.compare(self.doc, self.control, ["house"])["tracked_models"]["house"]
         self.assertEqual(house["zero_length_only"], [3])
         self.assertEqual([r["part"] for r in house["paired_commands"]], [2])
@@ -291,6 +304,56 @@ class ModelHits(unittest.TestCase):
             doc["frames"][1]["tracked_models"]["opaque_draws"]["commands"][0].update(edit)
             with self.subTest(edit=edit), self.assertRaisesRegex(ValueError, "ordinary geometry"):
                 check.compare(doc, self.control, ["house"])
+
+    def test_active_draw_must_use_its_own_assembly_or_material_range(self):
+        self.tracked_pair()
+        for first in (0, 99999, BANK_BASE, BANK_BASE+MATERIAL_DELTA+3,
+                      BANK_BASE+BANK_STRIDE, BANK_BASE+BANK_STRIDE+MATERIAL_DELTA):
+            doc = deepcopy(self.doc)
+            draw = doc["frames"][0]["tracked_models"]["opaque_draws"]
+            draw["commands"][0].update(first_index=first)
+            with self.subTest(first=first), self.assertRaisesRegex(ValueError, "camera output"):
+                check.compare(doc, self.control, ["house"])
+        # A fallback can keep the assembly range while a different bank is shaded.
+        draw = self.doc["frames"][0]["tracked_models"]["opaque_draws"]
+        draw["commands"][0].update(first_index=BANK_BASE)
+        a, b = draw["camera_origins"]["banks"]
+        a["material_owner"], b["material_owner"] = 0, 4098
+        result = check.compare(self.doc, self.control, ["house"])
+        paired, = result["tracked_models"]["house"]["paired_commands"]
+        self.assertEqual(paired["enabled"]["origin"]["material_owner"], 0)
+        self.assertEqual(result["counts"]["paired_transitions"], 1)
+        draw["commands"].append(dict(draw["commands"][0], slot=0, scene_id=23))
+        with self.assertRaisesRegex(ValueError, "camera output"):
+            check.compare(self.doc, self.control, ["house"])
+
+    def test_active_bank_layout_and_owner_must_belong_to_this_draw(self):
+        self.tracked_pair()
+        for edit in (lambda t: t.update(serial=1), lambda t: t.update(stride=0),
+                     lambda t: t.update(material_delta=3), lambda t: t.update(index_capacity=4096),
+                     lambda t: t["banks"][0].update(first_serial=8),
+                     lambda t: t["banks"][0].update(object=23),
+                     lambda t: t["banks"][0].update(material_owner=30),
+                     lambda t: t["banks"][1].update(material_owner=4098),
+                     lambda t: t["banks"].append(dict(t["banks"][0])),
+                     lambda t: t["banks"].pop()):
+            doc = deepcopy(self.doc)
+            edit(doc["frames"][0]["tracked_models"]["opaque_draws"]["camera_origins"])
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                check.compare(doc, self.control, ["house"])
+        self.control["frames"][0]["tracked_models"]["opaque_draws"]["camera_origins"] = {}
+        with self.assertRaisesRegex(ValueError, "ordinary control"):
+            check.compare(self.doc, self.control, ["house"])
+
+    def test_legacy_commands_cannot_prove_camera_origin_or_ray_transition(self):
+        self.tracked_pair()
+        for row in self.doc["frames"]:
+            del row["tracked_models"]["opaque_draws"]["camera_origins"]
+        save(self.on / "road.json", self.doc)
+        result = check.verify(self.on, self.off)
+        self.assertEqual(result["state"], "incomplete")
+        self.assertFalse(result["paired_ray_transition"])
+        self.assertEqual(result["clips"]["road"]["tracked_models"]["house"]["paired_commands"], [])
 
     def test_ordinary_upload_must_match_drawn_rejected_glass_and_unregistered_siblings(self):
         self.tracked_pair()
@@ -434,6 +497,7 @@ class ModelHits(unittest.TestCase):
                                                model_cook=dict(asset=None, path="paged")))
             cover = c["nanite_pages"]["coverage"]["active"]
             cover.append(dict(cover[0], object=24, bank=2, asset=None, registered=False))
+            row["tracked_models"]["opaque_draws"]["camera_origins"]["banks"].append(origin(2, 24, 0))
             if c["bank_sources"]:
                 c["bank_sources"].append(dict(c["bank_sources"][0], object=24, bank=2))
             sample = c["visible_samples"][0]
@@ -479,6 +543,7 @@ class ModelHits(unittest.TestCase):
             c = row["cluster_geometry"]
             coverage = c["nanite_pages"]["coverage"]
             coverage["active_model_owners"] = 2
+            row["tracked_models"]["opaque_draws"]["camera_origins"]["banks"].append(origin(2, 32, 0))
             for report in (c["roster"], coverage):
                 report["ray_models"].update(resident_models=2, resident_triangles=22, retired=2)
                 part = dict(deepcopy(report["active"][0]), bank=2, object=32)
@@ -551,6 +616,7 @@ class ModelHits(unittest.TestCase):
             c = row["cluster_geometry"]
             c["roster"]["active"].pop()
             c["nanite_pages"]["coverage"]["active"].pop()
+            row["tracked_models"]["opaque_draws"]["camera_origins"]["banks"].pop()
             c["rejected_samples"].clear()
             if c["bank_sources"]:
                 c["bank_sources"].pop()

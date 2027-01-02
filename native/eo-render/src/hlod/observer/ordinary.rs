@@ -1,6 +1,7 @@
 //! Actual compacted opaque lists issued by this clip camera. The pass also
 //! draws transparent surfaces and may replay depth or feedback. None of
 //! those draws can establish an ordinary opaque model submission.
+use crate::cluster_draw::kit::{BANKS, ModelOrigins};
 use crate::{COUNTER_WORDS, DRAW_ARGS_BYTES, Renderer, city_list};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -9,7 +10,7 @@ use std::collections::BTreeSet;
 // allocate a copy of the entire city or derive a fresh bound after drawing.
 const COUNTERS: u64 = COUNTER_WORDS as u64 * 4;
 pub(super) const BUDGET: u64 = 4 * 1024 * 1024;
-const SLOTS: u32 = ((BUDGET - COUNTERS) / DRAW_ARGS_BYTES) as u32;
+const SLOTS: u32 = ((BUDGET - COUNTERS - 4 * BANKS as u64) / DRAW_ARGS_BYTES) as u32;
 
 struct Lane {
     word: usize,
@@ -21,6 +22,7 @@ struct Lane {
 #[derive(Default)]
 pub(super) struct Lists {
     lanes: Vec<Lane>,
+    origins: std::cell::RefCell<Option<ModelOrigins>>,
     invalid: bool,
 }
 
@@ -62,6 +64,7 @@ impl Lists {
             return 0;
         }
         COUNTERS
+            + self.origins.borrow().as_ref().map_or(0, ModelOrigins::bytes)
             + self
                 .lanes
                 .iter()
@@ -88,6 +91,10 @@ impl Lists {
                 at += size;
             }
         }
+        *self.origins.borrow_mut() = r
+            .cluster_draw
+            .as_ref()
+            .and_then(|draw| draw.copy_model_origins(enc, staging, at));
     }
 
     pub(super) fn decode(&self, bytes: &[u8], tracked: &BTreeSet<u32>) -> Value {
@@ -125,7 +132,10 @@ impl Lists {
                 }
             }
         }
-        json!({"status":if complete {"measured"} else {"copy_budget"}, "lists":lists, "commands":commands})
+        let origins = self.origins.borrow();
+        let origins = origins.as_ref().map(|layout| layout.report(remaining));
+        json!({"status":if complete {"measured"} else {"copy_budget"}, "lists":lists,
+            "commands":commands, "camera_origins":origins})
     }
 }
 

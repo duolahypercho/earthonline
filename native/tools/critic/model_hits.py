@@ -215,6 +215,7 @@ def opaque_commands(row, models, ordinary):
     if receipt is None:
         return "missing", {}
     status = receipt["status"]
+    require(not ordinary or receipt.get("camera_origins") is None, "camera bank on ordinary control")
     if status in ("ambiguous", "not_issued"):
         require(not receipt.get("commands") and not receipt.get("lists"), "unissued opaque commands")
         return status, {}
@@ -255,6 +256,49 @@ def opaque_commands(row, models, ordinary):
                     "ordinary command differs from resident model part")
         commands[obj] = command
     return status, commands if complete else {}
+
+
+def camera_commands(row, owners, current, commands):
+    """Match the issued command to this bank and the GPU's per-object material cut."""
+    c = row["cluster_geometry"]
+    layout = row["tracked_models"]["opaque_draws"].get("camera_origins")
+    if layout is None:
+        return "missing_origins", {}
+    base, stride, limit, delta, capacity, objects = (layout[k] for k in
+        ("bank_base", "stride", "source_limit", "material_delta", "index_capacity", "object_count"))
+    n = c["roster"]["banks"]
+    require(all(count(x) and 0 < x < 2**32 for x in (base, stride, limit, delta, capacity, objects))
+            and count(layout["serial"]) and layout["serial"] == c["submitted_serial"]
+            and limit <= base and base + n*stride == limit + delta
+            and limit + 2*delta <= capacity, "stale or invalid camera output layout")
+    require(all(p["first_index"] + p["index_count"] <= limit and p["scene_id"] < objects
+                for m in current.values() if m.get("upload") for p in m["upload"]["parts"]),
+            "tracked upload overlaps camera output")
+    banks, pointers, verified = set(), set(), {}
+    for item in layout["banks"]:
+        bank, obj, born, owner = (item[k] for k in ("bank", "object", "first_serial", "material_owner"))
+        require(all(count(x) for x in (bank, obj, born, owner)) and bank < n and obj < objects
+                and bank not in banks and bank in owners and owners[bank]["source"] == "Model"
+                and (obj, born) == (owners[bank]["object"], owners[bank]["first_serial"]),
+                "wrong camera bank origin")
+        banks.add(bank)
+        if owner:
+            require(objects + 2 <= owner < 2**32 and owner not in pointers, "invalid material owner")
+            pointers.add(owner)
+        if obj not in commands:
+            continue
+        command = commands[obj]
+        # start_ranges only adds the second arena's delta when it writes
+        # this object's nonzero face pointer. Other banks may differ.
+        first = base + bank*stride
+        expected = first + (delta if owner else 0)
+        require(command["first_index"] == expected and command["index_count"] <= stride,
+                "camera command points to ordinary geometry or the wrong camera output")
+        verified[obj] = dict(command, origin=dict(bank=bank, first_serial=born, assembly_first=first,
+                             material_delta=delta, material_owner=owner, capacity=stride))
+    require(banks == {k for k, a in owners.items() if a["source"] == "Model"},
+            "incomplete camera bank origins")
+    return "measured", verified
 
 
 class TrackedParts:
@@ -424,6 +468,8 @@ class TrackedParts:
         self.check_banks(current, owners, hit)
         active_status, active_draws = opaque_commands(row, current, False)
         off_status, off_draws = opaque_commands(other, ordinary, True)
+        if active_status == "measured" and any(a["source"] == "Model" for a in owners.values()):
+            active_status, active_draws = camera_commands(row, owners, current, active_draws)
         self.command_frames["enabled"][active_status] += 1
         self.command_frames["ordinary"][off_status] += 1
         for key in paired:

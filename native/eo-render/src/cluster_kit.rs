@@ -603,7 +603,101 @@ pub(crate) struct ShadedBank {
     pub shaded_first: u32,
 }
 
+/// The assembly and visible-material ranges are disjoint. The actual
+/// per-object owner word decides which one this camera submitted.
+pub(crate) struct ModelOrigins {
+    serial: u64,
+    source_limit: u32,
+    bank_base: u32,
+    stride: u32,
+    delta: u32,
+    index_capacity: u64,
+    objects: u32,
+    banks: Vec<(usize, u32, u64)>,
+}
+
+impl ModelOrigins {
+    pub(crate) fn bytes(&self) -> u64 {
+        4 * self.banks.len() as u64
+    }
+
+    pub(crate) fn report(&self, bytes: &[u8]) -> serde_json::Value {
+        use serde_json::json;
+        let banks = self.banks.iter().zip(bytes.chunks_exact(4)).map(|(&(bank, id, born), word)| {
+            let owner = u32::from_le_bytes(word.try_into().unwrap());
+            json!({"bank":bank, "object":id, "first_serial":born, "material_owner":owner})
+        }).collect::<Vec<_>>();
+        json!({
+            "serial":self.serial, "source_limit":self.source_limit, "bank_base":self.bank_base,
+            "stride":self.stride, "material_delta":self.delta, "index_capacity":self.index_capacity,
+            "object_count":self.objects, "banks":banks,
+        })
+    }
+}
+
+#[test]
+fn camera_model_origins_keep_the_owner_word_with_its_issued_bank() {
+    let layout = ModelOrigins {
+        serial: 51, source_limit: 1024, bank_base: 2048, stride: 4096,
+        delta: 66560, index_capacity: 134144, objects: 512,
+        banks: vec![(2, 417, 10), (9, 35, 18)],
+    };
+    let words = [0u32, 900];
+    let bytes = bytemuck::cast_slice(&words);
+    assert_eq!(layout.bytes(), bytes.len() as u64);
+    let report = layout.report(bytes);
+    assert_eq!(report["serial"], 51);
+    assert_eq!(report["banks"], serde_json::json!([
+        {"bank":2, "object":417, "first_serial":10, "material_owner":0},
+        {"bank":9, "object":35, "first_serial":18, "material_owner":900},
+    ]));
+}
+
 impl ClusterDraw {
+    // Tracked clips only. start_ranges writes the face pointer at 2 + id
+    // exactly when it redirects that object's actual command. A failed
+    // visibility pass leaves zero and keeps the original assembly range.
+    pub(crate) fn copy_model_origins(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        staging: &wgpu::Buffer,
+        at: u64,
+    ) -> Option<ModelOrigins> {
+        if !self.model_pages_enabled() || self.material_visibility_active() != Some(true) {
+            return None;
+        }
+        let arena = self.arena.as_ref()?;
+        let (indices, delta) = arena.shading()?;
+        let (ownership, objects) = self.coverage_ownership()?;
+        let stream = self.stream.lock().unwrap();
+        let serial = stream.stats.submitted_serial;
+        let roster = &stream.kit;
+        if stream.parked || roster.dirty || serial == 0 {
+            return None;
+        }
+        let mut banks = Vec::new();
+        for (bank, &item) in roster.active.iter().enumerate() {
+            let Some(id) = item else { continue };
+            if roster.candidates.get(&id)?.1.kind != ObjectKind::Model {
+                continue;
+            }
+            if id >= objects || !roster.current(bank, serial) || roster.born[bank] == 0 {
+                return None;
+            }
+            banks.push((bank, id, roster.born[bank]));
+        }
+        if banks.is_empty() {
+            return None;
+        }
+        for (i, &(_, id, _)) in banks.iter().enumerate() {
+            enc.copy_buffer_to_buffer(ownership, 4 * (2 + u64::from(id)), staging, at + 4 * i as u64, 4);
+        }
+        Some(ModelOrigins {
+            serial, source_limit: arena.output(), bank_base: arena.kit_output(0),
+            stride: arena.kit_stride(), delta, index_capacity: indices.size() / 4, objects, banks,
+        })
+    }
+
     /// At most one entry per active camera bank. Assembly writes at
     /// kit_output(bank). Only start_ranges adds the material output delta.
     pub(crate) fn shaded_banks(&self) -> Option<Vec<ShadedBank>> {
