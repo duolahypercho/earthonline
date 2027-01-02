@@ -583,15 +583,19 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
             return Ok(model);
         }
     };
-    let mut stack: Vec<(gltf::Node, Mat4)> = scene.nodes().map(|n| (n, Mat4::IDENTITY)).collect();
-    while let Some((node, parent)) = stack.pop() {
-        let mut world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+    let mut stack: Vec<_> = scene.nodes().map(|n| (n, Mat4::IDENTITY, false)).collect();
+    while let Some((node, parent, parent_reflected)) = stack.pop() {
+        let local = Mat4::from_cols_array_2d(&node.transform().matrix());
+        // Only glTF nodes set the source winding. An external assembly
+        // placement has its own coordinate convention, even when mirrored.
+        let reflected = parent_reflected ^ (Mat3::from_mat4(local).as_dmat3().determinant() < 0.);
+        let mut world = parent * local;
         // World-space placement on the assembly root is inherited by every mesh and normal.
         if let Some(m) = placements.and_then(|p| p.get(node.name().unwrap_or_default())) {
             world = *m * world;
         }
         for child in node.children() {
-            stack.push((child, world));
+            stack.push((child, world, reflected));
         }
         let Some(mesh) = node.mesh() else { continue };
         if omit_mesh.is_some_and(|omit| omit(node.name().unwrap_or_default())) {
@@ -686,7 +690,7 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
             }
             // A bad local index can still land inside the next primitive once
             // batches share a vertex buffer. Check before adding the base.
-            let indices = if p.indices().is_some() {
+            let mut indices = if p.indices().is_some() {
                 let ix = reader.read_indices().context("unreadable indices")?.into_u32();
                 let mut indices = Vec::with_capacity(ix.len());
                 for i in ix {
@@ -697,6 +701,13 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
             } else {
                 (base..end).collect()
             };
+            if reflected {
+                // Preserve vertex IDs, UV gradients and the inverse-transpose
+                // normal. The face normal must agree for missing normals too.
+                for face in indices.chunks_exact_mut(3) {
+                    face.swap(1, 2);
+                }
+            }
             let material = match p.material().index() {
                 Some(i) => i as u32,
                 None => {
@@ -1162,6 +1173,94 @@ mod geometry_tests {
         assert_eq!(&model.normals[3..], &[0; 3]);
         assert_eq!(uv, [[-1., 0.], [2., 0.], [0., 1.]].repeat(2));
         assert_eq!(model, cook_glb(&bytes).unwrap());
+    }
+
+    #[test]
+    fn glb_node_winding_preserves_normals_and_uv_handedness_per_instance() {
+        use glam::Vec2;
+        let _lock = crate::mesh_polish::POLISH_SWITCH_TEST_LOCK.lock().unwrap();
+        let bytes = fixture(|doc, _| {
+            doc["materials"] = json!([{"name":"indexed"}, {"name":"unindexed"}]);
+            for i in 0..2 {
+                doc["meshes"][0]["primitives"][i]["material"] = json!(i);
+            }
+            doc["nodes"] = json!([
+                {"name":"assembly", "children":[1,2,5]},
+                {"mesh":0},
+                {"scale":[-2,3,1], "children":[3,4]},
+                {"mesh":0, "translation":[-3,0,0]},
+                {"mesh":0, "translation":[-6,0,0], "scale":[1,-1,1]},
+                {"mesh":0, "matrix":[1,0,0,0, 0,1,0,0, 0,0,-1,0, 18,0,0,1]}
+            ]);
+        });
+        let (model, uv) = cook_glb_with_uv0(&bytes).unwrap();
+        assert_eq!(model, cook_glb(&bytes).unwrap());
+        assert_eq!(model.parts.len(), 2);
+        assert_eq!(uv, [[-1., 0.], [2., 0.], [0., 1.]].repeat(8));
+        for (i, part) in model.parts.iter().enumerate() {
+            assert_eq!(part.material, i as u32);
+            assert_eq!(part.index_count, 12);
+            let first = part.first_index as usize;
+            let mut seen = [false; 4];
+            for face in model.indices[first..first + 12].chunks_exact(3) {
+                let [a, b, c] = [face[0], face[1], face[2]].map(|k| k as usize);
+                let [p, q, r] = [a, b, c].map(|k| Vec3::from(model.positions[k]));
+                let instance = (p.x / 6.) as usize;
+                assert_eq!(p.x, 6. * instance as f32);
+                assert!(!std::mem::replace(&mut seen[instance], true));
+                let normal = if instance == 3 { -Vec3::Z } else { Vec3::Z };
+                assert!((q - p).cross(r - p).dot(normal) > 0.);
+                for k in [a, b, c] {
+                    assert_eq!(model.normals[k], if i == 0 { pack_normal(normal) } else { 0 });
+                }
+                // The native shader derives tangent handedness from the UV
+                // gradients. One reflection changes the sign, two cancel.
+                let [s, t, u] = [a, b, c].map(|k| Vec2::from(uv[k]));
+                assert_eq!((t - s).perp_dot(u - s) < 0., matches!(instance, 1 | 3));
+            }
+            assert!(seen.into_iter().all(|v| v));
+        }
+        let mirror = Mat4::from_scale(Vec3::new(-1., 1., 1.));
+        let placements = std::collections::HashMap::from([("assembly".to_owned(), mirror)]);
+        let (placed, coords, _) = cook_glb_with_visibility(&bytes, &placements).unwrap();
+        assert_eq!(placed.indices, model.indices);
+        assert_eq!(placed.normals, model.normals);
+        assert_eq!(coords, uv);
+        for (p, [x, y, z]) in placed.positions.iter().zip(model.positions) {
+            assert_eq!(*p, [-x, y, z]);
+        }
+    }
+
+    #[test]
+    fn glb_node_winding_invalidates_flattened_pre_fix_cache_once() {
+        use crate::cache::{self, LoadSource};
+        use std::fs;
+        let _lock = crate::mesh_polish::POLISH_SWITCH_TEST_LOCK.lock().unwrap();
+        let bytes = fixture(|doc, _| doc["nodes"][0]["scale"] = json!([-1, 1, 1]));
+        let asset = AssetRef {
+            url: "mirror.glb".into(), sha256: sha256_hex(&bytes),
+            bytes: bytes.len() as u64, storey: None,
+        };
+        let root = std::env::temp_dir().join(format!("eo-glb-mirror-{}", std::process::id()));
+        let dir = root.join("cache");
+        fs::create_dir_all(root.join("public")).unwrap();
+        fs::write(asset.path(&root), &bytes).unwrap();
+        let path = cache::model_path(&dir, &asset.sha256);
+        // A v9 entry can pass both source and payload digest checks while
+        // its triangles still face backwards.
+        let mut old = cook_glb(&bytes).unwrap();
+        old.indices = vec![0, 1, 2, 3, 4, 5];
+        cache::write(&path, &old, &asset.sha256).unwrap();
+        let mut stale = fs::read(&path).unwrap();
+        stale[4..8].copy_from_slice(&9u32.to_le_bytes());
+        fs::write(&path, stale).unwrap();
+        let (current, source) = cache::load_model(&root, Some(&dir), &asset).unwrap();
+        assert_eq!(source, LoadSource::Cooked);
+        assert_eq!(current.indices, [0, 2, 1, 3, 5, 4]);
+        let (warm, source) = cache::load_model(&root, Some(&dir), &asset).unwrap();
+        assert_eq!(source, LoadSource::Cache);
+        assert_eq!(warm, current);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

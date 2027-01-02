@@ -20,8 +20,9 @@ use crate::material_extensions::{ExtensionMap, ExternalImage, MapKind, MaterialE
 
 pub const MAGIC: &[u8; 4] = b"EOMC";
 /// Bump when the cooked layout or the cook itself changes.
-// Version 9 adds both UV sets, scattering factors and external image dependencies.
-pub const VERSION: u32 = 9;
+// Version 10 corrects winding on reflected glTF nodes. Earlier flattened
+// geometry has no node transforms from which to recover the affected faces.
+pub const VERSION: u32 = 10;
 const HEADER: usize = 4 + 4 + 32 + 8 + 32;
 
 pub fn model_path(cache_dir: &Path, sha256: &str) -> PathBuf {
