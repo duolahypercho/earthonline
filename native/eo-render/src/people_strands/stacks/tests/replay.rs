@@ -58,6 +58,57 @@ struct ReplayVertex {
 "#
 }
 
+// Model the three ways to contract the source-over dot product. Compare
+// all RGB words after each list, including the channels that already match.
+fn check_rounding(bad: &[usize], raw: &[u32], under: &[u8], reference: &[u8], actual: &[u8]) {
+    let mut checked = 0;
+    let mut ordered = [0usize; 3];
+    let mut tiled = [0usize; 3];
+    let cut = |v: f32| {
+        if v < 1.0 / 16384.0 {
+            (v * 16777216.0).trunc() / 16777216.0
+        } else {
+            f32::from_bits(v.to_bits() & 0xffffe000)
+        }
+    };
+    for (&p, r) in bad
+        .iter()
+        .zip(raw.chunks_exact((HEADER + MAX * STRIDE) as usize))
+    {
+        let count = r[1].saturating_sub(r[0]);
+        if count == 0 || count > MAX {
+            continue;
+        }
+        checked += 1;
+        for c in 0..3 {
+            let start = p * 8 + 2 * c;
+            let channel = |s: &[u8]| u16::from_le_bytes([s[start], s[start + 1]]);
+            let mut dst = [crate::scene_light::f16_to_f32(channel(under)); 3];
+            for row in r[HEADER as usize..]
+                .chunks_exact(STRIDE as usize)
+                .take(count as usize)
+            {
+                let a = f32::from_bits(row[7]);
+                let s = f32::from_bits(row[4 + c]);
+                let weight = 1.0 - a;
+                dst = [
+                    cut(dst[0].mul_add(weight, s * a)),
+                    cut(s.mul_add(a, dst[1] * weight)),
+                    cut(dst[2] * weight + s * a),
+                ];
+            }
+            for (i, v) in dst.into_iter().enumerate() {
+                ordered[i] += usize::from(f32_to_f16_bits(v) != channel(reference));
+                tiled[i] += usize::from(f32_to_f16_bits(v) != channel(actual));
+            }
+        }
+    }
+    eprintln!(
+        "scalp rounding {checked}/{} pixels, differing RGB channels [destination FMA, source FMA, separate] ordered={ordered:?} tiled={tiled:?}",
+        bad.len()
+    );
+}
+
 pub(super) fn first_pixel(
     rig: &Rig,
     stacks: &Stacks,
@@ -92,8 +143,7 @@ pub(super) fn first_pixel(
         HEADER + MAX * STRIDE,
         U::STORAGE | U::COPY_SRC | U::COPY_DST,
     );
-    q.write_buffer(&report, 0, bytemuck::cast_slice(&[x, y]));
-    q.write_buffer(&report, 8, background);
+
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("scalp test replay"),
         source: wgpu::ShaderSource::Wgsl(source(stacks.list).into()),
@@ -139,18 +189,45 @@ pub(super) fn first_pixel(
         compilation_options: Default::default(),
         cache: None,
     });
-    let out = stage(d, report.size());
+    // Read bounded lists from the failing draw. No extra rasterization or
+    // shader substitution can change the inputs to this rounding comparison.
+    let bad: Vec<_> = reference
+        .chunks_exact(8)
+        .zip(actual.chunks_exact(8))
+        .enumerate()
+        .filter_map(|(i, (a, b))| (a != b).then_some(i))
+        .take(128)
+        .collect();
+    let inputs: Vec<[u32; 4]> = bad
+        .iter()
+        .map(|&i| {
+            let [rg, ba] = bytemuck::pod_read_unaligned::<[u32; 2]>(&under[8 * i..8 * i + 8]);
+            [i as u32 % SIZE.0, i as u32 / SIZE.0, rg, ba]
+        })
+        .collect();
+    let seeds = words(
+        d,
+        "scalp replay seeds",
+        inputs.len() as u32 * 4,
+        U::COPY_SRC | U::COPY_DST,
+    );
+    q.write_buffer(&seeds, 0, bytemuck::cast_slice(&inputs));
+    let out = stage(d, report.size() * bad.len() as u64);
     let mut enc = d.create_command_encoder(&Default::default());
-    {
-        let mut pass = enc.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&inspect);
-        pass.set_bind_group(0, &order_bg, &[]);
-        pass.set_bind_group(1, &bg, &[]);
-        pass.dispatch_workgroups(1, 1, 1);
+    for i in 0..bad.len() as u64 {
+        enc.copy_buffer_to_buffer(&seeds, i * 16, &report, 0, 16);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&inspect);
+            pass.set_bind_group(0, &order_bg, &[]);
+            pass.set_bind_group(1, &bg, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&report, 0, &out, i * report.size(), report.size());
     }
-    enc.copy_buffer_to_buffer(&report, 0, &out, 0, report.size());
     q.submit([enc.finish()]);
     let raw: Vec<u32> = bytemuck::pod_collect_to_vec(&read_mapped(&rig.ctx, &out).unwrap());
+    check_rounding(&bad, &raw, under, reference, actual);
     let [first, end, key, sections, rg, ba] = raw[..HEADER as usize] else {
         unreachable!()
     };
