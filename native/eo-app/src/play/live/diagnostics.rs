@@ -129,7 +129,7 @@ fn detail(row: &mut PhotoRow, text: String) {
 
 // The page layout, camera bank eligibility and asynchronous raster sample
 // describe different stages. Ordinary camera draws can use the page layout.
-fn camera_rows(n: &Value, out: &mut Vec<PhotoRow>) {
+fn camera_rows(n: &Value, sample: Option<CameraSample>, out: &mut Vec<PhotoRow>) {
     let coverage = &n["coverage"];
     if coverage["parked"] == true {
         out.push(PhotoRow::new("Camera banks", "Parked".into(), None));
@@ -146,30 +146,81 @@ fn camera_rows(n: &Value, out: &mut Vec<PhotoRow>) {
     let feedback = &rt["feedback"];
     let Some(status) = feedback["state"].as_str() else { return };
     let mut row = PhotoRow::new("Camera feedback", status.replace('_', " "), None);
-    if status == "measured" {
-        if !matching_revision(feedback) {
-            row.value = "Unverified".into();
-            row = row.note("Different or missing scene revision");
-        } else if let Some(frame) = feedback["source_frame"].as_u64() {
-            if feedback["source_shading_active"] == true && let Some(path) = rt["raster_path"].as_str() {
-                row.value = path.replace('_', " ");
-            }
-            let revision = feedback["source_revision"].as_str().unwrap_or_default();
-            let version = revision.rsplit_once('-').map_or(revision, |(_, version)| version);
-            detail(&mut row, format!("Frame {frame} · r{version}"));
-        } else {
-            row.value = "Unknown frame".into();
+    if let Some(sample) = sample {
+        if feedback["source_shading_active"] == true && let Some(path) = rt["raster_path"].as_str() {
+            row.value = path.replace('_', " ");
         }
-    }
-    if let Some(age) = feedback["age_frames"].as_u64() {
-        detail(&mut row, format!("Lag {age} frames"));
+        row.value = sample.label(row.value);
+        detail(&mut row, sample.stamp());
+    } else {
+        if status == "measured" {
+            if feedback["source_frame"].is_null() && feedback["source_revision"].is_string()
+                && feedback["source_revision"] == feedback["submitted_revision"]
+            {
+                row.value = "Unknown frame".into();
+            } else {
+                row.value = "Unverified".into();
+                row = row.note("Missing or inconsistent camera frame or revision");
+            }
+        }
+        if let Some(age) = feedback["age_frames"].as_u64() {
+            detail(&mut row, format!("Lag {age} frames"));
+        }
     }
     out.push(row);
 }
 
-fn matching_revision(feedback: &Value) -> bool {
-    feedback["source_revision"].as_str().is_some_and(|r| !r.is_empty())
-        && feedback["source_revision"] == feedback["submitted_revision"]
+// The renderer returns a completed copy alongside the newest submission.
+// Both the clock and opening a panel can advance the revision between them.
+#[derive(Clone, Copy)]
+struct CameraSample {
+    frame: u64,
+    version: u64,
+    submitted: u64,
+    age: u64,
+}
+
+impl CameraSample {
+    fn read(feedback: &Value, survey: (u64, u64)) -> Option<Self> {
+        fn revision(value: &Value) -> Option<(u128, u64)> {
+            let text = value.as_str()?;
+            let (session, version) = text.split_once('-')?;
+            let launch = u128::from_str_radix(session, 16).ok()?;
+            let version = version.parse::<u64>().ok()?;
+            (format!("{launch:x}-{version}") == text).then_some((launch, version))
+        }
+
+        let (launch, version) = revision(&feedback["source_revision"])?;
+        let (current, submitted) = revision(&feedback["submitted_revision"])?;
+        let frame = feedback["source_frame"].as_u64()?;
+        let latest = feedback["submitted_frame"].as_u64()?;
+        let age = latest.checked_sub(frame)?;
+        (feedback["state"] == "measured"
+            && survey == (latest, submitted)
+            && launch == current
+            && version <= submitted
+            && (age > 0 || version == submitted)
+            && feedback["age_frames"].as_u64() == Some(age))
+            .then_some(Self { frame, version, submitted, age })
+    }
+
+    fn label(self, measurement: String) -> String {
+        if self.version == self.submitted {
+            measurement
+        } else {
+            format!("History · {measurement}")
+        }
+    }
+
+    fn stamp(self) -> String {
+        let Self { frame, version, submitted, age } = self;
+        let unit = if age == 1 { "frame" } else { "frames" };
+        if version == submitted {
+            format!("Frame {frame} · r{version} · Lag {age} {unit}")
+        } else {
+            format!("#{frame} r{version} → #{} r{submitted} · Lag {age} {unit}", frame + age)
+        }
+    }
 }
 
 fn virtual_shadows(s: &Value) -> PhotoRow {
@@ -287,8 +338,15 @@ fn reflection_probes(info: &Value, flag: &Value) -> PhotoRow {
     row
 }
 
+#[cfg(test)]
 fn features(v: &Value) -> Vec<PhotoRow> {
+    features_at(v, (0, 0))
+}
+
+fn features_at(v: &Value, survey: (u64, u64)) -> Vec<PhotoRow> {
     let n = &v["nanite_pages"];
+    let camera = CameraSample::read(&n["runtime"]["feedback"], survey)
+        .filter(|_| n["coverage"]["parked"] != true);
     let masks = &v["sun_cutout_shadows"];
     let mut cutouts = state("Sun cutout shadows", &masks["active"], &masks["fallback"]);
     if let Some(count) = masks["layers"].as_u64() {
@@ -318,7 +376,7 @@ fn features(v: &Value) -> Vec<PhotoRow> {
         cutouts,
         direct_lighting(local),
     ];
-    camera_rows(n, &mut out);
+    camera_rows(n, camera, &mut out);
     let regional = &v["planet"]["clusters"];
     if regional.is_object() {
         let mut row = state("Regional clusters", &regional["active"], &Value::Null);
@@ -451,18 +509,20 @@ fn features(v: &Value) -> Vec<PhotoRow> {
     if let Some(route) = relief["state"].as_str() {
         let rt = &n["runtime"];
         let feedback = &rt["feedback"];
-        let measured = feedback["state"] == "measured" && matching_revision(feedback);
         let counts = rt["tessellated_patches"].as_u64()
             .zip(rt["tessellated_triangles"].as_u64())
-            .zip(feedback["source_frame"].as_u64())
-            .filter(|_| measured && route == "adaptive_patches");
-        let (value, detail) = if let Some(((patches, triangles), frame)) = counts {
-            (format!("{triangles} triangles"), format!(
-                "Frame {frame} · {patches} camera patches · {} projected charts · {} missing scans",
-                relief["projected_charts"], relief["projected_missing"]))
+            .zip(camera)
+            .filter(|_| route == "adaptive_patches");
+        let (value, detail) = if let Some(((patches, triangles), sample)) = counts {
+            let mut note = format!("{} · {patches} camera patches", sample.stamp());
+            if sample.version == sample.submitted {
+                note.push_str(&format!(" · {} projected charts · {} missing scans",
+                    relief["projected_charts"], relief["projected_missing"]));
+            }
+            (sample.label(format!("{triangles} triangles")), note)
         } else {
-            let reason = if feedback["state"] == "measured" && !measured {
-                "different revision"
+            let reason = if feedback["state"] == "measured" && camera.is_none() {
+                "unverified (different revision or invalid frame)"
             } else {
                 feedback["state"].as_str().unwrap_or("unavailable")
             };
@@ -673,7 +733,7 @@ impl Diagnostics {
                 .last_features
                 .is_none_or(|when| when.elapsed().as_millis() >= 500)
         {
-            self.fields = features(&crate::flags::rendering_status(renderer));
+            self.fields = features_at(&crate::flags::rendering_status(renderer), (frame, revision));
             self.last_features = Some(Instant::now());
             self.feature_source = Some((frame, revision));
         }
@@ -790,9 +850,9 @@ fn engine_dock_distinguishes_page_layout_camera_and_previous_feedback() {
         "coverage":{"camera":false,"camera_fallback":"shared_binding_unavailable"},
         "runtime":{"raster_path":"hardware_only","feedback":{"state":"measured",
             "source_revision":"ab-21","submitted_revision":"ab-21","age_frames":2,
-            "source_frame":125,"source_shading_active":true}}
+            "source_frame":125,"submitted_frame":127,"source_shading_active":true}}
     }});
-    let read = |v: &Value, label: &str| features(v).into_iter().find(|r| r.label == label).unwrap();
+    let read = |v: &Value, label: &str| features_at(v, (127, 21)).into_iter().find(|r| r.label == label).unwrap();
     assert_eq!(read(&v, "Nanite pages").value, "Applied");
     let bank = read(&v, "Camera banks");
     assert_eq!(bank.value, "Ordinary");
@@ -807,6 +867,72 @@ fn engine_dock_distinguishes_page_layout_camera_and_previous_feedback() {
     let regional = json!({"planet":{"clusters":{"active":true, "route":"indirect"}}});
     assert_eq!(read(&regional, "Regional clusters").value, "Active");
     assert_eq!(read(&regional, "Nanite pages").value, "Unavailable");
+}
+
+#[test]
+fn engine_dock_camera_history_is_labeled_across_panel_edits_and_clock_ticks() {
+    let mut report = json!({"nanite_pages":{
+        "displacement":{"state":"adaptive_patches","projected_charts":97,"projected_missing":3},
+        "runtime":{"raster_path":"hardware_only","tessellated_patches":12,"tessellated_triangles":37,
+            "feedback":{"state":"measured","source_shading_active":true,
+                "source_revision":"123abc-23","submitted_revision":"123abc-24",
+                "source_frame":204,"submitted_frame":206,"age_frames":2}}
+    }});
+    for version in [24, 25] {
+        report["nanite_pages"]["runtime"]["feedback"]["submitted_revision"] =
+            json!(format!("123abc-{version}"));
+        let rows = features_at(&report, (206, version));
+        for (name, value) in [
+            ("Camera feedback", "History · hardware only"),
+            ("Geometric relief", "History · 37 triangles"),
+        ] {
+            let row = rows.iter().find(|r| r.label == name).unwrap();
+            assert_eq!(row.value, value);
+            let note = row.note.as_deref().unwrap();
+            assert!(note.contains(&format!("#204 r23 → #206 r{version} · Lag 2 frames")));
+            assert!(!note.contains("97 projected"), "Current charts must stay separate from history");
+        }
+    }
+    report["nanite_pages"]["runtime"]["feedback"]["source_shading_active"] = json!(false);
+    let rows = features_at(&report, (206, 25));
+    let camera = rows.iter().find(|r| r.label == "Camera feedback").unwrap();
+    assert_eq!(camera.value, "History · measured");
+}
+
+#[test]
+fn engine_dock_camera_history_refuses_foreign_missing_and_inconsistent_feedback() {
+    let feedback = json!({"state":"measured","source_shading_active":true,
+        "source_revision":"ab-23","submitted_revision":"ab-24",
+        "source_frame":204,"submitted_frame":206,"age_frames":2});
+    let rows = |data: Value| features_at(&json!({"nanite_pages":{
+        "displacement":{"state":"adaptive_patches"},
+        "runtime":{"raster_path":"hybrid","tessellated_patches":12,"tessellated_triangles":37,
+                   "feedback":data}
+    }}), (206, 24));
+    for (key, bad) in [
+        ("source_revision", json!("ac-23")),
+        ("source_revision", json!("ab-25")),
+        ("source_revision", json!("ab-x")),
+        ("source_revision", Value::Null),
+        ("submitted_revision", Value::Null),
+        ("source_frame", Value::Null),
+        ("source_frame", json!(207)),
+        ("submitted_frame", json!(205)),
+        ("age_frames", json!(1)),
+        ("age_frames", Value::Null),
+    ] {
+        let mut data = feedback.clone();
+        data[key] = bad;
+        let report = rows(data);
+        let read = |name: &str| report.iter().find(|r| r.label == name).unwrap();
+        assert_eq!(read("Camera feedback").value, "Unverified", "{key}");
+        assert_eq!(read("Geometric relief").value, "adaptive patches", "{key}");
+    }
+    let mut stale = feedback;
+    stale["submitted_revision"] = json!("ab-23");
+    assert_eq!(rows(stale.clone()).iter().find(|r| r.label == "Camera feedback").unwrap().value, "Unverified");
+    stale["source_frame"] = Value::Null;
+    assert_eq!(rows(stale).iter().find(|r| r.label == "Camera feedback").unwrap().value, "Unknown frame");
 }
 
 #[test]
@@ -961,9 +1087,10 @@ fn engine_dock_displacement_requires_matching_camera_feedback() {
     let mut state = json!({"nanite_pages":{
         "displacement":{"state":"adaptive_patches","tagged_assets":2,"projected_charts":1,"projected_missing":1},
         "runtime":{"tessellated_triangles":37, "tessellated_patches":12,
-            "feedback":{"state":"measured","source_revision":"a-3","submitted_revision":"a-3","source_frame":22}}
+            "feedback":{"state":"measured","source_revision":"a-3","submitted_revision":"a-3",
+                        "source_frame":22,"submitted_frame":24,"age_frames":2}}
     }});
-    let relief = |s: &Value| features(s).into_iter().find(|r| r.label == "Geometric relief").unwrap();
+    let relief = |s: &Value| features_at(s, (24, 3)).into_iter().find(|r| r.label == "Geometric relief").unwrap();
     assert_eq!(relief(&state).value, "37 triangles");
     assert!(relief(&state).note.unwrap().contains("Frame 22"));
     state["nanite_pages"]["runtime"]["feedback"]["submitted_revision"] = json!("a-4");
