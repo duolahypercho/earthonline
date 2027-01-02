@@ -43,8 +43,8 @@ const GROWN: f32 = 1.5;
 const IDLE: u64 = 30;
 /// Vertices a page of the range index.
 const PAGE: u32 = 4096;
-/// A geometry with more vertices than this takes "the rest of the arena" (its
-/// indices were not there when it was registered): it says nothing of what it reads.
+/// A wider geometry may have been assigned the rest of the arena before
+/// its indices arrived. Require proof from the draw's actual index stream.
 const LONGEST: u32 = 1 << 20;
 
 pub fn accepts(arg: &str) -> bool {
@@ -187,8 +187,8 @@ pub(super) struct Moves {
     held: BTreeMap<RtKey, Held>,
     // A missing or arena-wide vertex range is not proof of static ownership.
     indexed_sources: std::collections::HashSet<RtKey>,
-    // The initial CPU index stream can also prove large shared-buffer
-    // draws. Keep only the occupied vertex-page intervals for that owner.
+    // Keep only the occupied intervals of proven wide draws, including
+    // completed kit uploads. They retire with the original registration.
     shared: HashMap<RtKey, Vec<(u32, u32)>>,
     frame: Counts,
     total: Counts,
@@ -196,6 +196,54 @@ pub(super) struct Moves {
 
 fn ranges(geoms: &[RtGeom]) -> impl Iterator<Item = (u32, u32)> + '_ {
     geoms.iter().filter(|g| g.vertex_count <= LONGEST).map(|g| (g.base_vertex, g.base_vertex.saturating_add(g.vertex_count)))
+}
+
+/// A complete set of intervals derived from the indices of a single
+/// registration. No GPU ownership until the corresponding upload lands.
+pub(crate) struct WideRanges(Vec<(u32, u32)>);
+
+impl WideRanges {
+    pub(crate) fn kit(geoms: &[RtGeom], source: crate::rt_gi::lumen::scene::source::Source<'_>) -> Option<Self> {
+        if !indexed() || !geoms.iter().any(|g| g.vertex_count > LONGEST) {
+            return None;
+        }
+        let end = source.vertex_at.checked_add(source.vertices.len().try_into().ok()?)?;
+        source.index_at.checked_add(source.indices.len().try_into().ok()?)?;
+        Self::prove(geoms, source.indices, u64::from(end), Some((source.vertex_at, source.index_at)))
+    }
+
+    /// Every draw must fit. For an initial arena the declared count may
+    /// be open-ended. A landed pack instead has a known vertex extent and
+    /// some of its glass or door triangles may be omitted from tracing.
+    fn prove(geoms: &[RtGeom], indices: &[u32], end_vertex: u64, upload: Option<(u32, u32)>) -> Option<Self> {
+        let (vertex_at, index_at) = upload.unwrap_or_default();
+        let mut spans = BTreeMap::new();
+        for g in geoms {
+            let end = g.base_vertex.checked_add(g.vertex_count)?;
+            if g.vertex_count == 0 || g.base_vertex < vertex_at || u64::from(end) > end_vertex
+                || g.index_count < 3 || g.index_count % 3 != 0 {
+                return None;
+            }
+            let first = g.first_index.checked_sub(index_at)?;
+            let stop = first.checked_add(g.index_count)?;
+            let draw = indices.get(first as usize..stop as usize)?;
+            if g.vertex_count <= LONGEST {
+                if draw.iter().any(|&i| i >= g.vertex_count) { return None; }
+                continue;
+            }
+            let mut highest = 0;
+            for &i in draw {
+                if i >= g.vertex_count { return None; }
+                let v = g.base_vertex + i;
+                highest = highest.max(v + 1);
+                let span = spans.entry(v / PAGE).or_insert((v, v + 1));
+                span.0 = span.0.min(v);
+                span.1 = span.1.max(v + 1);
+            }
+            if upload.is_none() && highest != end { return None; }
+        }
+        (!spans.is_empty()).then(|| Self(spans.into_values().collect()))
+    }
 }
 
 impl Moves {
@@ -228,33 +276,12 @@ impl Moves {
         if self.indexed_sources.contains(&key) || self.held.contains_key(&key) {
             return;
         }
-        let mut spans = BTreeMap::new();
-        for g in geoms {
-            let Some(end) = g.base_vertex.checked_add(g.vertex_count) else { return };
-            if g.vertex_count == 0 || u64::from(end) > capacity || g.index_count < 3 || g.index_count % 3 != 0 {
-                return;
-            }
-            let Some(stop) = g.first_index.checked_add(g.index_count) else { return };
-            let Some(draw) = indices.get(g.first_index as usize..stop as usize) else { return };
-            if g.vertex_count <= LONGEST {
-                if draw.iter().any(|&i| i >= g.vertex_count) { return; }
-                continue;
-            }
-            let mut highest = 0;
-            for &i in draw {
-                if i >= g.vertex_count { return; }
-                let v = g.base_vertex + i;
-                highest = highest.max(v + 1);
-                let span = spans.entry(v / PAGE).or_insert((v, v + 1));
-                span.0 = span.0.min(v);
-                span.1 = span.1.max(v + 1);
-            }
-            // A source with no exact end may be the ordinary open-ended
-            // "rest of arena" fallback. Its unrelated bytes prove nothing.
-            if highest != end { return; }
+        if let Some(proof) = WideRanges::prove(geoms, indices, capacity, None) {
+            self.install_ranges(key, proof);
         }
-        if spans.is_empty() { return; }
-        let ranges: Vec<_> = spans.into_values().collect();
+    }
+
+    pub(super) fn install_ranges(&mut self, key: RtKey, WideRanges(ranges): WideRanges) {
         for &(first, end) in &ranges {
             self.track(key, first, end);
         }
@@ -495,6 +522,94 @@ fn lumen_surface_cache_wide_draws_track_only_proven_pages_and_revoke_on_replacem
     assert!(m.pages.is_empty() && m.shared.is_empty());
     m.added(key, &geoms);
     assert!(bounds(&m).is_err(), "identical addresses are a new registration");
+}
+
+#[test]
+fn lumen_surface_cache_kit_ranges_follow_landed_draws_edits_and_reuse() {
+    use crate::rt_gi::lumen::scene::source::Source;
+    let key = RtKey::Kit(7, 0);
+    let other = RtKey::Kit(8, 0);
+    // The first pack has a small fitting and a large building. Its
+    // untraced final vertex can belong to a transparent window.
+    let wide = RtGeom {
+        base_vertex: 100, vertex_count: LONGEST + 4, first_index: 44,
+        index_count: 3, material: 0, kind: 0,
+    };
+    let fitting = RtGeom { base_vertex: 97, vertex_count: 3, first_index: 47, ..wide };
+    let geoms = [wide, fitting];
+    let neighbor = [RtGeom { base_vertex: LONGEST + 104, first_index: 50, ..fitting }];
+    let vertices = vec![Vertex { pos: [0.; 3], normal: 0, color: 0 }; LONGEST as usize + 7];
+    let indices = [u32::MAX, 0, 1, LONGEST + 2, 0, 1, 2];
+    let upload = Source { vertices: &vertices, indices: &indices, vertex_at: 97, index_at: 43 };
+    let pending = with(true, || {
+        for bad in [
+            Source { vertex_at: u32::MAX, ..upload },
+            Source { index_at: u32::MAX - 1, ..upload },
+            Source { vertices: &vertices[..vertices.len() - 1], ..upload },
+        ] {
+            assert!(WideRanges::kit(&geoms, bad).is_none());
+        }
+        WideRanges::kit(&geoms, upload).unwrap()
+    });
+    let mut m = Moves::default();
+    let bounds = |m: &Moves| m.card_bounds(key, Vec3::ZERO, Vec3::ONE);
+    let write = |m: &mut Moves, at, x| {
+        m.write(at, &[Vertex { pos: [x, 0., 0.], ..vertices[0] }], |k| {
+            if k == key { Some(&geoms[..]) } else { Some(&neighbor[..]) }
+        })
+    };
+    m.added(key, &geoms);
+    assert!(bounds(&m).is_err(), "no proof from arena size alone");
+    m.install_ranges(key, pending);
+    m.added(other, &neighbor);
+    assert_eq!(bounds(&m), Ok((Vec3::ZERO, Vec3::ONE)));
+    // A neighboring tile shares the last reverse-index page.
+    let changed = write(&mut m, LONGEST + 104, -8.);
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].0, other);
+    assert_eq!(bounds(&m), Ok((Vec3::ZERO, Vec3::ONE)));
+    assert!(write(&mut m, 2 * PAGE, 9.).is_empty());
+    for (vertex, x) in [(LONGEST + 102, -3.), (97, -5.)] {
+        let changed = write(&mut m, vertex, x);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].0, key);
+        assert_eq!(bounds(&m), Err("pending static refit"));
+        m.built(key);
+        assert_eq!(bounds(&m).unwrap().0.x, x);
+    }
+    m.removed(key, &geoms);
+    m.added(key, &geoms);
+    assert!(bounds(&m).is_err(), "replacement cannot inherit the old registration");
+    assert!(write(&mut m, LONGEST + 102, -4.).is_empty());
+    m.install_ranges(key, with(true, || WideRanges::kit(&geoms, upload)).unwrap());
+    assert_eq!(bounds(&m), Ok((Vec3::ZERO, Vec3::ONE)));
+    assert_eq!(write(&mut m, LONGEST + 102, -4.).len(), 1);
+}
+
+#[test]
+fn lumen_surface_cache_kit_ranges_reject_incomplete_uploads_and_overflow() {
+    let wide = RtGeom {
+        base_vertex: 10, vertex_count: LONGEST + 1, first_index: 90,
+        index_count: 3, material: 0, kind: 0,
+    };
+    let narrow = RtGeom { base_vertex: 7, vertex_count: 3, first_index: 93, ..wide };
+    let end = u64::from(LONGEST + 11);
+    let indices = [0, 1, LONGEST, 0, 1, 2];
+    let valid = |a, b, ix: &[u32], limit| WideRanges::prove(&[a, b], ix, limit, Some((7, 90))).is_some();
+    assert!(valid(wide, narrow, &indices, end));
+    assert!(!valid(wide, narrow, &indices, end - 1));
+    assert!(!valid(wide, narrow, &indices[..5], end));
+    assert!(!valid(wide, narrow, &[0, 1, LONGEST + 1, 0, 1, 2], end));
+    assert!(!valid(wide, narrow, &[0, 1, LONGEST, 0, 1, 3], end));
+    for bad in [
+        RtGeom { base_vertex: 6, ..wide },
+        RtGeom { base_vertex: u32::MAX, ..wide },
+        RtGeom { first_index: 89, ..wide },
+        RtGeom { first_index: u32::MAX, ..wide },
+        RtGeom { index_count: 4, ..wide },
+    ] {
+        assert!(!valid(bad, narrow, &indices, end));
+    }
 }
 
 #[test]

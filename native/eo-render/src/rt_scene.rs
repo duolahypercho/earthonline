@@ -1200,6 +1200,21 @@ struct Built {
     updatable: bool,
 }
 
+/// The pending kit upload owns its card plan and vertex ranges together.
+pub(crate) struct KitRegistration {
+    key: RtKey,
+    geoms: Vec<RtGeom>,
+    min: Vec3,
+    max: Vec3,
+    plan: Option<Box<CardPlan>>,
+    ranges: Option<moved::WideRanges>,
+}
+
+enum Registration<'a> {
+    History(&'a crate::rt_gi::lumen::history::Index),
+    Kit(moved::WideRanges),
+}
+
 struct Entry {
     geoms: Vec<RtGeom>,
     min: Vec3,
@@ -3785,6 +3800,23 @@ impl RtScene {
         self.add_registered(key, geoms, min, max, plan, None);
     }
 
+    pub(crate) fn prepare_kit(&self, tile: (u32, u8), (geoms, min, max): (Vec<RtGeom>, Vec3, Vec3),
+        source: Option<crate::rt_gi::lumen::scene::source::Source<'_>>,
+    ) -> KitRegistration {
+        let key = RtKey::Kit(tile.0, tile.1);
+        let plan = source.and_then(|src| self.prepare_cards(key, &geoms, min, max, src));
+        // Oversized draws can exceed the card planner's budget but still
+        // occlude an outer card. Verify their ranges independently.
+        let ranges = source.filter(|_| self.surface_cache.as_ref().is_some_and(|c| c.stores_visibility()))
+            .and_then(|src| moved::WideRanges::kit(&geoms, src));
+        KitRegistration { key, geoms, min, max, plan, ranges }
+    }
+
+    pub(crate) fn add_kit(&self, kit: KitRegistration) {
+        let KitRegistration { key, geoms, min, max, plan, ranges } = kit;
+        self.add_registered_with_views(key, geoms, min, max, plan, ranges.map(Registration::Kit), None);
+    }
+
     /// Register the geometry even when there is no source-derived card.
     /// Terrain and refused projections keep the ordinary outer pages.
     pub(crate) fn add_region_source(&self, key: RtKey, geom: RtGeom, min: Vec3, max: Vec3,
@@ -3799,12 +3831,12 @@ impl RtScene {
         plan: Option<impl Into<std::sync::Arc<CardPlan>>>,
         owner_index: Option<&crate::rt_gi::lumen::history::Index>,
     ) {
-        self.add_registered_with_views(key, geoms, min, max, plan, owner_index, None);
+        self.add_registered_with_views(key, geoms, min, max, plan, owner_index.map(Registration::History), None);
     }
 
     fn add_registered_with_views(&self, key: RtKey, geoms: Vec<RtGeom>, min: Vec3, max: Vec3,
         plan: Option<impl Into<std::sync::Arc<CardPlan>>>,
-        owner_index: Option<&crate::rt_gi::lumen::history::Index>,
+        registration: Option<Registration<'_>>,
         views: Option<crate::rt_gi::lumen::scene::multiview::Source>,
     ) {
         let geoms: Vec<RtGeom> = geoms.into_iter().filter(|g| g.index_count >= 3 && g.vertex_count > 0).collect();
@@ -3827,11 +3859,15 @@ impl RtScene {
             let st = &mut *st;
             st.moves.added(key, &st.entries[&key].geoms);
         }
-        if let Some(index) = owner_index {
-            let state = &mut *st;
-            if let Some(owners) = &mut state.history_owners {
-                owners.register(key, &state.entries[&key].geoms, index);
+        match registration {
+            Some(Registration::Kit(ranges)) => st.moves.install_ranges(key, ranges),
+            Some(Registration::History(index)) => {
+                let state = &mut *st;
+                if let Some(owners) = &mut state.history_owners {
+                    owners.register(key, &state.entries[&key].geoms, index);
+                }
             }
+            None => {}
         }
         if !self.regional {
             st.spatial.insert(key, min, max);

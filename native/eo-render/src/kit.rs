@@ -2996,10 +2996,7 @@ pub struct KitRuntime {
     retry_scratch: RetryScratch,
     /// (`--rt-gi`) each uploading pack's buildings as acceleration-structure
     /// geometries, handed to the renderer when the pack is resident.
-    rt_pending: HashMap<(u32, u8), (
-        (Vec<crate::rt_scene::RtGeom>, Vec3, Vec3),
-        Option<Box<crate::rt_gi::lumen::scene::source::Plan>>,
-    )>,
+    rt_pending: HashMap<(u32, u8), crate::rt_scene::KitRegistration>,
     /// (`--hybrid-rooms`) each uploading `RUNG_NEAR` tile's Tier A 3D rooms,
     /// registered into `Renderer::hybrid_rooms` when resident and evicted with the tile.
     rooms_pending: HashMap<u32, (Vec<eo_kit::interiors::PlannedRoom>, Vec<Vec<crate::hybrid_rooms::HrInstance>>)>,
@@ -4555,20 +4552,19 @@ impl KitRuntime {
                     let group = self.set.building_group.get(b.building as usize).copied().unwrap_or(NO_GROUP);
                     ((ar.vertex_base + v + b.vertex_start, ar.index_base + i + b.index_start), crate::mirrored_windows::row(group, b.age[2], near))
                 }).collect());
-                // The pack already owns the exact upload buffers. The plan
-                // follows the same pending/resident/cancellation boundary.
-                let plan = if scene.lumen_surface_cache_active() {
+                // Stage against exactly the bytes in this job. door_spans
+                // already verified the vertex allocation and byte length.
+                let source = if scene.lumen_surface_cache_active() {
                     bytemuck::try_cast_slice(&a.vbytes).ok()
                         .zip(bytemuck::try_cast_slice(&a.ibytes).ok())
-                        .and_then(|(vertices, indices)| {
-                            let source = crate::rt_gi::lumen::scene::source::Source {
-                                vertices, indices, vertex_at: ar.vertex_base + v, index_at: ar.index_base + i,
-                            };
-                            scene.prepare_cards(crate::rt_scene::RtKey::Kit(pack.tile, pack.rung),
-                                &entry.0, entry.1, entry.2, source)
-                        })
+                        .filter(|(_, indices)| indices.len() == alloc.indices as usize
+                            && i.checked_add(alloc.indices).is_some_and(|end| end <= ar.index_capacity))
+                        .and_then(|(vertices, indices)| Some(crate::rt_gi::lumen::scene::source::Source {
+                            vertices, indices, vertex_at: ar.vertex_base + v, index_at: ar.index_base.checked_add(i)?,
+                        }))
                 } else { None };
-                self.rt_pending.insert((pack.tile, pack.rung), (entry, plan));
+                let key = (pack.tile, pack.rung);
+                self.rt_pending.insert(key, scene.prepare_kit(key, entry, source));
             }
         }
         if pack.rung == RUNG_NEAR && !a.stats.lights.is_empty() {
@@ -4774,10 +4770,10 @@ impl KitRuntime {
             let key = (((tag >> 8) & 0xffff_ffff) as u32, (tag & 0xff) as u8);
             let Some(Slot::Uploading(a)) = self.slots.remove(&key) else { continue };
             self.slots.insert(key, Slot::Resident(a));
-            if let Some(((g, mn, mx), plan)) = self.rt_pending.remove(&key)
+            if let Some(kit) = self.rt_pending.remove(&key)
                 && let Some(scene) = renderer.rt_scene()
             {
-                scene.add_prepared(crate::rt_scene::RtKey::Kit(key.0, key.1), g, mn, mx, plan);
+                scene.add_kit(kit);
             }
             if let Some(candidates) = self.cluster_pending.remove(&key)
                 && let Some(c) = &renderer.cluster_draw
