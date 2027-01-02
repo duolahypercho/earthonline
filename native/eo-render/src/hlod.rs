@@ -251,6 +251,13 @@ pub struct HlodOptions {
     pub path: FarPath,
 }
 
+const BASE_VERTICES: u32 = 4_000_000;
+const CELL_INDICES: u32 = BASE_VERTICES * 3;
+// A district prism shares its two rings. For n pairs there are 6n wall
+// indices and up to 3(n-2) roof indices. Allow the roof share in the
+// same arena. The 72 MB index buffer still fits below the vertex buffer.
+const MIXED_INDICES: u32 = CELL_INDICES + BASE_VERTICES / 2 * 3;
+
 impl Default for HlodOptions {
     fn default() -> Self {
         Self {
@@ -263,9 +270,8 @@ impl Default for HlodOptions {
             trees: true,
             threads: 6,
             pages: 480,
-            // Measured peaks (all districts + the cells within the drop radius): 3.0 M vertices, 9.1 M indices.
-            vertices: 4_000_000,
-            indices: 12_000_000,
+            vertices: BASE_VERTICES,
+            indices: MIXED_INDICES,
             upload_bytes: 3 << 19,
             bake: BakeOptions::default(),
             windows: true,
@@ -316,6 +322,7 @@ impl HlodOptions {
         }
         if args.iter().any(|a| a == "--no-hlod-districts") {
             o.districts = false;
+            o.indices = CELL_INDICES;
         }
         if args.iter().any(|a| a == "--no-hlod-lamps") {
             o.lamps = false;
@@ -994,6 +1001,16 @@ struct Upload {
     writes: VecDeque<HWrite>,
 }
 
+// Keep the worker's original buffers when streamed cells temporarily
+// occupy a district's ranges. Only a release can make another attempt useful.
+struct DistrictUpload {
+    index: usize,
+    counts: (u32, u32),
+    vbytes: Vec<u8>,
+    ibytes: Vec<u8>,
+    chunks: Vec<hlod_district::DistrictChunk>,
+}
+
 enum Slot {
     Requested,
     Uploading,
@@ -1004,9 +1021,10 @@ enum Slot {
 enum DState {
     Idle,
     Requested,
+    Waiting,
     Uploading,
     Resident,
-    Failed,
+    Failed(&'static str, (u32, u32)),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1123,6 +1141,8 @@ pub struct HlodRuntime {
     flags_dirty: bool,
     pub districts: Arc<Vec<District>>,
     dstate: Vec<DState>,
+    waiting_districts: VecDeque<DistrictUpload>,
+    district_reserved: (u32, u32),
     districts_requested: bool,
     started: Instant,
     pub stats: HlodStats,
@@ -1339,6 +1359,8 @@ impl HlodRuntime {
             flags_dirty: false,
             districts,
             dstate: vec![DState::Idle; nd],
+            waiting_districts: VecDeque::new(),
+            district_reserved: (0, 0),
             districts_requested: false,
             started,
             stats,
@@ -1387,9 +1409,14 @@ impl HlodRuntime {
         }
         if !self.districts_requested && self.stats.inputs_ready_ms.is_some() && !self.districts.is_empty() {
             self.districts_requested = true;
-            let all: Vec<usize> = (0..self.districts.len()).filter(|&k| (self.districts[k].entry + self.districts[k].cells.len() as u32) < MAX_CELLS).collect();
-            for &k in &all {
-                self.dstate[k] = DState::Requested;
+            let mut all = Vec::with_capacity(self.districts.len());
+            for (k, d) in self.districts.iter().enumerate() {
+                if d.entry as usize + d.cells.len() < MAX_CELLS as usize {
+                    self.dstate[k] = DState::Requested;
+                    all.push(k);
+                } else {
+                    self.dstate[k] = DState::Failed("district exceeds the GPU cell table", (0, 0));
+                }
             }
             self.pending_districts.lock().unwrap().extend(all);
         }
@@ -1411,6 +1438,7 @@ impl HlodRuntime {
         }
         // Evict (at most 16 a frame: two flag words and a table entry each) and cancel.
         let mut restored_buildings = 0u64;
+        let mut released = false;
         let gone: Vec<u32> = self.slots.keys().filter(|&&k| (k as usize) >= n || self.wanted[k as usize] == 0).copied().take(16).collect();
         for e in gone {
             match self.slots.remove(&e) {
@@ -1425,6 +1453,7 @@ impl HlodRuntime {
                     gpu.write_entry(queue, e, &GpuCell::zeroed());
                     self.account(a, false, false);
                     self.free(a);
+                    released = true;
                     self.stats.resident_cells -= 1;
                     self.stats.evicted += 1;
                     self.no_space.clear();
@@ -1433,6 +1462,7 @@ impl HlodRuntime {
                     if let Some(k) = self.uploads.iter().position(|u| u.entry == e && u.district.is_none()) {
                         let u = self.uploads.remove(k).unwrap();
                         self.free(u.alloc);
+                        released = true;
                     }
                 }
                 Some(Slot::Requested) => {
@@ -1440,6 +1470,9 @@ impl HlodRuntime {
                 }
                 None => {}
             }
+        }
+        if released {
+            self.resume_waiting_districts();
         }
         for (c, &w) in self.wanted.iter().enumerate() {
             if w == 1 {
@@ -1498,13 +1531,7 @@ impl HlodRuntime {
                     self.stats.district_ms_sum += ms;
                     self.stats.district_buildings += mesh.buildings as u64;
                     write_group_tops(queue, &gpu.top_buf, &mut self.group_tops, &tops); // (`--tower-crowns`) each building's drawn top
-                    match self.make_district_upload(index, &mesh, counts, vbytes, ibytes, &chunks) {
-                        Some(u) => {
-                            self.dstate[index] = DState::Uploading;
-                            self.uploads.push_back(u);
-                        }
-                        None => self.dstate[index] = DState::Failed,
-                    }
+                    self.queue_district(DistrictUpload { index, counts, vbytes, ibytes, chunks });
                     crate::upload::bury(Box::new((mesh, tops)));
                 }
             }
@@ -1552,19 +1579,7 @@ impl HlodRuntime {
                 gpu.write_entry(queue, *e, r);
             }
             match u.district {
-                Some(k) => {
-                    for &c in &self.districts[k].cells {
-                        if (c as usize) < self.flags.len() {
-                            self.flags[c as usize] |= FLAG_DISTRICT;
-                        }
-                    }
-                    self.dstate[k] = DState::Resident;
-                    self.stats.resident_districts += 1;
-                    self.account(u.alloc, true, true);
-                    if self.dstate.iter().all(|s| matches!(s, DState::Resident | DState::Failed)) && self.stats.districts_ready_ms.is_none() {
-                        self.stats.districts_ready_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
-                    }
-                }
+                Some(k) => self.publish_district(k, u.alloc),
                 None => {
                     self.flags[u.entry as usize] |= FLAG_CELL;
                     self.slots.insert(u.entry, Slot::Resident(u.alloc));
@@ -1591,6 +1606,14 @@ impl HlodRuntime {
         self.vtx.free(a.vertex, a.vertices);
         self.idx.free(a.index, a.indices);
         self.pgs.free(a.page, a.pages);
+    }
+
+    fn resume_waiting_districts(&mut self) {
+        // One attempt per blocked payload per eviction batch, before new cells take this space.
+        for _ in 0..self.waiting_districts.len() {
+            let district = self.waiting_districts.pop_front().unwrap();
+            self.queue_district(district);
+        }
     }
 
     fn account(&mut self, a: Alloc, add: bool, district: bool) {
@@ -1649,12 +1672,33 @@ impl HlodRuntime {
         Some(Upload { entry, district: None, alloc, records: vec![(entry, record)], writes })
     }
 
-    fn make_district_upload(&mut self, index: usize, _d: &DistrictMesh, counts: (u32, u32), vbytes: Vec<u8>, ibytes: Vec<u8>, chunks: &[hlod_district::DistrictChunk]) -> Option<Upload> {
-        let (nv, ni) = counts;
-        if ni == 0 {
-            return None;
+    fn queue_district(&mut self, district: DistrictUpload) {
+        let index = district.index;
+        let (nv, ni) = district.counts;
+        // District ranges never retire. Distinguish permanent limits from
+        // temporary contention with cells, which do retire during travel.
+        let (v, i) = self.district_reserved;
+        if nv == 0 || ni == 0 || district.chunks.is_empty() {
+            self.dstate[index] = DState::Failed("empty district mesh", district.counts);
+            return;
         }
-        let alloc = self.alloc(nv, ni, 0)?;
+        if nv > self.vtx.capacity - v || ni > self.idx.capacity - i {
+            self.dstate[index] = DState::Failed("districts exceed the shared geometry capacity", district.counts);
+            return;
+        }
+        let Some(alloc) = self.alloc(nv, ni, 0) else {
+            if (self.vtx.used == v && self.vtx.first_fit(nv).is_none())
+                || (self.idx.used == i && self.idx.first_fit(ni).is_none())
+            {
+                self.dstate[index] = DState::Failed("no contiguous range between permanent districts", district.counts);
+                return;
+            }
+            self.dstate[index] = DState::Waiting;
+            self.waiting_districts.push_back(district);
+            return;
+        };
+        self.district_reserved = (v + nv, i + ni);
+        let DistrictUpload { vbytes, ibytes, chunks, .. } = district;
         let vs = std::mem::size_of::<HlodVertex>() as u64;
         let mut writes = VecDeque::new();
         writes.push_back(HWrite { target: Target::Vertex, offset: alloc.vertex as u64 * vs, data: vbytes, pos: 0 });
@@ -1667,7 +1711,40 @@ impl HlodRuntime {
                 (base + c.slot, r)
             })
             .collect();
-        Some(Upload { entry: base, district: Some(index), alloc, records, writes })
+        self.dstate[index] = DState::Uploading;
+        self.uploads.push_back(Upload { entry: base, district: Some(index), alloc, records, writes });
+    }
+
+    fn publish_district(&mut self, k: usize, alloc: Alloc) {
+        for &c in &self.districts[k].cells {
+            if (c as usize) < self.flags.len() {
+                self.flags[c as usize] |= FLAG_DISTRICT;
+            }
+        }
+        self.dstate[k] = DState::Resident;
+        self.stats.resident_districts += 1;
+        self.account(alloc, true, true);
+        if self.districts_resident() && self.stats.districts_ready_ms.is_none() {
+            self.stats.districts_ready_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+
+    fn districts_resident(&self) -> bool {
+        self.dstate.iter().all(|s| *s == DState::Resident)
+    }
+
+    fn district_issue(&self) -> Option<String> {
+        if let Some((k, reason, (nv, ni))) = self.dstate.iter().enumerate().find_map(|(k, s)| match s {
+            DState::Failed(reason, counts) => Some((k, reason, *counts)),
+            _ => None,
+        }) {
+            return Some(format!("district {:?}: {reason} ({nv} vertices, {ni} indices)", self.districts[k].key));
+        }
+        self.waiting_districts.front().map(|d| format!(
+            "district {:?} needs {} vertices and {} indices, in use {}/{} vertices and {}/{} indices",
+            self.districts[d.index].key, d.counts.0, d.counts.1,
+            self.vtx.used, self.vtx.capacity, self.idx.used, self.idx.capacity,
+        ))
     }
 
     /// Every cell wanted around the camera resident and every district built
@@ -1683,7 +1760,7 @@ impl HlodRuntime {
             && self.uploads.is_empty()
             && self.slots.values().all(|s| matches!(s, Slot::Resident(_)))
             && (self.districts.is_empty() || self.districts_requested)
-            && self.dstate.iter().all(|s| matches!(s, DState::Resident | DState::Failed | DState::Idle))
+            && self.districts_resident()
     }
 
     /// Arrived cells or districts are still being written to the GPU (a slice an `update`).
@@ -1695,7 +1772,7 @@ impl HlodRuntime {
     pub fn unsettled(&self) -> String {
         let count = |s: DState| self.dstate.iter().filter(|&&d| d == s).count();
         format!(
-            "far layer: inputs {}, cells pending {}, districts pending {}, in flight {}, uploads {}, cells wanted {} resident {}, districts resident {} of {} (requested {}; idle {}, queued {}, uploading {}, failed {})",
+            "far layer: inputs {}, cells pending {}, districts pending {}, in flight {}, uploads {}, cells wanted {} resident {}, districts resident {} of {} (requested {}; idle {}, queued {}, uploading {}, waiting for space {}, failed {}){}",
             self.ctx().is_some(),
             self.pending.lock().unwrap().len(),
             self.pending_districts.lock().unwrap().len(),
@@ -1709,7 +1786,9 @@ impl HlodRuntime {
             count(DState::Idle),
             count(DState::Requested),
             count(DState::Uploading),
-            count(DState::Failed),
+            count(DState::Waiting),
+            self.dstate.iter().filter(|s| matches!(s, DState::Failed(..))).count(),
+            self.district_issue().map(|s| format!(", {s}")).unwrap_or_default(),
         )
     }
 
@@ -1756,6 +1835,7 @@ impl HlodRuntime {
             m.insert("bake_options".into(), bake);
             m.insert("set".into(), set);
             m.insert("far_look".into(), far_look);
+            m.insert("district_issue".into(), serde_json::json!(self.district_issue()));
         }
         v
     }
@@ -1826,6 +1906,125 @@ pub fn night_tower_window(group: u32, face: u32, office: f32, floor: i32, along:
 pub fn night_tower_mean(group: u32, office: f32) -> f32 {
     let p = night_floor_chance(group, office);
     p * NIGHT_SEG_LIT * NIGHT_LIT_IN_SEG + (1.0 - p) * NIGHT_SCATTER
+}
+
+#[cfg(test)]
+mod district_residency_tests {
+    use super::*;
+
+    // No workers or GPU. Exercise the same range reservations and upload
+    // records as an arrival on the streaming thread.
+    fn stream(opts: HlodOptions) -> HlodRuntime {
+        let set = HlodSet {
+            cells: vec![], cell_of_key: HashMap::new(), group_cell: vec![],
+            extra_groups: vec![], extra_group_base: 0, covered: 0, by_source: [0; 3],
+            skipped_claimed: 0, skipped_degenerate: 0, unmatched_plain: 0,
+        };
+        let district = District { key: (1, 2), cells: vec![0], entry: 1, min: [0.; 2], max: [1.; 2] };
+        HlodRuntime {
+            set: Arc::new(set), opts,
+            ctx_slot: Default::default(), means_tx: None, pending: Default::default(),
+            outbox: Default::default(), pending_districts: Default::default(),
+            camera: Default::default(), rx: std::sync::mpsc::channel().1,
+            stop: Default::default(), in_flight: Default::default(), threads: vec![],
+            slots: HashMap::new(), vtx: RangeAlloc::new(opts.vertices),
+            idx: RangeAlloc::new(opts.indices), pgs: RangeAlloc::new(opts.pages),
+            uploads: VecDeque::new(), flags: vec![0; 3], flags_dirty: false,
+            districts: Arc::new(vec![district]), dstate: vec![DState::Requested],
+            waiting_districts: VecDeque::new(), district_reserved: (0, 0),
+            districts_requested: true, started: Instant::now(), stats: Default::default(),
+            no_space: HashSet::new(), group_tops: HashMap::new(), wanted: vec![], fc_field: None,
+        }
+    }
+
+    fn prism() -> DistrictUpload {
+        DistrictUpload {
+            index: 0, counts: (8, 30),
+            vbytes: vec![0; 8 * std::mem::size_of::<HlodVertex>()],
+            ibytes: vec![7; 30 * 4],
+            chunks: vec![hlod_district::DistrictChunk {
+                slot: 0, cell: Some(0), first_index: 0, index_count: 30,
+                min: [0.; 3], max: [1.; 3],
+            }],
+        }
+    }
+
+    #[test]
+    fn far_districts_share_the_arena_with_the_complete_cell_set() {
+        let opts = HlodOptions::default();
+        let cells_only = HlodOptions::from_args(&["--no-hlod-districts".into()]);
+        assert!(!cells_only.districts);
+        assert_eq!(cells_only.indices, cells_only.vertices * 3);
+        // The 128-cell capture plus all 40 district meshes. Both orders
+        // must fit even when every visible cell arrives first.
+        let cells = (1_594_784, 4_151_496, 288);
+        let districts = (2_196_079, 7_918_296, 0);
+        for order in [[cells, districts], [districts, cells]] {
+            let mut h = stream(opts);
+            for (v, i, p) in order {
+                assert!(h.alloc(v, i, p).is_some());
+            }
+            assert_eq!(h.idx.used, cells.1 + districts.1);
+            assert_eq!(h.vtx.used, cells.0 + districts.0);
+        }
+        assert!(opts.indices as usize * 4 <= opts.vertices as usize * std::mem::size_of::<HlodVertex>());
+    }
+
+    #[test]
+    fn far_district_waits_for_a_release_without_losing_the_upload_or_publishing_early() {
+        let mut h = stream(HlodOptions { vertices: 24, indices: 48, ..Default::default() });
+        let first = h.alloc(3, 3, 1).unwrap();
+        let last = h.alloc(8, 30, 1).unwrap();
+        h.queue_district(prism());
+        assert_eq!(h.dstate, [DState::Waiting]);
+        assert_eq!((h.vtx.used, h.idx.used), (11, 33));
+        assert!(h.uploads.is_empty() && !h.districts_resident());
+        h.free(first);
+        h.resume_waiting_districts();
+        assert_eq!(h.waiting_districts.len(), 1);
+        assert!(!h.districts_resident());
+        h.free(last);
+        h.resume_waiting_districts();
+        assert!(h.waiting_districts.is_empty());
+        assert_eq!(h.dstate, [DState::Uploading]);
+        assert_eq!(h.uploads.len(), 1);
+        assert_eq!(h.flags[0], 0);
+        assert!(h.stats.districts_ready_ms.is_none() && !h.districts_resident());
+        let upload = h.uploads.pop_front().unwrap();
+        assert_eq!(upload.writes[1].data, vec![7; 120]);
+        assert_eq!(upload.records[0].0, 1);
+        assert_eq!(upload.records[0].1.index_count, 30);
+        h.publish_district(upload.district.unwrap(), upload.alloc);
+        assert!(h.districts_resident() && h.stats.districts_ready_ms.is_some());
+        assert_eq!(h.flags[0], FLAG_DISTRICT);
+        assert_eq!((h.stats.resident_districts, h.stats.district_indices), (1, 30));
+    }
+
+    #[test]
+    fn far_district_does_not_wait_for_an_impossible_contiguous_range() {
+        let mut h = stream(HlodOptions { vertices: 16, indices: 60, ..Default::default() });
+        let cell = h.alloc(4, 15, 1).unwrap();
+        let district = h.alloc(8, 30, 0).unwrap();
+        h.district_reserved = (district.vertices, district.indices);
+        h.queue_district(prism());
+        assert_eq!(h.dstate, [DState::Waiting]);
+        h.free(cell);
+        h.resume_waiting_districts();
+        assert!(h.waiting_districts.is_empty() && h.uploads.is_empty());
+        assert!(h.unsettled().contains("no contiguous range"));
+        assert!(!h.districts_resident());
+    }
+
+    #[test]
+    fn far_district_too_large_is_reported_and_never_counted_as_resident() {
+        let mut h = stream(HlodOptions { indices: 27, ..Default::default() });
+        h.queue_district(prism());
+        assert!(h.waiting_districts.is_empty() && h.uploads.is_empty());
+        assert!(h.unsettled().contains("exceed the shared geometry capacity"));
+        assert!(h.stats_json()["district_issue"].as_str().unwrap().contains("8 vertices, 30 indices"));
+        assert!(!h.districts_resident() && h.stats.districts_ready_ms.is_none());
+        assert_eq!((h.vtx.used, h.idx.used, h.flags[0]), (0, 0, 0));
+    }
 }
 
 #[cfg(test)]
