@@ -66,6 +66,18 @@ pub(crate) fn supported(options: &look::LookOptions) -> bool {
     options.virtual_shadow_maps && options.shadows && options.shadow_map >= 2048
 }
 
+/// Model error is measured in texels. Keep the existing C0 ceiling for
+/// cascades and tighten it if any page sharing those commands is finer.
+/// The guard on each side repeats the coverage of the adjacent page.
+pub(crate) fn model_shadow_texels(mut texels: [f32; 3], page_layout: Option<(u32, bool)>) -> [f32; 3] {
+    texels[0] = texels[0].min(6.0 / 760.0);
+    if let Some((tile, clip)) = page_layout {
+        let span = if clip { residency::CLIP_SPANS[0] } else { residency::SPANS[0] };
+        texels[0] = texels[0].min(span / (tile - 2 * residency::BORDER) as f32);
+    }
+    texels
+}
+
 /// The input is the entire C0 command list, including casters that turn out
 /// to overflow a page. Only the output list is capped at COMMANDS. Fixed-slot
 /// input can have its sole live command at the very end of the object table.
@@ -688,6 +700,8 @@ impl Maps {
         self.source_changed();
     }
 
+    /// Return the allocated tile size and current level choice so the
+    /// caster cull does not have to resample the live layout toggle.
     pub fn update(
         &self,
         vp: [[f32; 4]; 4],
@@ -696,7 +710,8 @@ impl Maps {
         forward: [f32; 3],
         copy_step: f32,
         sloped: bool,
-    ) {
+    ) -> (u32, bool) {
+        let clip = crate::sun_rule::clipmap_on();
         let [x, y, _] = eo_look::shadow::light_basis(sun);
         let mut state = self.state.lock().unwrap();
         // A Look upload clears LX_VSM even if the camera is unchanged.
@@ -710,8 +725,9 @@ impl Maps {
             forward,
             copy_step,
             sloped,
-            clip: crate::sun_rule::clipmap_on(),
+            clip,
         });
+        (self.tile, clip)
     }
 }
 

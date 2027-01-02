@@ -85,6 +85,68 @@ fn model_lods_rows_only_for_still_opaque_models_and_their_own_vertices() {
 }
 
 #[test]
+fn model_lods_sun_page_bounds_respect_the_cascade_and_allocated_interior() {
+    use crate::virtual_shadow::model_shadow_texels;
+
+    let cascades = [0.025, 0.070, 0.15];
+    let old = 6.0_f32 / 760.0;
+    assert_eq!(model_shadow_texels(cascades, None), [old, 0.070, 0.15]);
+    for (side, interior) in [(2048, 504.), (3072, 760.), (4096, 1016.)] {
+        for (clip, span) in [(false, 6.), (true, 1.5)] {
+            let pages = Some((side / 4, clip));
+            let expected = old.min(span / interior);
+            assert_eq!(model_shadow_texels(cascades, pages), [expected, 0.070, 0.15]);
+            let finer = [0.001, 0.070, 0.15];
+            assert_eq!(model_shadow_texels(finer, pages), finer);
+        }
+    }
+}
+
+#[test]
+fn model_lods_sun_page_rejects_an_over_limit_measured_model_level() {
+    use crate::virtual_shadow::model_shadow_texels;
+    use crate::wgsl_cpu::{Shader, V};
+
+    // Cook the same opaque model ranges as the renderer. Exercise the
+    // actual WGSL picker at a limit of one texel, including a level that
+    // fits C0 but would shift the finest clipmap by more than one texel.
+    let mut c = City::default();
+    for radius in [0.03, 0.06, 0.15, 0.3] {
+        ball(&mut c, ObjectKind::Model, PLAIN, [0.; 3], radius, 48);
+    }
+    let plan = plan(&c.objects, &c.vertices, &c.indices, &materials(), c.indices.len() as u32);
+    let wgsl = shader(SHADOW_BINDING);
+    let shader = Shader::new(wgpu::naga::front::wgsl::parse_str(&wgsl).unwrap());
+    shader.store(&shader.global("ml"), V::L(plan.words.iter().copied().map(V::U).collect()));
+    let texels = [0.025, 0.070, 0.15];
+    let ordinary = model_shadow_texels(texels, None)[0];
+    let finest = model_shadow_texels(texels, Some((4096 / 4, true)))[0];
+    let mut changed = false;
+    for (i, o) in c.objects.iter().enumerate() {
+        let row = shader.call("ml_row", vec![V::U(i as u32), V::U(o.first_index), V::U(o.index_count)]).unwrap().u();
+        assert_ne!(row, 0, "no model levels for caster {i}");
+        let pick = |limit| {
+            let chosen = shader.call("ml_pick", vec![V::U(row), V::F(limit), V::U(o.first_index), V::U(o.index_count)]).unwrap();
+            let (first, count) = (chosen.list()[0].u(), chosen.list()[1].u());
+            if (first, count) == (o.first_index, o.index_count) {
+                return (count, 0.);
+            }
+            let words = &plan.words[row as usize..][..ROW];
+            let k = (0..LEVELS).find(|&k| (words[2 + k], words[2 + LEVELS + k]) == (first, count)).unwrap();
+            (count, f32::from_bits(words[2 + 2 * LEVELS + k]))
+        };
+        let (old_count, old_error) = pick(ordinary);
+        let (new_count, new_error) = pick(finest);
+        assert!(old_error <= ordinary && new_error <= finest);
+        if old_error > finest {
+            assert!(new_count > old_count, "caster {i} did not switch to a finer mesh");
+            changed = true;
+        }
+    }
+    assert!(changed, "no measured level distinguished the two shadow limits");
+}
+
+#[test]
 fn model_lods_of_a_streamed_mesh_are_the_citys_own() {
     let mut c = City::default();
     ball(&mut c, ObjectKind::Model, PLAIN, [0.0; 3], 0.15, 48);

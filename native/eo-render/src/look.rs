@@ -9786,10 +9786,10 @@ impl LookGpu {
         if let Some(table) = replacement {
             self.edit_lighting(|b,_| b.surface_optics = table);
         }
-        if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
+        let page_layout = self.virtual_maps.as_ref().filter(|_| !regional).map(|maps| {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
-                self.options.shadow_slope_bias || self.options.z_stabilize);
-        }
+                self.options.shadow_slope_bias || self.options.z_stabilize)
+        });
         queue.write_buffer(&self.look_buf, 0, bytemuck::bytes_of(&u));
         crate::uniform_dump::note("look", bytemuck::bytes_of(&u));
         // `--photo-finish`: the photo pass's frame (the camera's ISO from the scene's light, the noise's seed, the lens).
@@ -9913,11 +9913,10 @@ impl LookGpu {
             fitted_planes[c * 6..c * 6 + 6].copy_from_slice(&cas.planes);
         }
         queue.write_buffer(&self.cull_buf, 0, bytemuck::bytes_of(&p));
-        // (`--model-lods`) the finest map a cascade's list is drawn into: the
-        // first also fills the sun pages (6 m over 760 texels).
+        // The C0 list also supplies the finest virtual sun pages.
         if let Some(m) = &self.model_lods {
-            let texel = |c: usize| cascades[c].texel_world as f32;
-            m.shadow_texels(queue, [texel(0).min(6.0 / 760.0), texel(1), texel(2)]);
+            let texels = std::array::from_fn(|c| cascades[c].texel_world as f32);
+            m.shadow_texels(queue, crate::virtual_shadow::model_shadow_texels(texels, page_layout));
         }
         *self.cull_params.lock().unwrap() = (Some(p), every_cascade(&p, &fitted_planes), false);
         *self.shadow_planes.lock().unwrap() = (planes, mask);
