@@ -1,11 +1,13 @@
 """Single-draw measurements of the outgoing indirect bank on native Lumen cards."""
+from collections import Counter
 import hashlib
 import json
 import math
 import statistics
 
 KEY = "lighting/radiosity.filter"
-CONTROLS = {"lighting/cards.shared_lights":"shared_lights", "lighting/cards.multiview":"multiview"}
+MULTIVIEW = "lighting/cards.multiview"
+CONTROLS = {"lighting/cards.shared_lights":"shared_lights", MULTIVIEW:"multiview"}
 SETTINGS = (KEY, *CONTROLS)
 
 
@@ -89,7 +91,110 @@ def verify_controls(row, flags):
             require(settings[name] is flags[key] and settings["fallback"] is None, "Wrong card capture control")
 
 
-def compare_capture(series, reference):
+def capture_work(row):
+    """The raster path replaces fresh primary rays. The page update budget must stay fixed."""
+    tasks = row["tasks"]
+    vis = tasks["P-L06"]["counters"]
+    v, life = vis["visibility"], vis["lifecycle"]
+    x = tasks["P-L07"]["counters"]
+    coverage = tasks["P-L08"]["counters"]["coverage"]
+    reused, fresh = life.get("reused_pages"), life.get("recaptured_pages")
+    if reused is not None and fresh is not None:
+        require(all(type(n) is int and n >= 0 for n in (reused, fresh)) and reused + fresh == x["pages"],
+                "Invalid page update budget")
+    return dict(pages=x["pages"], reused_pages=reused, recaptured_pages=fresh,
+                reused_texels=v["reused_texels"], updated_texels=v["retraced_texels"] + x["multiview"]["raster_hits"],
+                moving_queries=v["moving_queries"], moving_overlaps=v["moving_overlaps"],
+                valid=x["valid"], invalid=x["invalid"], outside=x["outside"],
+                captured={k: c["captured_texels"] for k, c in coverage.items()})
+
+
+def static_taps(row):
+    """Index static samples by verified owner and projection. Null projections cannot establish parity."""
+    from .radiosity_response import indexed
+    from .lumen_receipts import count, number
+    probes = row.get("card_probes", {})
+    rays = indexed(row)
+    taps = {}
+    for key, tap in rays.items():
+        if "reason" in tap:
+            continue
+        owner = tap["source"]["source"]["rt_key"]
+        require(isinstance(owner, str) and owner and number(tap["depth"]) and 0 <= tap["depth"] <= 1
+                and all(count(tap[k]) for k in ("primitive", "geometry", "material", "normal", "flags")),
+                "Invalid multiview probe")
+        taps[key] = tap
+    sampled = probes.get("samples", []) + probes.get("rejected", [])
+    pages = row["tasks"]["P-L07"]["counters"]["pages"]
+    complete = (len(sampled) == pages and all(count(t["page"]) and t["page"] < pages for t in sampled)
+                and len(rays) == sum(t.get("projection") is not None for t in sampled))
+    return taps, rays.keys(), complete
+
+
+def multiview_frame(a, b, enabled):
+    """Separate evidence of a raster first hit from confirmation by the ordinary ray path."""
+    on, off = (a, b) if enabled else (b, a)
+    verify_controls(on, {MULTIVIEW: True})
+    verify_controls(off, {MULTIVIEW: False})
+    require(on["card_settings"]["shared_lights"] is off["card_settings"]["shared_lights"],
+            "Unmatched card lighting mode")
+    x, y = (r["tasks"]["P-L07"]["counters"] for r in (on, off))
+    m = x["multiview"]
+    fields = ("raster_hits", "confirmed_hits", "retained_raster_hits", "retained_confirmed_hits")
+    require(y["source"]["active"] is False and not any(y["multiview"].get(k) for k in fields)
+            and not y["multiview"]["covered_texels"], "Disabled multiview path still owns a page")
+    work = [capture_work(r) for r in (on, off)]
+    gaps = [k for k, value in work[0].items() if value is None or value != work[1][k]]
+    if not all(k in d["multiview"] for k in fields for d in (x, y)):
+        gaps.append("missing_provenance")
+    probes = [r.get("card_probes", {}) for r in (on, off)]
+    if not all(probes):
+        gaps.append("missing_probes")
+    elif any(probes[0][k] != probes[1][k] for k in ("frame", "strength")):
+        gaps.append("probe_controls")
+    left, left_rays, complete = static_taps(on)
+    right, right_rays, full = static_taps(off)
+    if not (complete and full):
+        gaps.append("incomplete_or_ambiguous_probes")
+    if (not left or left.keys() != right.keys() or left_rays != right_rays
+            or len(left) > work[0]["captured"]["static"] or len(right) > work[1]["captured"]["static"]):
+        gaps.append("static_coverage")
+    attributes = ("geometry", "material", "primitive", "flags", "normal", "position_m", "depth")
+    common = left.keys() & right.keys()
+    pairs = [(left[k], right[k]) for k in common if all(left[k][f] == right[k][f] for f in attributes)]
+    if len(pairs) != len(common):
+        gaps.append("surface_changed")
+    errors = [max(abs(i-j) for i, j in zip(t["direct"], u["direct"])) for t, u in pairs]
+    if any(errors):
+        gaps.append("direct_rgb")
+    raster = m["raster_hits"] + m.get("retained_raster_hits", 0)
+    confirmed = m["confirmed_hits"] + m.get("retained_confirmed_hits", 0)
+    state = "partial" if gaps else "measured" if raster else "confirmed_only" if confirmed else "fallback"
+    return dict(state=state, gaps=gaps, raster=raster, confirmed=confirmed,
+                source=x["source"], workload=work, projected_pages=[len(left_rays), len(right_rays)],
+                sampled_static=[len(left), len(right)], paired_static=len(pairs),
+                different_rgb=sum(bool(e) for e in errors), max_absolute_rgb=max(errors, default=None))
+
+
+def multiview_summary(comparisons):
+    frames = [row for clip in comparisons for row in clip["card_capture"]["frames"]]
+    states = [row["state"] for row in frames]
+    reasons = Counter(reason for row in frames for reason in row.get("multiview", {}).get("gaps", ["unavailable"]))
+    recorded = [row["multiview"] for row in frames if "multiview" in row]
+    raster = sum(row["raster"] > 0 for row in recorded)
+    confirmed = sum(not row["raster"] and row["confirmed"] > 0 for row in recorded)
+    if not raster:
+        reasons["no_raster_first_hit"] = 1
+    return dict(paired=True, state="partial" if reasons else "measured",
+                frames=len(states), raster_frames=raster, confirmation_only_frames=confirmed,
+                fallback_frames=len(recorded)-raster-confirmed, gap_counts=dict(reasons),
+                incomplete_frames=states.count("partial") + states.count("unavailable"),
+                scope="Requires at least one fresh or retained raster-only intersection, equal budgets and "
+                      "coverage across all draws. RGB and identity compare only fixed static taps with known "
+                      "projections. Hit provenance is aggregate and cannot identify individual taps or pixels.")
+
+
+def compare_capture(series, reference, *, multiview=None):
     """Separate a matched page budget from matched surfaces and point irradiance."""
     require(len(series) == len(reference), "Unmatched card frames")
     views = []
@@ -107,6 +212,9 @@ def compare_capture(series, reference):
                           lights=[r["tasks"]["P-L09"]["counters"] for r in (a, b)],
                           sampled_surfaces=[len(left),len(right)], paired=len(diffs),
                           max_absolute_direct=max(diffs, default=None), different=sum(d != 0 for d in diffs)))
+        if multiview is not None:
+            gate = multiview_frame(a, b, multiview)
+            views[-1].update(state=gate["state"], multiview=gate)
     return dict(frames=views, scope="Equal page counts do not establish equal content. "
                 "Direct comparison requires the same captured surface and pose.")
 

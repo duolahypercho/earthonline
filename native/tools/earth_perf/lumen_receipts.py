@@ -3,6 +3,7 @@
 From native: python3 -m tools.earth_perf.lumen_receipts REPORT [--require P-L15]
 REPORT is a directory or one of its NAME.json / NAME.lumen.json receipts.
 For paired contact pixels use CONTACT_CLIPS --against DISABLED_CLIPS.
+For multiview cards use CARD_MASKS --against CARD_FIRST --require P-L07.
 For fixed native path captures use REF --against CONTROL --require P-L21.
 Add --earlier LOW MID to compare three increasing reference accumulations.
 For matched surface registration use CARDS --against DIRECT --require P-L08.
@@ -406,10 +407,11 @@ def cards(out, sample, cache, draw, c, radio, directional, gather):
               and (selected["multiview"] or not (cache["multiview"]["active"] or covered or retained or verified)),
               "Disabled multiview path still owns a page")
         out["card_settings"] = selected
-    tasks["P-L07"] = evidence(raster or confirmed or retained or verified,
-                              "New or retained card samples. Confirmed hits also used a ray",
+    tasks["P-L07"] = evidence(raster or retained,
+                              "Raster-only intersections, new or retained. Confirmations used a ray.",
                               dict(multiview=m, source=cache["multiview"], pages=pages, valid=valid,
-                                   settings=selected), fallback)
+                                   invalid=invalid, outside=outside, settings=selected),
+                              fallback or confirmed or verified)
     tiles = c["direct_lighting"]
     binned, other, shared, point, prepared, stale = counts(
         tiles, "binned_tiles unbinned_tiles shared_word_reads point_word_reads prepared_words stale_words")
@@ -914,17 +916,18 @@ def check_grid(uv, grid):
             for pair, expected in zip(uv, grid)), "Incorrect clip lighting coordinates")
 
 
-def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity=None):
+def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity=None, multiview_identity=None):
     from .light_receipts import clip_frame, clip_sequence, flag
     from . import reflection_receipts, radiosity_receipts
     doc = read(folder / (spec["name"] + ".json"))
     step = clip_sequence(spec, doc, commit, vsm)
-    if contact_identity is not None:
+    paired_identity = contact_identity if contact_identity is not None else multiview_identity
+    if paired_identity is not None:
         from . import contact_pixels, sun_reuse
-        sun_reuse.clip_command(folder, doc, commit, contact_identity)
+        sun_reuse.clip_command(folder, doc, commit, paired_identity)
         context = {k: doc.get(k) for k in ("look_debug", "sky_state_input", "weather", "rail_time_s", "sun_clock")}
-        environments = contact_identity.setdefault("environments", {})
-        check(context == environments.setdefault(spec["name"], context), "Unmatched contact environment")
+        environments = paired_identity.setdefault("environments", {})
+        check(context == environments.setdefault(spec["name"], context), "Unmatched clip environment")
     for name, requested in flags.items():
         if name not in radiosity_receipts.SETTINGS:
             check(flag(doc["command_line"], name) is requested, "Clip switch differs from the recorded request")
@@ -951,6 +954,14 @@ def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity
         reflection_receipts.attach(out, row, flags.get("lumen-reflections"))
         radiosity_receipts.attach(out, row, flags.get(radiosity_receipts.KEY))
         radiosity_receipts.verify_controls(out, flags)
+        if multiview_identity is not None and "card_probes" in out:
+            taps = out["card_probes"]
+            cache = row["lumen_evidence"]["surface_cache"]
+            check(count(taps["atlas"]) and taps["atlas"] == cache["lifecycle"]["atlas"]
+                  and count(taps["frame"]), "Stale multiview probe atlas")
+            prior = series[-1].get("card_probes") if series else None
+            if prior and taps["atlas"] == prior["atlas"]:
+                check(0 < taps["frame"] - prior["frame"] <= step, "Repeated or skipped multiview draw")
         if "world_cache" in out and "lumen-hit-cache" in flags:
             check(out["world_cache"]["requested"] == flags["lumen-hit-cache"], "World-cache request mismatch")
         series.append(out)
@@ -978,12 +989,14 @@ def clip_report(folder, against):
 
     specs, commit, vsm, flags, common = plan(folder)
     comparisons = []
-    contact_identity = None
+    contact_identity = multiview_identity = None
     if against is not None:
         other, base, ref_vsm, control, ref_common = plan(against)
         check((other, base, ref_vsm, ref_common) == (specs, commit, vsm, common), "Unmatched clip inputs")
         changes = [k for k in flags if flags[k] != control.get(k)]
         check(set(control) == set(flags) and len(changes) == 1, "Change one explicit lighting switch")
+        if changes == [radiosity_receipts.MULTIVIEW]:
+            multiview_identity = {}
         if changes == ["gi-contact"]:
             from . import contact_pixels
             enabled = flags["gi-contact"]
@@ -993,13 +1006,15 @@ def clip_report(folder, against):
     observations = []
     scrolling = {}
     grid = common[2]
+    identities = dict(contact_identity=contact_identity, multiview_identity=multiview_identity)
     for spec in specs:
-        series = clip_series(folder, spec, commit, vsm, flags, grid, contact_identity=contact_identity)
+        series = clip_series(folder, spec, commit, vsm, flags, grid, **identities)
         observations.extend(series)
         scrolling[spec["name"]] = radiance_scroll(series)
         if against is not None:
-            reference = clip_series(against, spec, commit, vsm, control, grid, contact_identity=contact_identity)
-            if contact_identity is not None and any(not s["taps"] for s in series + reference):
+            reference = clip_series(against, spec, commit, vsm, control, grid, **identities)
+            if (contact_identity is not None or multiview_identity is not None) and any(
+                    not s["taps"] for s in series + reference):
                 result = dict(scope="Missing matched GI taps", gi=None)
             else:
                 result = temporal_comparison(series, reference)
@@ -1009,12 +1024,16 @@ def clip_report(folder, against):
             result["reference_scrolls"] = radiance_scroll(reference)
             result["reflection_filter"] = reflection_receipts.compare(series, reference, changes[0])
             if changes[0] in radiosity_receipts.CONTROLS:
-                result["card_capture"] = radiosity_receipts.compare_capture(series, reference)
+                result["card_capture"] = radiosity_receipts.compare_capture(
+                    series, reference, multiview=flags[changes[0]] if multiview_identity is not None else None)
             if changes[0] == radiosity_receipts.KEY:
                 result["radiosity"] = radiosity_receipts.compare(series, reference)
             comparisons.append(dict(name=spec["name"], switch=changes[0], enabled=flags[changes[0]], **result))
-    return dict(mode="clip", commit=commit, observations=observations, comparison=comparisons,
-                radiance_scrolls=scrolling)
+    report = dict(mode="clip", commit=commit, observations=observations, comparison=comparisons,
+                  radiance_scrolls=scrolling)
+    if multiview_identity is not None:
+        report["multiview_pair"] = radiosity_receipts.multiview_summary(comparisons)
+    return report
 
 
 def regional_cards(folder, info, *, replies=None):
@@ -1231,7 +1250,8 @@ def main(argv=None):
     parser.add_argument("--earlier", type=Path, nargs=2, metavar=("LOW", "MID"),
                         help="Earlier fixed reference windows for the same path, with --against")
     parser.add_argument("--require", choices=TASKS, action="append", default=[],
-                        help="Require each draw. P-L18 needs paired closed slabs. P-L08 needs class coverage across paired poses")
+                        help="Require each draw. P-L07 needs paired multiview clips, P-L18 paired closed slabs "
+                             "and P-L08 class coverage across paired poses")
     args = parser.parse_args(argv)
     try:
         report = verify(args.report, args.against, args.earlier)
@@ -1246,13 +1266,14 @@ def main(argv=None):
             if any(row["switch"] == "gi-contact" and row["contact_pixels"]["state"] != "observed"
                    for row in report["comparison"]):
                 return 1
-        if "P-L08" in required:
-            classes = report.get("surface_classes", {})
-            if classes.get("paired") is not True or classes.get("state") != "measured":
-                return 1
-            required.remove("P-L08")
-            if not required:
-                return 0
+        for task, field in (("P-L07", "multiview_pair"), ("P-L08", "surface_classes")):
+            if task in required:
+                summary = report.get(field, {})
+                if summary.get("paired") is not True or summary.get("state") != "measured":
+                    return 1
+                required.remove(task)
+                if not required:
+                    return 0
         return int(any(not p["measured"] or required - set(p["measured"])
                        for p in report["observations"]))
     except (OSError, EOFError, ValueError, KeyError, TypeError, OverflowError, AttributeError, IndexError, ImportError) as exc:

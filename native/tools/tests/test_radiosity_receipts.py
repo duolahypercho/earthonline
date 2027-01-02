@@ -1,5 +1,7 @@
 """Comparisons preserve emitter response, page identity and frozen settings."""
+from contextlib import redirect_stdout
 from copy import deepcopy
+import io
 import hashlib
 import json
 from pathlib import Path
@@ -8,7 +10,13 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from earth_perf import radiosity_receipts as rr
+from earth_perf import lumen_receipts as lumen, radiosity_receipts as rr
+if __package__:
+    from .test_light_receipts import clip_fixture, save
+    from .test_lumen_receipts import observation, still
+else:
+    from test_light_receipts import clip_fixture, save
+    from test_lumen_receipts import observation, still
 
 
 def probe():
@@ -20,6 +28,137 @@ def probe():
 def clip():
     return [dict(view=dict(camera=[0]*5, time_of_day=14), frame=i, card_probes=dict(samples=[probe()]))
             for i in range(7)]
+
+
+def capture(root, enabled):
+    """Exercise the native receipt reader, including frozen layers and executable checks."""
+    clip_fixture(root)
+    meta = lumen.read(root / "inputs.json")
+    path = root / "capture/settings-layer.json"
+    save(path, dict(schema="eo-scoped-settings/1", at=dict(world={
+        rr.MULTIVIEW: int(enabled), "lighting/cards.shared_lights": 1})))
+    meta["args"].extend(["--devlogs", "--light-samples", "--scene-light-capture", "--lumen-radiosity",
+                         "--gi-contact", "--settings-layer", "layer"])
+    meta.update(layer=dict(path="capture/settings-layer.json", sha256=hashlib.sha256(path.read_bytes()).hexdigest()),
+                lumen_clip_evidence=True)
+    save(root / "inputs.json", meta)
+    doc = lumen.read(root / "road.json")
+    doc["build"].update(commit="a"*40, exe_sha256="e"*64)
+    args = meta["args"].copy()
+    args[1], args[-1] = str(root / "capture/clip.json"), str(path)
+    doc["command_line"] = ["app", "--measured-defaults", *args, "--out", str(root)]
+    for i, row in enumerate(doc["frames"]):
+        tick = row["sim_frame"]
+        e = still(observation())
+        e["shot_frame"] = e["draw_submissions"]["shot_frame"] = tick
+        cache = e["surface_cache"]
+        cache["lifecycle"]["atlas"] = 1
+        cache["frames"] += tick
+        e["draw_submissions"]["passes"]["surface_cache"].update(before=30+tick, after=31+tick)
+        cache["capture_settings"] = dict(multiview=enabled, shared_lights=True, fallback=None)
+        cache["lifecycle"]["visibility"].update(recaptured_pages=1, reused_pages=1)
+        cache["multiview"]["active"] = enabled and i == 0
+        c = cache["counters"]
+        m = c["multiview"]
+        if not enabled or i:
+            c["visibility"]["retraced_texels"] += m["raster_hits"]
+            m.update(covered_texels=0, raster_hits=0, ray_fallbacks=0, confirmed_hits=0)
+        m.update(retained_raster_hits=int(enabled and i == 1), retained_confirmed_hits=int(enabled and i == 2))
+        sample = dict(probe(), page=0, projection=[0, 0, 0, 1, 1065353216, 1065353216, 1065353216, 6])
+        miss = dict(source=sample["source"], face=0, page=1, projection=None, reason="miss")
+        cache["radiosity"].update(filter=dict(effective=1., fallback=None),
+            probes=dict(frame=cache["frames"], atlas=1, probe=[2, 2], samples=[sample], rejected=[miss]))
+        cache["radiosity"]["counts"]["filter_changed"] = False
+        layers = {key: dict(size=[1, 1], patches=[dict(pixel=[0, 0], rgba=[1., .5, .2, .9])])
+                  for key in ("normal", "environment", "gi_depth", "gi_irradiance")}
+        row.update(lumen_evidence=e, lumen_denoiser={}, light_samples=dict(uv=[[0, 0]], layers=layers, frame=81+tick),
+                   lumen=dict(final_gather=dict(owner="lumen-restir-gather", restir=dict(active=True),
+                              lite=dict(active=False)), probe_sampling={}, history=None))
+    save(root / "road.json", doc)
+    return doc
+
+
+class MultiviewPair(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.on, self.off = (Path(tmp.name) / name for name in ("on", "off"))
+        self.doc = capture(self.on, True)
+        self.control = capture(self.off, False)
+
+    def run_gate(self, *args, expected=1):
+        with redirect_stdout(io.StringIO()) as stream:
+            self.assertEqual(lumen.main([*map(str, args), "--require", "P-L07"]), expected)
+        return json.loads(stream.getvalue())
+
+    def test_requires_opposite_control_and_reports_cold_warm_and_confirmation_only(self):
+        self.run_gate(self.on)
+        a = self.run_gate(self.on, "--against", self.off, expected=0)
+        b = self.run_gate(self.off, "--against", self.on, expected=0)
+        self.assertEqual(a["multiview_pair"], b["multiview_pair"])
+        self.assertEqual(a["multiview_pair"]["raster_frames"], 2)
+        self.assertEqual(a["multiview_pair"]["confirmation_only_frames"], 1)
+        self.assertEqual(a["comparison"][0]["card_capture"]["frames"][0]["multiview"]["paired_static"], 1)
+        with self.assertRaisesRegex(ValueError, "explicit lighting switch"):
+            lumen.verify(self.on, self.on)
+
+    def test_confirmed_only_never_passes(self):
+        for row in self.doc["frames"]:
+            c = row["lumen_evidence"]["surface_cache"]["counters"]
+            m = c["multiview"]
+            c["visibility"]["retraced_texels"] += m["raster_hits"]
+            m.update(confirmed_hits=m["confirmed_hits"] + m["raster_hits"], raster_hits=0,
+                     retained_confirmed_hits=m["retained_confirmed_hits"] + m["retained_raster_hits"],
+                     retained_raster_hits=0)
+        save(self.on / "road.json", self.doc)
+        summary = self.run_gate(self.on, "--against", self.off)["multiview_pair"]
+        self.assertEqual((summary["raster_frames"], summary["confirmation_only_frames"]), (0, 3))
+
+    def test_an_unmatched_frame_cannot_hide_behind_other_frames(self):
+        def check(gap, edit):
+            doc = deepcopy(self.control)
+            cache = doc["frames"][1]["lumen_evidence"]["surface_cache"]
+            probes = cache["radiosity"]["probes"]
+            edit(cache, probes, probes["samples"][0])
+            save(self.off / "road.json", doc)
+            report = self.run_gate(self.on, "--against", self.off)
+            self.assertEqual(report["multiview_pair"]["incomplete_frames"], 1)
+            self.assertIn(gap, report["comparison"][0]["card_capture"]["frames"][1]["multiview"]["gaps"])
+
+        def change_coverage(c, p, t):
+            c["counters"].update(valid_texels=17, invalid_texels=479)
+            c["counters"]["coverage_by_class"]["static"]["captured_texels"] = 17
+
+        check("valid", change_coverage)
+        check("missing_probes", lambda c, p, t: c["radiosity"].pop("probes"))
+        check("direct_rgb", lambda c, p, t: t.update(direct=[1.7152, .7874, 1.]))
+        check("surface_changed", lambda c, p, t: t.update(primitive=9))
+        check("static_coverage", lambda c, p, t: t["source"]["source"].update(rt_key="Static(11)"))
+        check("static_coverage", lambda c, p, t: t["projection"].__setitem__(0, 1))
+        check("static_coverage", lambda c, p, t: t.update(projection=None))
+        check("incomplete_or_ambiguous_probes", lambda c, p, t: p.update(samples=[]))
+        check("reused_pages", lambda c, p, t: c["lifecycle"]["visibility"].update(recaptured_pages=2, reused_pages=0))
+        check("moving_queries", lambda c, p, t: c["counters"]["visibility"].update(moving_queries=3))
+        check("invalid", lambda c, p, t: c["counters"].update(invalid_texels=479, outside_depth=17))
+
+    def test_stale_atlas_cannot_supply_a_current_draw(self):
+        self.control["frames"][1]["lumen_evidence"]["surface_cache"]["radiosity"]["probes"]["atlas"] = 2
+        save(self.off / "road.json", self.control)
+        with self.assertRaisesRegex(ValueError, "Stale multiview probe atlas"):
+            lumen.verify(self.on, self.off)
+
+    def test_rejects_wrong_effective_lighting_mode_and_release(self):
+        settings = self.control["frames"][0]["lumen_evidence"]["surface_cache"]["capture_settings"]
+        for key, reason in (("shared_lights", "Point lookup"), ("multiview", "Wrong card capture control")):
+            settings[key] = not settings[key]
+            save(self.off / "road.json", self.control)
+            with self.assertRaisesRegex(ValueError, reason):
+                lumen.verify(self.on, self.off)
+            settings[key] = not settings[key]
+        self.control["build"]["exe_sha256"] = "b"*64
+        save(self.off / "road.json", self.control)
+        with self.assertRaisesRegex(ValueError, "executable changed"):
+            lumen.verify(self.on, self.off)
 
 
 class CardProbe(unittest.TestCase):

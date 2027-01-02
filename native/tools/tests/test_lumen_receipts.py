@@ -237,6 +237,15 @@ class LumenReceipts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "different camera"):
                 read_states()
 
+    def test_ray_confirmation_is_classified_separately_from_raster_capture(self):
+        s = observation()
+        m = s["counters"]["multiview"]
+        m.update(raster_hits=0, confirmed_hits=6, ray_fallbacks=0)
+        s["counters"]["visibility"]["retraced_texels"] += 4
+        task = light(still(s))["tasks"]["P-L07"]
+        self.assertEqual(task["state"], "fallback")
+        self.assertEqual(task["counters"]["multiview"]["confirmed_hits"], 6)
+
     def test_warm_multiview_has_a_real_owner_and_point_mode_avoids_tile_reads(self):
         s = observation()
         m = s["counters"]["multiview"]
@@ -251,6 +260,7 @@ class LumenReceipts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exceeds"):
             light(still(s))
         m["retained_raster_hits"] = 0
+        self.assertEqual(light(still(s))["tasks"]["P-L07"]["state"], "fallback")
         control["multiview"] = False
         with self.assertRaisesRegex(ValueError, "Disabled multiview"):
             light(still(s))
