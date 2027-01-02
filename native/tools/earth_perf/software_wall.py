@@ -4,7 +4,8 @@ From native/ run python3 -m tools.earth_perf.software_wall REPORT
 --tile TX TZ --cell X Z [--cell X Z ...] [--level 0|1] [--layer K].
 A cell index is local to the tile. Level 0 has 4 m cells, level 1 has 2 m cells.
 The engine logs the cache key. Use --sha256 to check a saved file digest
-on subsequent reads. This tool never selects a newer tile.
+on subsequent reads. This tool never selects a newer tile. Use --archive-v8
+only to inspect evidence from builds before directional links were stored.
 """
 import argparse
 import json
@@ -17,15 +18,16 @@ import sys
 from .light_receipts import digest, flag, require
 
 
-# ambient_bake.rs encode_cache, volume_payload and layer_centre (v8).
+# ambient_bake.rs encode_cache, volume_tile and layer_centre.
 HEADER = struct.Struct("<4sIiiIIQ")
 TEXEL = struct.Struct("<4e")
-VERSION = 8
+VERSION = 9
 LAYERS = 24
+LINK_LAYERS = (LAYERS + 2) // 3
 TILE_M = 128
 
 
-def pins(folder, level):
+def pins(folder, level, *, archive_v8=False):
     raw = (folder / "inputs.json").read_bytes()
     info = json.loads(raw)
     commit, = info["commits"].values()
@@ -54,7 +56,9 @@ def pins(folder, level):
     keys = key_list.split(", ")
     require(len(keys) == levels and len(set(keys + [plane])) == levels + 1
             and 0 <= level < levels, "Missing or ambiguous volume key")
-    require(depth in (levels * LAYERS, levels * LAYERS * 2), "Invalid ambient volume depth")
+    masks = 0 if archive_v8 else LINK_LAYERS
+    require(depth in (levels * (LAYERS + masks), levels * (2 * LAYERS + masks)),
+            "Invalid ambient volume depth for selected cache version")
     root = Path(directory)
     require(root.is_absolute() and root.name == "ambient", "No absolute ambient cache path")
     return root / keys[level], depth // levels, {
@@ -78,9 +82,21 @@ def coefficient(payload, offset, ground):
     return {"rgba16f": list(values), "rgba8snorm_codes": codes, "axis_shares": share}
 
 
-def inspect(folder, tile, cells, *, level=0, layer=0, sha256=None):
+def blocked_links(payload, offset, lane):
+    """Eight blocked neighbours in row-major order, skipping the centre."""
+    values = TEXEL.unpack_from(payload, offset)
+    require(all(0 <= v <= 1 for v in values), "Invalid blocked link value")
+    codes = [round(v * 127) for v in values]
+    require(codes[3] <= 7 and TEXEL.pack(*(v / 127 for v in codes)) == payload[offset:offset + TEXEL.size],
+            "Invalid blocked link encoding")
+    return codes[lane] | (((codes[3] >> lane) & 1) << 7)
+
+
+def inspect(folder, tile, cells, *, level=0, layer=0, sha256=None, archive_v8=False):
     require(level in (0, 1) and 0 <= layer < LAYERS, "Invalid volume level or height layer")
-    directory, depth, source = pins(folder, level)
+    directory, depth, source = pins(folder, level, archive_v8=archive_v8)
+    expected = 8 if archive_v8 else VERSION
+    coefficients = depth if archive_v8 else depth - LINK_LAYERS
     x, z = tile
     side = 32 << level
     size = side * side * depth * TEXEL.size
@@ -90,7 +106,7 @@ def inspect(folder, tile, cells, *, level=0, layer=0, sha256=None):
     body, trailer = raw[:-32], raw[-32:]
     require(len(body) == HEADER.size + size and digest(body) == trailer.hex(), "Invalid EOAV digest")
     magic, version, tx, tz, width, layers, length = HEADER.unpack_from(body)
-    require(magic == b"EOAV" and version == VERSION, f"Expected EOAV v{VERSION}, got {magic!r} v{version}")
+    require(magic == b"EOAV" and version == expected, f"Expected EOAV v{expected}, got {magic!r} v{version}")
     require((tx, tz, width, layers, length) == (x, z, side, depth, size),
             "Wrong EOAV tile, dimensions or length")
     file_hash = digest(raw)
@@ -102,21 +118,27 @@ def inspect(folder, tile, cells, *, level=0, layer=0, sha256=None):
         require(0 <= i < side and 0 <= j < side, "Cell outside tile")
         offset = HEADER.size + ((layer * side + j) * side + i) * TEXEL.size
         ground = None
-        if depth == LAYERS * 2:
-            ground = coefficient(body, offset + size // 2, True)
+        if coefficients == LAYERS * 2:
+            ground = coefficient(body, offset + LAYERS * side * side * TEXEL.size, True)
+        links = None
+        if not archive_v8:
+            link_offset = HEADER.size + (((coefficients + layer // 3) * side + j) * side + i) * TEXEL.size
+            links = blocked_links(body, link_offset, layer % 3)
         receivers.append({
             "cell": [i, j], "world_xz_m": [x * TILE_M + (i + .5) * spacing, z * TILE_M + (j + .5) * spacing],
-            "sky": coefficient(body, offset, False), "open_ground": ground,
+            "sky": coefficient(body, offset, False), "open_ground": ground, "blocked_links": links,
         })
     require(receivers, "No receiver cells")
     return {
         "source": source, "path": str(path), "sha256": file_hash, "body_sha256": trailer.hex(),
-        "version": VERSION, "tile": [x, z], "level": level, "cell_m": spacing, "layer": layer,
+        "version": version, "archive_v8": archive_v8, "tile": [x, z], "level": level, "cell_m": spacing, "layer": layer,
         "cells_per_side": side, "layers": depth, "payload_bytes": size, "file_bytes": len(raw),
         "layer_height_m": 2 * layer + 1 if layer < 16 else 35 + 6 * (layer - 16),
         "receivers": receivers,
-        "scope": "Current cached lighting inputs at cell centers. Axis shares use upload quantization before filtering. "
-                 "Residency, receiver consumption and final pixels require separate capture evidence.",
+        "scope": ("Archive v8 only. Directional links were not saved. " if archive_v8 else
+                  "Blocked links use bits 0 through 7 in row-major order from (-x,-z) to (+x,+z), skipping center. ")
+                 + "Cached axis shares use upload quantization before filtering. "
+                   "Residency, receiver consumption and final pixels require separate capture evidence.",
     }
 
 
@@ -128,9 +150,10 @@ def main(argv=None):
     cli.add_argument("--level", type=int, default=0)
     cli.add_argument("--layer", type=int, default=0)
     cli.add_argument("--sha256")
+    cli.add_argument("--archive-v8", action="store_true", help="Inspect historical v8 only, without link evidence")
     a = cli.parse_args(argv)
     try:
-        row = inspect(a.report, a.tile, a.cell, level=a.level, layer=a.layer, sha256=a.sha256)
+        row = inspect(a.report, a.tile, a.cell, level=a.level, layer=a.layer, sha256=a.sha256, archive_v8=a.archive_v8)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, struct.error) as error:
         print(f"software_wall: {error}", file=sys.stderr)
         return 2
