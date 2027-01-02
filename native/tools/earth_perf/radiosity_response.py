@@ -1,7 +1,7 @@
 """Measure native card light during holds and a recorded sun step.
 
 From native run python3 -m tools.earth_perf.radiosity_response ON --against OFF
-Use --require static or --require disoccluded for one class. The default requires all three.
+Use --require static, moving or disoccluded for one class. The default requires all three.
 Exit 1 for missing measurements and 2 for invalid inputs. No task state changes.
 """
 import argparse
@@ -240,13 +240,13 @@ def first_half(values, baseline, delta):
     return next((i for i, (x, y) in enumerate(zip(above, above[1:])) if x and y), None)
 
 
-def response(taps, edge):
+def response(taps, edge, *, moving=False):
     base, after = taps[:HOLD], taps[HOLD:]
     if base[-1]["direct"] == after[0]["direct"]:
         return None
     check(not after[0]["retained"], "Changed light retained history")
     if (any(t["direct"] != group[0]["direct"] for group in (base, after) for t in group)
-            or not all(t["retained"] and t["unchanged"] for t in base + after[1:])):
+            or (not moving and not all(t["retained"] and t["unchanged"] for t in base + after[1:]))):
         return None
     before = [t["off"] for t in base]
     tail = [t["off"] for t in after[-HOLD:]]
@@ -261,6 +261,84 @@ def response(taps, edge):
     on, off = result["on_ticks"], result["off_ticks"]
     result["extra_ticks"] = on - off if None not in (on, off) else None
     return result
+
+
+def vehicle_samples(frame):
+    """Track only published rigid surfaces. Never extrapolate an ID from a slot."""
+    result = {}
+    if frame["state"] != "recorded":
+        return result
+    for tap in frame["card_probes"]["samples"]:
+        src = tap["source"]
+        actor, matrix = src.get("actor"), src.get("rigid_transform")
+        if not actor or actor["kind"] != "vehicle" or matrix is None or not tap["integrated"]:
+            continue
+        shape = src["source"]
+        check(count(actor["id"]) and actor["id"] < 1 << 64 and count(shape.get("rigid_kind"))
+              and count(shape["model"]) and "rt_key" not in shape and tap["history"] == "uncached"
+              and tap.get("projection") is None, "Invalid or retained moving owner")
+        check(len(matrix) == 12 and all(number(x) for x in matrix), "Invalid rigid transform")
+        # Equal bases on all compared draws permit translation only. This
+        # avoids matching a second point on a rotating or deformed panel.
+        axes = [matrix[i:i+3] for i in (0, 4, 8)]
+        scale = math.hypot(*axes[0])
+        check(scale > 0 and all(math.isclose(math.hypot(*axis), scale, rel_tol=1e-5) for axis in axes)
+              and all(abs(sum(x*y for x, y in zip(a, b))) <= 1e-5*scale*scale
+                      for i, a in enumerate(axes) for b in axes[:i]), "Nonrigid basis")
+        surface = tuple(tap[k] for k in ("face", "geometry", "material", "primitive", "flags", "normal"))
+        check(all(count(k) for k in surface) and surface[0] < 6, "Invalid vehicle surface")
+        key = (actor["id"], shape["model"], shape["rigid_kind"], surface)
+        # A duplicate cannot be disambiguated by TLAS address or physical page.
+        result[key] = tap if key not in result else None
+    return result
+
+
+def moving_windows(series, reference, edge):
+    """Three recorded draws per hold. Compare residuals on the same translating panel."""
+    active, windows, events = {}, [], []
+    for tick, (a, b) in enumerate(zip(series, reference)):
+        left, right = vehicle_samples(a), vehicle_samples(b)
+        current = {}
+        for key in sorted(left.keys() & right.keys()):
+            x, y = left[key], right[key]
+            if not x or not y or any(x[k] != y[k] for k in ("position_m", "direct", "depth")):
+                continue
+            transform = x["source"]["rigid_transform"]
+            if transform != y["source"]["rigid_transform"]:
+                continue
+            center = transform[3::4]
+            local = [u-v for u, v in zip(x["position_m"], center)]
+            # Allow f32 subtraction error in city coordinates only.
+            tolerance = max(1., *(abs(c) for c in center + x["position_m"])) * 2**-21
+            basis = (tuple(v for i, v in enumerate(transform) if i % 4 != 3),
+                     a["card_probes"]["atlas"], b["card_probes"]["atlas"])
+            run = active.get(key, [])
+            if run and (basis != run[0]["basis"] or math.dist(local, run[0]["local"]) > tolerance
+                        or math.dist(center, run[-1]["center"]) <= tolerance):
+                run = []
+            run.append(dict(tick=tick, center=center, local=local, basis=basis,
+                            owner=key[0], page=x["page"], face=x["face"], direct=x["direct"],
+                            hour=a["view"]["time_of_day"], retained=False,
+                            on=radio.luma(x["indirect"]), off=radio.luma(y["indirect"])))
+            current[key] = run
+            if len(run) < HOLD:
+                continue
+            sample = run[-HOLD:]
+            surface = dict(actor=key[0], model=key[1], geometry=x["geometry"], primitive=x["primitive"],
+                           face=x["face"], local_offset_m=local)
+            if (edge is None or tick < edge) and all(
+                    v["direct"] == sample[0]["direct"] and v["hour"] == sample[0]["hour"] for v in sample):
+                windows.append(dict(**surface, start=sample[0]["tick"], end=tick,
+                                    travel_m=math.dist(sample[0]["center"], center),
+                                    on_variance=statistics.pvariance(t["on"] for t in sample),
+                                    off_variance=statistics.pvariance(t["off"] for t in sample),
+                                    residual_variance=statistics.pvariance(t["on"]-t["off"] for t in sample)))
+            if edge is not None and tick == edge + HOLD - 1 and len(run) >= HOLD * 2:
+                change = response(run[-HOLD*2:], edge, moving=True)
+                if change:
+                    events.append({**change, **surface})
+        active = current
+    return dict(steady_windows=windows, light_steps=events)
 
 
 def compare(spec, series, reference):
@@ -307,6 +385,7 @@ def compare(spec, series, reference):
     steady.sort(key=lambda w: (w["start"], w["page"]))
     return dict(name=spec["name"], draws=len(frames), unavailable=unavailable, step_tick=edge,
                 nonstatic_pairs=dynamic, stationary_windows=steady, light_steps=changes,
+                moving=moving_windows(series, reference, edge),
                 card_reveals=reveals(series, reference, frames))
 
 
@@ -331,9 +410,17 @@ def verify(on, off):
                        scope="Card projection only. A nearer hit on another owner blocks a fixed probe. "
                        "Recovery starts on the first clear draw at half the unfiltered three-draw median. "
                        "No screen-space visibility or lighting change is inferred.")
+    windows = sum(len(c["moving"]["steady_windows"]) for c in clips)
+    changed = [e for c in clips for e in c["moving"]["light_steps"]]
+    delays = sum(e["extra_ticks"] is not None for e in changed)
+    motion = dict(state="measured" if windows and delays else "incomplete" if windows or changed else "unavailable",
+                  steady_windows=windows, measured_steps=delays, censored_steps=len(changed)-delays,
+                  scope="Rigid vehicles in translation, fixed primitive and surface offset. Three consecutive "
+                  "draws per hold. Residual is filtered minus reference. Scene variation may affect both.")
+    complete = all(row["state"] == "measured" for row in (static, motion, disoccluded))
     return dict(commit=commit, executable=identity["exe_sha256"],
-                state="partial" if holds or steps or events else "unavailable", static=static,
-                moving=dict(state="unavailable", reason="No persistent actor and surface identity across poses"),
+                state="measured" if complete else "partial" if holds or steps or events or windows or changed else "unavailable",
+                static=static, moving=motion,
                 disoccluded=disoccluded,
                 clips=clips, scope="Outgoing card luminance before gathering. Variance covers retained holds of "
                 "at least three ticks, excluding any step response. It can include scene variation. "
@@ -346,7 +433,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("on", type=Path)
     parser.add_argument("--against", required=True, type=Path)
-    parser.add_argument("--require", choices=("static", "disoccluded", "all"), default="all")
+    parser.add_argument("--require", choices=("static", "moving", "disoccluded", "all"), default="all")
     args = parser.parse_args(argv)
     try:
         report = verify(args.on, args.against)

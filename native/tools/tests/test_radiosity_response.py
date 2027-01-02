@@ -149,6 +149,73 @@ class CardReveal(unittest.TestCase):
         self.assertIsNone(event["extra_ticks"])
 
 
+def vehicles():
+    on, off = clips()
+    for side, rows in enumerate((on, off)):
+        for i, row in enumerate(rows):
+            sample = tap(row)
+            # Reorder TLAS slots and physical card pages on each side.
+            x = 1000.0 + i * 0.25
+            sample.update(page=i+side, position_m=[x + .125, 2., 3.], history="uncached",
+                          source=dict(slot=i*2+side, custom=i+1, source=dict(rigid_kind=2, model=5),
+                                      actor=dict(kind="vehicle", id=0),
+                                      rigid_transform=[1.,0.,0.,x, 0.,1.,0.,0., 0.,0.,1.,0.]))
+    return on, off
+
+
+class VehicleResponse(unittest.TestCase):
+    def test_translating_panel_follows_actor_and_local_surface_through_reorder(self):
+        result = rr.compare(STEP, *vehicles())
+        self.assertFalse(result["stationary_windows"] or result["light_steps"])
+        row, = result["moving"]["steady_windows"]
+        self.assertEqual((row["actor"], row["travel_m"], row["residual_variance"]), (0, .5, 0.))
+        change, = result["moving"]["light_steps"]
+        self.assertEqual((change["on_ticks"], change["off_ticks"], change["extra_ticks"]), (None, 0, None))
+        a, b = vehicles()
+        tap(a[4])["indirect"] = [2.] * 3
+        change, = rr.compare(STEP, a, b)["moving"]["light_steps"]
+        self.assertEqual(change["extra_ticks"], 1)
+
+    def test_same_numeric_slot_or_model_does_not_establish_a_moving_surface(self):
+        for alter in (lambda t: t["source"]["actor"].update(id=3),
+                      lambda t: t["source"].update(actor=None),
+                      lambda t: t["source"].update(rigid_transform=None),
+                      lambda t: t["source"]["source"].update(model=7),
+                      lambda t: t.update(primitive=9), lambda t: t.update(integrated=False),
+                      lambda t: t["position_m"].__setitem__(0, 1001.),
+                      lambda t: t["source"]["rigid_transform"].__setitem__(slice(0, 3), [-1., 0., 0.])):
+            on, off = vehicles()
+            for rows in (on, off):
+                alter(tap(rows[1]))
+            result = rr.compare(STEP, on, off)["moving"]
+            self.assertFalse(result["light_steps"] or result["steady_windows"])
+
+    def test_static_duplicate_or_gapped_vehicle_does_not_bridge_a_step(self):
+        for missing in ("duplicate", "gap", "still", "atlas", "different"):
+            a, b = vehicles()
+            probes = a[1]["card_probes"]
+            if missing == "duplicate":
+                probes["samples"].append(deepcopy(tap(a[1])))
+            if missing == "gap":
+                a[1]["state"] = "unavailable"
+            if missing == "still":
+                for rows in (a,b):
+                    tap(rows[1]).update(deepcopy(tap(rows[0])))
+            if missing == "atlas":
+                probes["atlas"] += 1
+            if missing == "different":
+                tap(a[1])["direct"][1] += .1
+            self.assertFalse(rr.compare(STEP, a, b)["moving"]["light_steps"])
+
+    def test_moving_history_or_degenerate_transform_is_invalid(self):
+        for change in (lambda t: t.update(history="retained"),
+                       lambda t: t["source"]["rigid_transform"].__setitem__(0, 0)):
+            a, b = vehicles()
+            change(tap(a[1]))
+            with self.assertRaises(ValueError):
+                rr.compare(STEP, a, b)
+
+
 class Response(unittest.TestCase):
     def test_rising_and_falling_response_and_steady_noise_are_distinct(self):
         for direction in (-1, 1):
