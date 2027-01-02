@@ -551,24 +551,86 @@ fn pr_cut_rim(in: PrOut) {
 pub(crate) fn prop_receiver_source(opaque: &str) -> String {
     // The opaque and fading entries share the clustered lamp loop with
     // city geometry. Both hand eligible diffuse lamps to the composite.
-    let mut src = crate::rt_composite::receiver_source_with_lamps(
+    with_fade_entry(crate::rt_composite::receiver_source_with_lamps(
         opaque,
         "PrOut, @builtin(front_facing) front: bool",
         "pr_shade(in, front, false)",
         true,
-    );
-    // (`--vt-visible-feedback`) this entry is added after the receiver is finished.
+    ))
+}
+
+fn with_fade_entry(mut src: String) -> String {
+    // This entry is added after the receiver is finished. Start only the
+    // diagnostics actually installed on the shared shader, after rejection.
+    let probe = if src.contains("fn cl_start(") { "\n    cl_start(in.clip);" } else { "" };
     let begin = if src.contains("fn vt_begin(") { crate::virtual_texture::visible::BEGIN } else { "" };
     src.push_str(&format!(r#"
 @fragment
 fn prop_fade_rtg(in: PrOut, @builtin(front_facing) front: bool) -> RtgOut {{
     pr_fade_test(in);
-    rtg_init();{begin}
+    rtg_init();{begin}{probe}
     let shaded = pr_shade(in, front, false);
     return rtg_pack(shaded);
 }}
 "#));
     src
+}
+
+#[test]
+fn fading_prop_receiver_arms_the_same_probe_only_after_fade_rejection() {
+    use crate::look::{ShaderFeatures, with_shader_features};
+    use wgpu::naga::{self, Statement};
+    use crate::{pbr_pipeline as p, virtual_texture as vt};
+    let check = |restir_di: bool, pages: bool| {
+        with_shader_features(ShaderFeatures {
+            rt_gi: true,
+            rt_reflect: true,
+            rt_shadows: true,
+            restir_di,
+            path_trace: false,
+            pt_restir_di: false,
+            supermarket: false,
+            interior_pbr: false,
+            ..if pages { ShaderFeatures::ALL } else { ShaderFeatures::NONE }
+        }, || {
+            let opaque = prop_draw_source_split(&pr_types_src(), true);
+            let base = crate::rt_composite::receiver_source_with_lamps(
+                &opaque, "PrOut, @builtin(front_facing) front: bool", "pr_shade(in, front, false)", true,
+            );
+            for capture in [false, true] {
+                let source = with_fade_entry(if capture {
+                    crate::light_samples::clustered::instrument(base.clone(), 2)
+                } else {
+                    base.clone()
+                });
+                let module = naga::front::wgsl::parse_str(&source).unwrap();
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module).unwrap();
+                for name in ["fs_rtg", "prop_fade_rtg"] {
+                    let entry = module.entry_points.iter().find(|e| e.name == name).unwrap();
+                    let calls: Vec<_> = entry.function.body.iter().filter_map(|s| match s {
+                        Statement::Call { function, .. } => module.functions[*function].name.as_deref(),
+                        _ => None,
+                    }).collect();
+                    let at = |call: &str| calls.iter().position(|&f| f == call).unwrap();
+                    if name == "prop_fade_rtg" {
+                        assert!(at("pr_fade_test") < at("rtg_init"));
+                    }
+                    assert_eq!(calls.iter().filter(|&&f| f == "cl_start").count(), usize::from(capture));
+                    assert_eq!(calls.iter().filter(|&&f| f == "vt_begin").count(), usize::from(pages));
+                    if capture {
+                        assert!(at("rtg_init") < at("cl_start") && at("cl_start") < at("pr_shade"));
+                    }
+                }
+            }
+        });
+    };
+    for active in [false, true] {
+        p::with_mask(0, || check(active, false));
+        p::with_mask(p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY | p::BIT_TAG_MATERIALS, || {
+            vt::with_shared_city_test(|| vt::visible::with(true, || check(active, true)));
+        });
+    }
 }
 
 #[test]
