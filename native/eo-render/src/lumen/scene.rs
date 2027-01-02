@@ -56,7 +56,7 @@ use glam::Vec3;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
-use crate::rt_scene::lumen_evidence::{far, groom, probe};
+use crate::rt_scene::lumen_evidence::{far, groom, probe, projected};
 pub(crate) const BINDING: u32 = 21;
 // Preserve all 156 established counter offsets and the aligned header.
 pub(crate) const MODEL_START: usize = far::START + far::WORDS;
@@ -551,7 +551,7 @@ struct Pipelines {
     capture: wgpu::ComputePipeline,
     native_cache: bool,
     visibility: bool,
-    corner_bytes: u64,
+    evidence_tail_bytes: u64,
     radiosity: Option<radiosity::Pipelines>,
 }
 
@@ -606,10 +606,10 @@ impl SurfaceCache {
             capture,
             native_cache: crate::radiance_cache::native::active(),
             visibility: residency::supported(),
-            corner_bytes: if crate::rt_scene::lumen_evidence::enabled()
+            evidence_tail_bytes: if crate::rt_scene::lumen_evidence::enabled()
                 && crate::gi_contact::requested()
             {
-                crate::gi_contact::evidence::corner::BYTES
+                crate::gi_contact::evidence::corner::BYTES + projected::bytes()
             } else {
                 0
             },
@@ -631,7 +631,7 @@ impl SurfaceCache {
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Lumen card pages"),
             size: BYTES
-                + pipelines.corner_bytes
+                + pipelines.evidence_tail_bytes
                 + if pipelines.visibility {
                     residency::BYTES
                 } else {
@@ -869,10 +869,10 @@ impl SurfaceCache {
         }
         if s.observed {
             enc.clear_buffer(&self.buffer, 0, Some(COUNTER_BYTES));
-            if self.pipelines.corner_bytes > 0 {
+            if self.pipelines.evidence_tail_bytes > 0 {
                 enc.clear_buffer(
                     &self.buffer,
-                    self.buffer.size() - self.pipelines.corner_bytes,
+                    self.buffer.size() - self.pipelines.evidence_tail_bytes,
                     None,
                 );
             }
@@ -919,7 +919,7 @@ impl SurfaceCache {
     }
 
     pub(crate) fn sample_bytes(&self) -> u64 {
-        COUNTER_BYTES + self.pipelines.corner_bytes
+        COUNTER_BYTES + self.pipelines.evidence_tail_bytes
     }
 
     pub(crate) fn copy_sample(&self, enc: &mut wgpu::CommandEncoder, out: &wgpu::Buffer) -> bool {
@@ -928,7 +928,7 @@ impl SurfaceCache {
             return false;
         }
         self.copy_probes(enc, out);
-        let extra = self.pipelines.corner_bytes;
+        let extra = self.pipelines.evidence_tail_bytes;
         if extra != 0 {
             enc.copy_buffer_to_buffer(
                 &self.buffer,
@@ -955,12 +955,14 @@ impl SurfaceCache {
 
     /// Keep the still receipt bounded even when thousands of candidates overflow.
     pub(crate) fn shot_report(&self, bytes: &[u8]) -> Value {
-        if bytes.len() == self.sample_bytes() as usize && self.pipelines.corner_bytes != 0 {
+        if bytes.len() == self.sample_bytes() as usize && self.pipelines.evidence_tail_bytes != 0 {
             let (base, extra) = bytes.split_at(COUNTER_BYTES as usize);
             let mut out = self.describe(Some(base), false);
             if out["counters"]["gi_contact"].is_object() {
                 out["counters"]["gi_contact"]["corners"] =
-                    crate::gi_contact::evidence::corner::report(extra);
+                    crate::gi_contact::evidence::corner::report(
+                        &extra[extra.len() - crate::gi_contact::evidence::corner::BYTES as usize..],
+                    );
             }
             return out;
         }
@@ -1243,6 +1245,7 @@ pub(crate) fn shader(earth: String, pass: &str) -> String {
         crate::rt_match::SKIN_GEO_FIRST, crate::rt_match::CARD_BOUNDS_START
     ));
     s.push_str(&cards);
+    projected::instrument(&mut s, pass);
     s
 }
 

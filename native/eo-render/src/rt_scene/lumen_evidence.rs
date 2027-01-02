@@ -5,6 +5,7 @@ mod coverage;
 pub(crate) mod far;
 pub(crate) mod groom;
 pub(crate) mod probe;
+pub(crate) mod projected;
 pub mod live;
 pub(crate) mod front;
 mod submissions;
@@ -204,6 +205,7 @@ fn validate_copy(bytes: &[u8], pages: u32, before: Stamp, after: Stamp) -> Resul
     ensure!(bytes.len() >= COUNTER_BYTES as usize, "Incomplete Lumen readback");
     let (bytes, extra) = bytes.split_at(COUNTER_BYTES as usize);
     if !extra.is_empty() {
+        let (_, extra) = projected::split(extra)?;
         let start = 116 * 4;
         crate::gi_contact::evidence::corner::validate(
             &bytes[start..start + crate::gi_contact::evidence::WORDS * 4], extra)?;
@@ -309,6 +311,10 @@ impl<'a> Candidate<'a> {
         out["gi_card_matches"] = (words[8] - words[34]).into();
         out["gi_trace"] = self.after.unwrap().gi.into();
         out["surface_cache"] = cache.shot_report(bytes);
+        if projected::bytes() != 0 {
+            let (hit, _) = projected::split(&bytes[COUNTER_BYTES as usize..])?;
+            out["projected_height"] = projected::report(hit)?;
+        }
         if !probes.is_empty() {
             out["surface_cache"]["radiosity"]["probes"] = cache.probe_report(probes)?;
         }
