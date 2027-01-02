@@ -312,7 +312,7 @@ CARD_OWNERS = ("static", *SURFACES)
 FALLBACK_OWNERS = ("posed_people", "skinned_figures_and_groves", "other_or_invalid")
 
 
-def surface_classes(cache, counters, gi):
+def surface_classes(cache, counters, gi, directional):
     """Reconcile per-instance registration and per-lookup GPU counters separately."""
     reg, population = cache["registration_by_class"], cache["population"]
     check(set(reg) == set(CARD_OWNERS + FALLBACK_OWNERS), "Missing or unknown registration class")
@@ -358,15 +358,32 @@ def surface_classes(cache, counters, gi):
         rows.append(row)
     check(list(map(sum, zip(*rows))) == counts(counters, "valid_texels lookups matched fallback"),
           "Card class totals disagree")
-    # Matches include radiance updater rays. GI use is known for this draw
-    # only, never for an individual class or the final visible pixels.
-    matched = [k for k in SURFACES if classes[k]["matched"] and gi]
-    fallback = [k for k in SURFACES if classes[k]["fallback"]]
-    result = evidence(len(matched) == len(fallback) == len(SURFACES),
-                      "Matches include updater hits. GI is draw-wide. Leaf sides and final pixels are unresolved.",
-                      dict(registration=reg, population=population, coverage=classes),
+    owners = counters.get("lookup_owners")
+    if owners is None:
+        # Retain the old aggregate rows for inspection. Their owner cannot
+        # qualify a pose for the paired GI receiver gate.
+        matched = [k for k in SURFACES if classes[k]["matched"] and gi]
+        fallback = [k for k in SURFACES if classes[k]["fallback"]]
+        scope = "Aggregate only. Updater and GI hits are not distinguished by class."
+    else:
+        check(isinstance(owners, dict) and set(owners) == set(classes), "Missing or unknown card lookup owner")
+        updates = gathers = 0
+        for kind, row in owners.items():
+            u, m, g, h = counts(row, "updater_lookups updater_matches gi_lookups gi_matches")
+            check(m <= u and h <= g and u + g == classes[kind]["lookups"]
+                  and m + h == classes[kind]["matched"], f"Invalid {kind} card lookup partition")
+            updates += u
+            gathers += h
+        rays, misses, backfaces = counts(directional, "rays misses backfaces") if directional else (0, 0, 0)
+        check(gathers == gi and updates + misses + backfaces == rays,
+              "Card classes disagree with the GI gather or directional update")
+        matched = [k for k in SURFACES if owners[k]["gi_matches"]]
+        fallback = [k for k in SURFACES if owners[k]["gi_lookups"] > owners[k]["gi_matches"]]
+        scope = "GI gather lookups excluding the updater. Leaf sides and final visible pixels are unresolved."
+    result = evidence(len(matched) == len(fallback) == len(SURFACES), scope,
+                      dict(registration=reg, population=population, coverage=classes, lookup_owners=owners),
                       counters["fallback"])
-    result.update(matched_classes=matched, fallback_classes=fallback)
+    result.update(matched_classes=matched, fallback_classes=fallback, class_gi=owners is not None)
     if result["state"] != "measured" and counters["matched"]:
         result["state"] = "partial"
     return result
@@ -376,15 +393,16 @@ def surface_summary(poses):
     """A pose set may span a street, a person and a grove in the same run."""
     rows = [(p["name"], p["tasks"]["P-L08"]) for p in poses]
     classes = {}
+    unscoped = [name for name, row in rows if not row.get("class_gi")]
     for kind in SURFACES:
-        matches = [name for name, row in rows if kind in row.get("matched_classes", ())]
-        fallbacks = [name for name, row in rows if kind in row.get("fallback_classes", ())]
+        matches = [name for name, row in rows if row.get("class_gi") and kind in row["matched_classes"]]
+        fallbacks = [name for name, row in rows if row.get("class_gi") and kind in row["fallback_classes"]]
         classes[kind] = dict(state="measured" if matches and fallbacks else "partial",
                              matched_poses=matches, fallback_poses=fallbacks)
     missing = [k for k, v in classes.items() if v["state"] != "measured"]
     incomplete = [p["name"] for p in poses if p["state"] != "recorded"]
-    return dict(state="partial" if missing or incomplete else "measured",
-                missing=missing, unrecorded_poses=incomplete, classes=classes)
+    return dict(state="partial" if missing or incomplete or unscoped else "measured",
+                missing=missing, unrecorded_poses=incomplete, unscoped_poses=unscoped, classes=classes)
 
 
 def cards(out, sample, cache, draw, c, radio, directional, gather):
@@ -456,7 +474,7 @@ def cards(out, sample, cache, draw, c, radio, directional, gather):
     tasks["P-L15"] = contact(c.get("gi_contact"), gather)
     gi, = counts(sample, "gi_card_matches")
     check(gi + updates == hits, "GI card matches include updater hits")
-    tasks["P-L08"] = surface_classes(cache, c, gi)
+    tasks["P-L08"] = surface_classes(cache, c, gi, directional)
     out["cards"] = dict(generation=gen, pages=pages, captured_texels=valid, lookups=lookups,
                         matched=hits, updater_matches=updates, gi_gather_matches=gi, fallback=missed)
 

@@ -2,6 +2,8 @@
 //! This file owns the host interface. Source-derived sampling lives in WGSL.
 #[path = "mesh_cards.rs"]
 mod mesh_cards;
+#[path = "scene_classes.rs"]
+pub(crate) mod classes;
 #[path = "scene_multiview.rs"]
 pub(crate) mod multiview;
 #[path = "scene_card_lamps.rs"]
@@ -608,7 +610,7 @@ impl SurfaceCache {
             capture,
             native_cache: crate::radiance_cache::native::active(),
             visibility: residency::supported(),
-            evidence_tail_bytes: probe::trace::tail_bytes(),
+            evidence_tail_bytes: classes::bytes() + probe::trace::tail_bytes(),
             radiosity: radiosity::lumen_radiosity_enabled()
                 .then(|| radiosity::Pipelines::new(d, &pipeline_layout)),
         });
@@ -954,6 +956,7 @@ impl SurfaceCache {
         if bytes.len() == self.sample_bytes() as usize && self.pipelines.evidence_tail_bytes != 0 {
             let (base, extra) = bytes.split_at(COUNTER_BYTES as usize);
             let mut out = self.describe(Some(base), false);
+            let (_, extra) = classes::split(extra).expect("validated class evidence");
             let (trace, extra) = probe::trace::split(extra).expect("validated Lumen evidence");
             if !trace.is_empty() {
                 out["counters"]["probe_trace"] = probe::trace::report(trace).expect("validated probe trace");
@@ -983,7 +986,7 @@ impl SurfaceCache {
             let [hits, packed, retained, confirmed]: [u32; 4] =
                 bytemuck::pod_read_unaligned(&data[MODEL_START * 4..]);
             let mut coverage = json!({});
-            for (name, row) in ["static","rigid","skinned","leaf","posed_person","other"].into_iter().zip(data[320..392].chunks_exact(12)) {
+            for (name, row) in classes::KINDS.into_iter().zip(data[320..392].chunks_exact(12)) {
                 let [valid, lookups, matched]: [u32; 3] = bytemuck::pod_read_unaligned(row);
                 coverage[name] = json!({"captured_texels":valid,"lookups":lookups,"matched":matched,"fallback":lookups.checked_sub(matched)});
             }
@@ -1245,6 +1248,9 @@ pub(crate) fn shader(earth: String, pass: &str) -> String {
         crate::rt_match::SKIN_GEO_FIRST, crate::rt_match::CARD_BOUNDS_START
     ));
     s.push_str(&cards);
+    if native {
+        classes::instrument(&mut s);
+    }
     projected::instrument(&mut s, pass);
     s
 }

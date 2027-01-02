@@ -122,6 +122,13 @@ def frozen_surfaces(folder, enabled, crowd=("skinned",), *, glass=None):
     for i, spec in enumerate(poses):
         name, frame = spec["name"], (i + 1)*72
         sample = surfaces("rigid", "leaf") if i == 0 else surfaces(*crowd)
+        sample["radiance"].update(matched_cards=1, misses=63, backfaces=0)
+        sample["gi_card_matches"] = sample["counters"]["matched"] - 1
+        sample["counters"]["lookup_owners"] = {
+            kind: dict(updater_lookups=int(kind=="static"), updater_matches=int(kind=="static"),
+                       gi_lookups=row["lookups"]-int(kind=="static"), gi_matches=row["matched"]-int(kind=="static"))
+            for kind, row in sample["counters"]["coverage_by_class"].items()
+        }
         receipt = still(sample)
         if not enabled:
             draw = sample["submissions"]
@@ -899,6 +906,43 @@ class LumenReceipts(unittest.TestCase):
         classes["static"]["captured_texels"] += 1
         with self.assertRaisesRegex(ValueError, "leaf attribution"):
             light(still(s))
+
+    def test_gi_class_gate_rejects_radiance_only_hits_fallback_and_unscoped_archives(self):
+        with tempfile.TemporaryDirectory() as temp:
+            on, off = Path(temp) / "cards", Path(temp) / "direct"
+            frozen_surfaces(on, True)
+            frozen_surfaces(off, False)
+            path = on / "crowd.json"
+            original = verify.read(path)
+            def report(change):
+                shot = deepcopy(original)
+                sample = shot["taa"]["lumen_evidence"]
+                change(sample["surface_cache"])
+                path.write_text(json.dumps(shot))
+                return verify.verify(on, off)["surface_classes"]
+
+            # Keep aggregate hits, lookups, captures and directional totals
+            # identical, moving only the owner of one match or fallback.
+            def shift(cache, hit):
+                owners = cache["counters"]["lookup_owners"]
+                owners["static"].update(updater_lookups=0, updater_matches=0, gi_lookups=3, gi_matches=2)
+                owners["skinned"].update(updater_lookups=1, updater_matches=hit, gi_lookups=1, gi_matches=1-hit)
+                if not hit:
+                    # Keep the single directional hit on static and move only a miss.
+                    owners["static"].update(updater_lookups=1, updater_matches=1, gi_lookups=2, gi_matches=1)
+                    cache["radiance_cache"]["misses"] -= 1
+            for hit, label in ((1,"matched_poses"),(0,"fallback_poses")):
+                result = report(lambda c: shift(c, hit))
+                self.assertEqual(result["state"], "partial")
+                self.assertEqual(result["classes"]["skinned"][label], [])
+                self.assertEqual(result["missing"], ["skinned"])
+            result = report(lambda c: c["counters"].pop("lookup_owners"))
+            self.assertEqual(result["unscoped_poses"], ["crowd"])
+            self.assertEqual(result["state"], "partial")
+            with self.assertRaisesRegex(ValueError, "partition"):
+                report(lambda c: c["counters"]["lookup_owners"]["skinned"].update(gi_lookups=1))
+            with self.assertRaisesRegex(ValueError, "directional"):
+                report(lambda c: c["radiance_cache"].update(misses=0))
 
     def test_surface_coverage_requires_a_control_even_for_a_complete_single_run(self):
         with tempfile.TemporaryDirectory() as temp:

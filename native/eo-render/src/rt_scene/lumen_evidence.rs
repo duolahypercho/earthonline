@@ -9,7 +9,7 @@ pub(crate) mod projected;
 pub mod live;
 pub(crate) mod front;
 mod submissions;
-use crate::{GpuContext, Renderer, rt_gi::lumen::scene::COUNTER_BYTES};
+use crate::{GpuContext, Renderer, rt_gi::lumen::scene::{COUNTER_BYTES, classes}};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{cell::Cell, sync::OnceLock};
@@ -214,6 +214,7 @@ fn validate_card_coverage(words: &[u32; 72], extra: &[u8], pages: u32) -> Result
 fn validate_copy(bytes: &[u8], pages: u32, before: Stamp, after: Stamp) -> Result<[u32; 72]> {
     ensure!(bytes.len() >= COUNTER_BYTES as usize, "Incomplete Lumen readback");
     let (bytes, extra) = bytes.split_at(COUNTER_BYTES as usize);
+    let (_, extra) = classes::split(extra)?;
     let (trace, extra) = probe::trace::split(extra)?;
     if !trace.is_empty() {
         probe::trace::report(trace)?;
@@ -387,8 +388,13 @@ impl<'a> Candidate<'a> {
         out["gi_card_matches"] = (words[8] - words[34]).into();
         out["gi_trace"] = self.after.unwrap().gi.into();
         out["surface_cache"] = cache.shot_report(bytes);
+        let (base, extra) = bytes.split_at(COUNTER_BYTES as usize);
+        let (updater, extra) = classes::split(extra)?;
+        if !updater.is_empty() {
+            out["surface_cache"]["counters"]["lookup_owners"] = classes::report(base, updater)?;
+        }
         if projected::bytes() != 0 {
-            let (_, extra) = probe::trace::split(&bytes[COUNTER_BYTES as usize..])?;
+            let (_, extra) = probe::trace::split(extra)?;
             let (hit, _) = projected::split(extra)?;
             out["projected_height"] = projected::report(hit)?;
         }
