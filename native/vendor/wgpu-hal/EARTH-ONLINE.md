@@ -213,11 +213,7 @@ encode as written get named functions marked never to be inlined (`NOINLINE`,
 size at once, `KNOWN`, `EO_COMPILER_KNOWN=0`). On size builds alone, the
 `agent-opaque`, `agent-opaque-car-rt`, `agent-car-receiver`,
 `draw-opaque-special` and `draw-opaque-rt-special` fragments keep `look_light` out of line. This also
-respects `EO_COMPILER_NOINLINE=0`. The ordered measured strand fragment keeps
-`strand_fringe_eval` out of line so that source radiance reaches the blend
-operation through the same float boundary as a recorded texel. The check
-`nanite_tiled_curve_gameplay_tracks_motion_and_overflow_gpu` compares both
-paths at every pixel, including list overflow. The observer sees one
+respects `EO_COMPILER_NOINLINE=0`. The observer sees one
 result and the total time across all attempts. The last failure reaches the
 caller unchanged. The retry tests run with `cargo test --release -p eo-render
 --lib pipeline_threads`.

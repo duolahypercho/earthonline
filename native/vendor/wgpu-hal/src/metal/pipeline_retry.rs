@@ -50,10 +50,7 @@ const AGAIN_AT_ONCE: usize = 3;
 /// functions, the smallest set found): the same code, at the price of a call. For the
 /// fragment stage of these labels and no other. `EO_COMPILER_NOINLINE=0` leaves their text
 /// as naga wrote it.
-const NOINLINE: [(&str, &[&str]); 4] = [
-    // Keep the ordered shader's radiance computation separate from Metal's
-    // source-over epilogue, as in the replay of a stored strand texel.
-    ("hero-strands-ordered", &["strand_fringe_eval"]),
+const NOINLINE: [(&str, &[&str]); 3] = [
     ("agent-people-receiver", &["lk_shadow"]),
     ("prop-receiver-fade", &["look_light"]),
     ("city-old-light-landmark", &["look_light"]),
