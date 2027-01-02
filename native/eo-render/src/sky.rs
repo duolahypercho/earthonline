@@ -3643,10 +3643,11 @@ impl SkyGpu {
         self.clear_light_hold(queue);
     }
 
-    pub(crate) fn editor_sources(&self) -> Option<std::sync::Arc<[GpuLight]>> {
-        if self.editor_count.load(Ordering::Relaxed) == 0 { return None; }
+    pub(crate) fn local_sources(&self) -> (Option<std::sync::Arc<[GpuLight]>>, u64) {
         let state = self.state.lock().unwrap();
-        if state.opts.lights { state.editor_sources.clone() } else { None }
+        if !state.opts.lights { return (None, 0); }
+        let editor = if self.editor_count.load(Ordering::Relaxed) == 0 { None } else { state.editor_sources.clone() };
+        (editor, state.room_lights.switch_revision)
     }
 
     fn clear_light_hold(&self, queue: &wgpu::Queue) {

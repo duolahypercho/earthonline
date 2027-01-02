@@ -22,7 +22,7 @@
 //! `radiance_cache_sample.wgsl` — never bound to city/prop/agent fragment
 //! pipelines so Apple Metal fragment buffer limits remain untouched.
 
-use crate::rt_gi::lumen::hit_cache::{self, EditorSources};
+use crate::rt_gi::lumen::hit_cache::{self, LocalSources};
 use crate::rt_scene::RtScene;
 use glam::{Quat, Vec3};
 use std::collections::VecDeque;
@@ -149,6 +149,7 @@ mod motion_tests {
     fn runtime() -> RcRuntimeState {
         RcRuntimeState {
             native: Some(Box::default()),
+            room_revision: None,
             far_bounds: [0.; 2],
             motion: MotionRefresh::for_launch(&[MOTION_REFRESH_SWITCHES[0].into()]),
             scheduler: ProbeScheduler::new(),
@@ -165,8 +166,12 @@ mod motion_tests {
         update_editor(state, scene, power, None)
     }
 
-    fn update_editor(state: &mut RcRuntimeState, scene: (u64, u64, u64), power: bool, editor: EditorSources) -> bool {
-        let revalidate = state.observe_source(scene, Some(power), None, editor);
+    fn update_editor(state: &mut RcRuntimeState, scene: (u64, u64, u64), power: bool, editor: hit_cache::EditorSources) -> bool {
+        update_sources(state, scene, power, LocalSources { editor, room: 0 })
+    }
+
+    fn update_sources(state: &mut RcRuntimeState, scene: (u64, u64, u64), power: bool, sources: LocalSources) -> bool {
+        let revalidate = state.observe_source(scene, Some(power), None, sources);
         let grid = state.native.as_mut().unwrap();
         state.motion.schedule(grid, Vec3::ZERO, MAX_ACTIVE_PROBES,
             &mut state.scratch_resets, &mut state.scratch_updates);
@@ -278,13 +283,36 @@ mod motion_tests {
     }
 
     #[test]
+    fn lumen_radiance_cache_room_switch_clears_after_idle_then_retains() {
+        let mut state = runtime();
+        state.native.as_mut().unwrap().source.local = true;
+        let room = |revision| LocalSources { room: revision, editor: None };
+        assert!(!update_sources(&mut state, (1, 1, 0), true, room(3)));
+        assert!(update_sources(&mut state, (1, 2, 0), true, room(3)));
+        assert!(state.scratch_resets.is_empty());
+        // Two switches while idle. A new build on the same static scene
+        // would usually request motion revalidation and retain old light.
+        assert!(!update_sources(&mut state, (1, 3, 0), true, room(5)));
+        let grid = state.native.as_ref().unwrap();
+        assert_eq!(grid.source.reset_reason, Some("room lights changed"));
+        assert_eq!((state.scratch_resets.len(), state.motion.cells), (TOTAL_PROBES, 0));
+        assert!(update_sources(&mut state, (1, 4, 0), true, room(5)));
+        assert!(state.scratch_resets.is_empty());
+        assert_eq!(state.native.as_ref().unwrap().resets, 1);
+        state.invalidate("world reset");
+        assert!(!update_sources(&mut state, (2, 1, 0), true, room(6)));
+        assert_eq!(state.native.as_ref().unwrap().source.reset_reason, Some("world reset"));
+    }
+
+    #[test]
     fn lumen_radiance_cache_editor_lamps_leave_the_ordinary_cache_alone() {
         use crate::sky::GpuLight;
         let mut state = runtime();
         state.native = None;
         let lamp = GpuLight { intensity: 200., ..Default::default() };
         for sources in [None, GpuLight::editor_sources(vec![lamp]), None] {
-            assert!(!state.observe_source((1, 1, 0), Some(true), None, sources));
+            let next = LocalSources { editor: sources, room: 1 };
+            assert!(!state.observe_source((1, 1, 0), Some(true), None, next));
             assert_eq!(state.converge_frames, 0);
             assert!(state.native.is_none());
         }
@@ -1466,6 +1494,7 @@ fn create_atlas(device: &wgpu::Device, label: &str, width: u32, height: u32, lay
 struct RcRuntimeState {
     motion: MotionRefresh,
     native: Option<Box<placement::Clipmaps>>,
+    room_revision: Option<u64>,
     far_bounds: [f32; 2],
     scheduler: ProbeScheduler,
     adaptive: AdaptiveConvergence,
@@ -1490,6 +1519,7 @@ impl RcRuntimeState {
     }
 
     fn invalidate(&mut self, reason: &'static str) {
+        self.room_revision = None;
         if let Some(grid) = &mut self.native {
             grid.source.forget_source();
         }
@@ -1498,10 +1528,17 @@ impl RcRuntimeState {
 
     fn observe_source(
         &mut self, generation: (u64, u64, u64), lights: Option<bool>,
-        lighting: Option<LightingSnapshot>, editor: EditorSources,
+        lighting: Option<LightingSnapshot>, sources: LocalSources,
     ) -> bool {
-        let Some(grid) = &mut self.native else { return false };
-        match grid.source.change(generation, lights, lighting, editor) {
+        if self.native.is_none() { return false; }
+        // Idle probe frames do not consume the switch. A geometry-only
+        // motion check cannot reject light held on an unchanged wall.
+        if self.room_revision.is_some_and(|old| old != sources.room) {
+            self.invalidate("room lights changed");
+        }
+        self.room_revision = Some(sources.room);
+        let grid = self.native.as_mut().unwrap();
+        match grid.source.change(generation, lights, lighting, sources.editor) {
             native::Action::CheckMotion => true,
             native::Action::Reuse => false,
             native::Action::Reset(reason) => {
@@ -1931,6 +1968,7 @@ impl RadianceCache {
             pipe_commit_vis,
             state: Mutex::new(RcRuntimeState {
                 native: native.then(|| Box::new(placement::Clipmaps::default())),
+                room_revision: None,
                 far_bounds: [0.; 2],
                 motion: MotionRefresh::for_launch(crate::rt_gi::process_args()),
                 scheduler: ProbeScheduler::new(),
@@ -1996,10 +2034,10 @@ impl RadianceCache {
         underground: bool,
         frame_idx: u32,
     ) {
-        let editor = if self.lumen_radiance_cache_active() {
-            hit_cache::editor_sources(look, rt_scene.regional)
-        } else { None };
-        self.encode_observed_with_look(queue, enc, camera_pos, rt_scene, look, underground, frame_idx, editor, None);
+        let sources = if self.lumen_radiance_cache_active() {
+            hit_cache::local_sources(look, rt_scene.regional)
+        } else { LocalSources::default() };
+        self.encode_observed_with_look(queue, enc, camera_pos, rt_scene, look, underground, frame_idx, sources, None);
     }
 
     pub(crate) fn encode_observed_with_look(
@@ -2011,13 +2049,13 @@ impl RadianceCache {
         look: &crate::look::LookGpu,
         underground: bool,
         frame_idx: u32,
-        editor: EditorSources,
+        sources: LocalSources,
         probe_ts: crate::lighting::Ts<'_>,
     ) {
         let snap = LightingSnapshot::from_look(look, camera_pos, underground);
         native::FRAME_S.store((look.sky.frame_dt() as f32).to_bits(), std::sync::atomic::Ordering::Relaxed);
         let lights = self.lumen_radiance_cache_active().then(|| look.sky.options().lights);
-        self.encode_observed(queue, enc, camera_pos, rt_scene, frame_idx, Some(snap), None, lights, editor, probe_ts);
+        self.encode_observed(queue, enc, camera_pos, rt_scene, frame_idx, Some(snap), None, lights, sources, probe_ts);
     }
 
     /// Interior-mutable entry point accepting an explicit [`LightingSnapshot`].
@@ -2057,7 +2095,7 @@ impl RadianceCache {
         lighting: Option<LightingSnapshot>,
         ts: Option<(&wgpu::QuerySet, u32)>,
     ) {
-        self.encode_observed(queue, enc, camera_pos, rt_scene, frame_idx, lighting, ts, None, None, None);
+        self.encode_observed(queue, enc, camera_pos, rt_scene, frame_idx, lighting, ts, None, LocalSources::default(), None);
     }
 
     fn encode_observed(
@@ -2070,7 +2108,7 @@ impl RadianceCache {
         lighting: Option<LightingSnapshot>,
         ts: Option<(&wgpu::QuerySet, u32)>,
         lights: Option<bool>,
-        editor: EditorSources,
+        sources: LocalSources,
         probe_ts: crate::lighting::Ts<'_>,
     ) {
         let t0 = std::time::Instant::now();
@@ -2113,7 +2151,7 @@ impl RadianceCache {
         st.changed.append(&mut changed);
         st.changed.truncate(64);
         let before = st.native.as_ref().map_or(0, |g| g.source.local_changes);
-        let revalidate = st.observe_source(generation, lights, lighting, editor);
+        let revalidate = st.observe_source(generation, lights, lighting, sources);
         let changed_now = st.native.as_ref().is_some_and(|g| g.source.local_changes > before);
         let mut boxes = if changed_now { std::mem::take(&mut st.changed) } else { Vec::new() };
         if let Some(grid) = &mut st.native
@@ -2127,7 +2165,7 @@ impl RadianceCache {
         let rays_per_probe = if st.native.is_some() {
             MAX_RAYS_PER_PROBE
         } else { self.config.rays_per_probe.clamp(8, MAX_RAYS_PER_PROBE) };
-        let RcRuntimeState { scheduler, adaptive, scratch_resets, scratch_updates, stats, converge_frames, native, motion, changed: _, far_bounds: _ } = &mut *st;
+        let RcRuntimeState { scheduler, adaptive, scratch_resets, scratch_updates, stats, converge_frames, native, motion, changed: _, far_bounds: _, room_revision: _ } = &mut *st;
         let adaptive_step = match lighting {
             Some(snap) => adaptive.step(snap, self.config.hysteresis, self.config.adaptive_convergence),
             None => adaptive.step_camera_only(camera_pos, self.config.hysteresis, self.config.adaptive_convergence),

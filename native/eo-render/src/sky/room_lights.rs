@@ -40,6 +40,12 @@ impl<T> Slots<T> {
 #[derive(Default)]
 pub(super) struct RoomLights {
     pub(super) points: Arc<Vec<LampPoint>>,
+    // The interactive patch is replayed in fixture order after a streamed
+    // rebuild, sometimes at a different buffer offset. Only compare power
+    // to the last visible patch in that case, never to a transient base.
+    replay: bool,
+    fixtures: Vec<([f32; 3], u32, bool)>,
+    pub(super) switch_revision: u64,
     white: Slots<RoomLamp>,
     mapped: Slots<GpuShopLight>,
     garages: BTreeSet<u32>,
@@ -68,6 +74,7 @@ impl RoomLights {
     }
 
     pub(super) fn replace(&mut self, lights: &[GpuShopLight], source: bool) {
+        self.replay = true;
         self.points = Arc::new(lights.iter().map(LampPoint::of).collect());
         self.white = Slots::default();
         self.mapped = Slots::default();
@@ -79,13 +86,32 @@ impl RoomLights {
     /// it with a transient empty gather, which still merits a one-frame hold.
     pub(super) fn patch(&mut self, first: u32, lights: &[GpuShopLight], source: bool) -> bool {
         let mut retired = false;
-        for (i, light) in (first as usize..).zip(lights) {
+        let mut switched = false;
+        for (slot, light) in lights.iter().enumerate() {
+            let i = first as usize + slot;
             let new = LampPoint::of(light);
             let old = self.points[i];
+            let powered = new.output > 0. && new.range > 0.;
+            let was = match self.fixtures.get(slot) {
+                Some(&(pos, kind, on)) if self.replay && pos == light.pos && kind == light.kind => on,
+                _ => old.output > 0. && old.range > 0.,
+            };
+            switched |= was != powered;
+            retired |= was && !powered;
+            let fixture = (light.pos, light.kind, powered);
+            if let Some(previous) = self.fixtures.get_mut(slot) {
+                *previous = fixture;
+            } else {
+                self.fixtures.push(fixture);
+            }
             if new.output != old.output || new.pos != old.pos || new.range != old.range {
-                retired |= old.output > 0. && old.range > 0. && (new.output <= 0. || new.range <= 0.);
                 Arc::make_mut(&mut self.points)[i] = new;
             }
+        }
+        self.replay = false;
+        self.fixtures.truncate(lights.len());
+        if switched {
+            self.switch_revision = self.switch_revision.wrapping_add(1);
         }
         self.update(first, lights, source, false);
         retired
@@ -174,6 +200,40 @@ mod tests {
         room.shadows.as_mut().unwrap().live = true;
         assert!(!room.patch(0, &[lamp(390., [1.; 3])], true));
         assert!(room.shadows.as_ref().unwrap().live);
+    }
+
+    #[test]
+    fn room_switches_follow_the_live_patch_across_streaming_and_flicker() {
+        let mut room = RoomLights::default();
+        let on = lamp(420., [1.; 3]);
+        let off = lamp(0., [1.; 3]);
+        room.replace(&[on, off], true);
+        assert!(!room.patch(0, &[on, off], true));
+        assert_eq!(room.switch_revision, 0);
+        // Switch two coincident fixtures in opposite directions. The net
+        // output stays unchanged, but their actual ownership has changed.
+        assert!(room.patch(0, &[off, on], true));
+        assert_eq!(room.switch_revision, 1);
+        for cd in [390., 465., 340.] {
+            let moving = GpuShopLight {
+                pos: [cd, 0., 1.],
+                ..on
+            };
+            room.replace(&[moving, on, off], true);
+            assert!(!room.patch(1, &[off, lamp(cd, [1.; 3])], true));
+            assert_eq!(room.switch_revision, 1);
+        }
+        // Restoring the initial power after another rebase is still an
+        // edit, even though it now exactly matches the uploaded base.
+        room.replace(&[on, off], true);
+        assert!(room.patch(0, &[on, off], true));
+        assert_eq!(room.switch_revision, 2);
+        assert!(!room.patch(0, &[on, off], true));
+        assert_eq!(room.switch_revision, 2);
+        let mut first = RoomLights::default();
+        first.replace(&[on], true);
+        assert!(first.patch(0, &[off], true));
+        assert_eq!(first.switch_revision, 1);
     }
 
     #[test]

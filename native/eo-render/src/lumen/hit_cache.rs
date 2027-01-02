@@ -402,9 +402,17 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
 
 pub(crate) type EditorSources = Option<Arc<[crate::sky::GpuLight]>>;
 
+#[derive(Clone, Default)]
+pub(crate) struct LocalSources {
+    pub(crate) editor: EditorSources,
+    pub(crate) room: u64,
+}
+
 /// Only city lamps enabled on secondary rays can contribute to these caches.
-pub(crate) fn editor_sources(look: &crate::look::LookGpu, regional: bool) -> EditorSources {
-    if !regional && look.options.rt_local_lights { look.sky.editor_sources() } else { None }
+pub(crate) fn local_sources(look: &crate::look::LookGpu, regional: bool) -> LocalSources {
+    if regional || !look.options.rt_local_lights { return LocalSources::default(); }
+    let (editor, room) = look.sky.local_sources();
+    LocalSources { editor, room }
 }
 
 /// Each cache remembers its last update independently. A skipped update must
@@ -425,6 +433,8 @@ impl EditorHistory {
 struct World {
     owner: Option<u64>,
     editor: EditorHistory,
+    room_revision: u64,
+    room_cleared: bool,
     editor_cleared: bool,
     editor_resets: u64,
     last_editor_reset: Option<WorldFrame>,
@@ -463,18 +473,28 @@ impl CellReads {
 }
 
 impl World {
-    fn change_editor(&mut self, next: EditorSources) -> bool {
-        if !self.editor.change(next) || self.current.generation == 0 || self.editor_cleared { return false; }
-        self.editor_cleared = true;
+    fn cleared(&self) -> bool {
+        self.editor_cleared || self.room_cleared
+    }
+
+    fn change_lights(&mut self, next: LocalSources) -> bool {
+        let edited = self.editor.change(next.editor);
+        let switched = std::mem::replace(&mut self.room_revision, next.room) != next.room;
+        if !(edited || switched) || self.current.generation == 0 { return false; }
+        let cleared = self.cleared();
+        self.editor_cleared |= edited;
+        self.room_cleared |= switched;
         self.written = false;
         self.reads = [None; 2];
-        true
+        !cleared
     }
 
     fn begin(&mut self, previous: u32, frame: u32, owner: Option<u64>) -> Option<&'static str> {
         let edited = std::mem::take(&mut self.editor_cleared);
+        let switched = std::mem::take(&mut self.room_cleared);
         self.reset = if frame == 1 { Some("first frame") }
             else if edited { Some("editor lights changed") }
+            else if switched { Some("room lights changed") }
             else if previous.wrapping_add(1) != frame { Some("frame gap") }
             else if owner != self.owner { Some("static scene changed") }
             else { None };
@@ -491,7 +511,7 @@ impl World {
     }
 
     fn observe(&mut self, index: usize, source: WorldFrame, words: [u32; 6]) -> Option<[u32; 2]> {
-        if self.editor_cleared || source.generation != self.current.generation || self.current.frame.wrapping_sub(source.frame) > 4 {
+        if self.cleared() || source.generation != self.current.generation || self.current.frame.wrapping_sub(source.frame) > 4 {
             return None;
         }
         let [hits, misses, stamp, writers, shared, retained] = words;
@@ -640,8 +660,13 @@ impl Cells {
         enc.clear_buffer(&self.cells, 0, None);
     }
 
-    pub(crate) fn editor_sources(&self, enc: &mut wgpu::CommandEncoder, next: EditorSources) {
-        if self.world.lock().unwrap().change_editor(next) {
+    #[cfg(test)]
+    pub(crate) fn editor_sources(&self, enc: &mut wgpu::CommandEncoder, editor: EditorSources) {
+        self.local_sources(enc, LocalSources { editor, room: 0 });
+    }
+
+    pub(crate) fn local_sources(&self, enc: &mut wgpu::CommandEncoder, next: LocalSources) {
+        if self.world.lock().unwrap().change_lights(next) {
             self.begun.store(false, Ordering::Relaxed);
             self.clear_answers(enc);
         }
@@ -651,7 +676,7 @@ impl Cells {
         enc.clear_buffer(&self.claims, 0, None);
         let previous = self.last.swap(frame, Ordering::Relaxed);
         let mut world = self.world.lock().unwrap();
-        let cleared = world.editor_cleared;
+        let cleared = world.cleared();
         let reset = world.begin(previous, frame, owner);
         drop(world);
         if let Some(reason) = reset {
@@ -965,6 +990,30 @@ pub(crate) fn with_test_mode<R>(mode: TestMode, body: impl FnOnce() -> R) -> R {
 }
 
 #[test]
+fn lumen_world_cache_room_switch_rejects_held_hits_before_gather() {
+    let mut world = World::default();
+    let room = |revision| LocalSources { room: revision, editor: None };
+    assert!(!world.change_lights(room(3)));
+    assert_eq!(world.begin(0, 1, Some(7)), Some("first frame"));
+    world.submitted();
+    let old = world.current;
+    let answer = [2, 4, 2, 1, 0, 1];
+    assert_eq!(world.observe(0, old, answer), Some([2, 4]));
+    assert!(world.change_lights(room(4)));
+    assert!(!world.written && world.reads.iter().all(Option::is_none));
+    assert_eq!(world.observe(0, old, answer), None);
+    // A skipped gather and another switch need only one physical clear.
+    assert!(!world.change_lights(room(5)));
+    assert_eq!(world.begin(1, 2, Some(7)), Some("room lights changed"));
+    assert_eq!(world.current.generation, old.generation + 1);
+    assert_eq!(world.observe(0, old, answer), None);
+    assert_eq!(world.editor_resets, 0);
+    assert!(world.last_editor_reset.is_none());
+    assert!(!world.change_lights(room(5)));
+    assert_eq!(world.begin(2, 3, Some(7)), None);
+}
+
+#[test]
 fn lumen_world_cache_tracks_effective_editor_lights_and_rejects_late_answers() {
     use crate::sky::GpuLight;
     let source = GpuLight {
@@ -977,7 +1026,9 @@ fn lumen_world_cache_tracks_effective_editor_lights_and_rejects_late_answers() {
     let tinted = GpuLight { color: [0.3, 0.5, 1.], ..dimmed };
     let ranged = GpuLight { range: 4., ..tinted };
     let mut world = World::default();
-    let edit = |world: &mut World, lights| world.change_editor(GpuLight::editor_sources(lights));
+    let edit = |world: &mut World, lights| world.change_lights(LocalSources {
+        editor: GpuLight::editor_sources(lights), room: 0,
+    });
     assert!(!edit(&mut world, vec![off]));
     assert!(!edit(&mut world, vec![source]));
     assert_eq!(world.begin(0, 1, Some(7)), Some("first frame"));
