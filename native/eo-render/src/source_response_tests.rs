@@ -825,13 +825,13 @@ const LK_LAMP_MAP_SIZE = 3072.;
 const EO_LIGHT_ENV_ACTIVE = false;
 const EO_LIGHT_LOCAL_GAIN = 1.;
 // (zero, a private's default, is neutral: `more.w` 0 reads as a gain of 1, no deck lamps)
-struct Sky { flags: vec4u, eye: vec4f, cam_fwd: vec4f, cluster: vec4f, spare: vec4f, more: vec4f, lamps: vec4f, cloud3: vec4f, fog2: vec4f }
+struct Sky { flags: vec4u, eye: vec4f, cam_fwd: vec4f, cluster: vec4f, spare: vec4f, more: vec4f, lamps: vec4f, cloud3: vec4f, fog2: vec4f, extra: vec4f, atmo: vec4f }
 struct Frame { copy_step: vec4f }
 struct Material { albedo: vec3f }
-struct ReceiverLight { kind: u32, pad: f32 }
+struct ReceiverLight { kind: u32, pad: f32, dir: vec3f, size: f32, cos_outer: f32, cos_inner: f32 }
 var<private> skyu: Sky;
 struct Look { sun: vec4f }
-var<private> look: Look; // zero, and lamps.x 0: the dusk share is 1
+var<private> look: Look;
 var<private> frame: Frame;
 var<private> sky_street_pool: vec4f;
 fn lk_lamp_texel(uv: vec2f) -> f32 { return lk_lamp_channel(vec2f(1.,0.), skyu.flags.x); }
@@ -840,6 +840,8 @@ fn lk_lamp_texel(uv: vec2f) -> f32 { return lk_lamp_channel(vec2f(1.,0.), skyu.f
         src.push_str(light_function(crate::wgsl!("sky_common.wgsl"), name));
         src.push(char::from(10));
     }
+    let (_, road) = local.split_once("// shared road angle begin").unwrap();
+    src += road.split_once("// shared road angle end").unwrap().0;
     // (`--city-lights`, off as a run without it) what `lk_far_street_light` names
     // beside its functions: the switch, the streets' lux and the arterials.
     let constant = |name: &str| {
@@ -872,22 +874,47 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     if (id.y == 1u) { frame.copy_step.z = 1.; }
     if (id.y == 2u || id.y == 4u) { skyu.flags.x = LU_BIT; }
     if (id.y == 3u) { skyu.spare.w = 0.; }
+    // The first ten rows use unit light at nadir. Off-axis rows cross
+    // the four lamp shapes with three optics weights and three atlas tags.
+    let oblique = id.y >= 10u;
+    let sample_id = max(id.y, 10u) - 10u;
+    let form = sample_id % 4u;
+    let tag = array<f32,10>(.25,.25,.25,.25,.25,-.75,1.25,0.,-1.,1.);
+    let pad = select(tag[min(id.y,9u)], array<f32,3>(-.75,1.25,1.)[sample_id / 12u], oblique);
+    skyu.lamps.x = select(0., .5 * f32((sample_id / 4u) % 3u), oblique);
+    skyu.atmo.y = -.2;
+    look.sun.y = skyu.atmo.y;
     let s = Material(vec3f(1.));
     let emission = lk_far_street_light(vec3f(0.,0.,z), skyu.eye.xyz);
-    var shape = select(1.,0.,z > skyu.cluster.y || id.y == 1u || id.y == 2u);
+    let l = select(vec3f(0.,1.,0.), vec3f(sqrt(.4375),.75,0.), oblique);
+    let axis = select(vec3f(0.,-1.,0.), -l, form == 3u);
+    let kind = select(0u, 3u, select(id.y >= 5u, form != 0u, oblique));
+    let li = ReceiverLight(kind, pad, axis, select(0., 2., form >= 2u), .625, .875);
+    let ca = dot(-l, li.dir);
+    let cine = false;
+    var shape = 1.;
 "#;
-    // Use the complete live guards for both batwing and virtual spot,
-    // including an unassigned shadow, a shadow slot and unrelated spots.
-    src += r#"
-    let tag = array<f32,10>(.25,.25,.25,.25,.25,-.75,1.25,0.,-1.,1.);
-    let li = ReceiverLight(select(0u, 3u, id.y >= 5u), tag[id.y]);
-"#;
-    let guards: Vec<_> = local.lines().filter(|l| l.contains("shape *= 1. - sky_street_pool.w;")).collect();
-    assert_eq!(guards.len(), if enabled { 2 } else { 0 });
-    if enabled {
-        src += &format!("    if (li.kind == 0u) {{ {} }} else {{ {} }}\n", guards[0], guards[1]);
+    // Exercise each actual shape gate, omitting the unrelated headlamp
+    // branch. The lifted spot applies its share inside both optics lobes.
+    let receiver = light_function(&local, "sky_local_lights_ao");
+    let cobra = &receiver[receiver.find("if (li.kind == 0u) {").unwrap()..];
+    let cobra = cobra.split_once("} else if (li.kind == 1u) {").unwrap().0;
+    let spots = &receiver[receiver.find("} else if (li.kind >= 2u) {").unwrap()..];
+    let spots = spots.split_once("if (SF_CAR_LAMPS").unwrap().0;
+    let gates = [
+        (cobra, "if (fract(li.pad) == 0.25) { shape *= 1. - sky_street_pool.w; }"),
+        (spots, "if (fract(li.pad) == 0.25) { share = 1. - sky_street_pool.w; }"),
+    ];
+    assert_eq!(local.matches("1. - sky_street_pool.w").count(), if enabled { 2 } else { 0 });
+    for (branch, guard) in gates {
+        assert_eq!(branch.matches(guard).count(), usize::from(enabled));
+        src += branch;
     }
-    src += "    var local_lit = vec3f(shape);\n";
+    src += r#"
+    }
+    if (z > skyu.cluster.y || id.y == 1u || id.y == 2u) { shape = 0.; }
+    var local_lit = vec3f(shape);
+"#;
     let add = city.lines().find(|s| s.trim() == "local_lit += sky_street_pool.rgb * s.albedo;");
     assert_eq!(add.is_some(), enabled);
     if let Some(value) = add { src += value; src += "\n"; }
@@ -903,7 +930,35 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 #[test]
 fn source_response_gpu_street_pool_handoff_weights() {
     for on in [false, true] {
-        let Some(rows) = read_grid(source_pool_fixture(on), 33, 10) else { return };
+        let Some(rows) = read_grid(source_pool_fixture(on), 33, 10 + 3 * 3 * 4) else { return };
+        let (rows, oblique) = rows.split_at(10 * 33);
+        assert_eq!(oblique.len(), 3 * 3 * 4 * 33);
+        for (i, row) in oblique.iter().enumerate() {
+            let lamp = i / 33;
+            let optics = ((lamp / 4) % 3) as f32 * 0.5;
+            let tagged = lamp / 12 != 2;
+            // At cos(theta)=.75 the cone is half open, the batwing gain
+            // is 1 + 1.5 * (1 - .75^2). The tilted spot is on its own axis.
+            let batwing = 1.65625;
+            let direct = match lamp % 4 {
+                0 => batwing * (0.5 + 0.5 * optics), // cobra
+                1 => 0.5, // ordinary spot, no optics
+                2 => 0.5 + (batwing - 0.5) * optics, // lifted road spot
+                _ => 1., // lifted but tilted away from vertical
+            };
+            let start = if on { 4. } else { 12. };
+            let t = (((i % 33) as f32 - start) / 16.).clamp(0., 1.);
+            let w = t * t * (3. - 2. * t);
+            let share = if on && tagged { 1. - w } else { 1. };
+            let near = if i % 33 <= 20 { direct * share } else { 0. };
+            let pool = if on { w } else { 0. };
+            let emission = if on { 0. } else { w };
+            let expected = [near + w, emission, near, pool, pool, pool, pool];
+            for (channel, want) in expected.into_iter().enumerate() {
+                assert!((row[channel] - want).abs() < 1e-6,
+                    "source={on} lamp {lamp}, depth {}, channel {channel}: {row:?} vs {want}", row[7]);
+            }
+        }
         eprintln!("source={on} at 300m {:?} after {:?}",rows[20],rows[21]);
         if !on {
             assert!((rows[20][0]-1.5).abs() < 1e-6);
