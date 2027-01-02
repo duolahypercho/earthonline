@@ -39,24 +39,32 @@ def local_shadow_camera(initial, request, status):
 
 def settled_shadow_camera(initial, status):
     """The F5 mode changes before the chase-to-eye blend has finished."""
+    return settled_camera(initial, status, atlas=True)
+
+
+def settled_camera(initial, status, *, atlas=False):
+    """Ground contact and the chase camera can settle after play becomes editable."""
     revision = presented(initial)
     previous, matching = None, 0
     frame = initial["presented_frame"]
     for _ in range(64):
         current = status()
         presented(current, revision)
-        if current.get("player", {}).get("first_person") is not True:
+        if atlas and current.get("player", {}).get("first_person") is not True:
             raise ValueError("Atlas camera left first-person play")
         if current["presented_frame"] <= frame:
             continue
         frame = current["presented_frame"]
         camera = current["camera"]
-        pose = (camera["eye_m"], camera["forward"], camera["fov_y_deg"], current["placement_m"])
+        player = current.get("player", {})
+        pose = (camera["eye_m"], camera["forward"], camera["fov_y_deg"], current["placement_m"],
+                player.get("feet"), player.get("first_person"))
         matching = matching + 1 if pose == previous else 1
         if matching >= 3:
             return current
         previous = pose
-    raise ValueError("Atlas camera did not settle before the baseline")
+    label = "Atlas" if atlas else "Play"
+    raise ValueError(f"{label} camera did not settle before the baseline")
 
 
 def local_shadow_frame(reply):
@@ -260,6 +268,8 @@ def inspect(live, report):
         initial = settled_shadow_camera(local_shadow_camera(initial, request, status), status)
         release.save_json(report / "atlas-camera.json", {k: initial[k] for k in
                           ("revision", "presented_frame", "camera", "placement_m")})
+    else:
+        initial = settled_camera(initial, status)
     rev = initial["revision"]
     before = initial["values"]
     if any(before.get(k) is not None for k in ("panel", "object.inspection", "light.inspection")):

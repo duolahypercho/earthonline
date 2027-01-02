@@ -150,6 +150,23 @@ class EditorProofTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "never presented"):
             switch(initial, request, lambda: initial)
 
+    def test_ordinary_editor_waits_for_ground_contact_without_moving_the_camera(self):
+        def state(frame, y=76.155754, feet=74.5):
+            return dict(revision="play-1", presented_revision="play-1", presented_frame=frame,
+                        player=dict(first_person=False, feet=[2., feet, 4.]), placement_m=[2., 3., 4.],
+                        camera=dict(eye_m=[2., y, 4.], forward=[1., 0., 0.], fov_y_deg=50.))
+
+        initial = state(100, 76.157478)
+        stable = state(106)
+        snapshots = iter([state(101, 76.157478), state(102, feet=74.6), state(103, feet=74.6),
+                          state(104), state(104), state(105), stable])
+        self.assertIs(editor_proof.settled_camera(initial, lambda: next(snapshots)), stable)
+        with self.assertRaisesRegex(ValueError, "did not settle"):
+            editor_proof.settled_camera(initial, lambda: initial)
+        with self.assertRaisesRegex(ValueError, "revision"):
+            editor_proof.settled_camera(initial, lambda: dict(stable, revision="play-2",
+                                                             presented_revision="play-2"))
+
     def test_shadow_baseline_waits_for_pose_lens_and_placement_after_f5(self):
         from unittest.mock import Mock
 
