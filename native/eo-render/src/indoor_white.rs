@@ -47,7 +47,7 @@ pub fn lamps_colour(lamps: &[([f32; 3], [f32; 3], f32)], eye: [f32; 3], inside: 
     let mut sums = [[0.0f32; 4]; 2];
     for &(pos, colour, candela) in lamps {
         let d2: f32 = (0..3).map(|i| (pos[i] - eye[i]).powi(2)).sum();
-        if candela <= 0.0 || d2 > LAMP_REACH_M * LAMP_REACH_M {
+        if candela <= 0.0 || d2 > LAMP_REACH_M * LAMP_REACH_M || !colour.iter().any(|&c| c > 0.) {
             continue;
         }
         let w = candela / (d2 + 1.0);
@@ -58,13 +58,17 @@ pub fn lamps_colour(lamps: &[([f32; 3], [f32; 3], f32)], eye: [f32; 3], inside: 
         s[3] += w;
     }
     let s = if sums[1][3] > 0.0 { sums[1] } else { sums[0] };
-    (s[3] > 0.0 && s[0] > 0.0).then(|| [s[0] / s[3], s[1] / s[3], s[2] / s[3]])
+    (s[3] > 0.0).then(|| [s[0] / s[3], s[1] / s[3], s[2] / s[3]])
 }
 
 /// The balance toward lamps of this colour: green's and blue's gains over red's (the display pass
 /// holds the luminance). `NIGHT_DEGREE` of the cast, ten to one at most. Paint is not read.
 pub fn lamp_balance(lamp: [f32; 3]) -> [f32; 2] {
-    let gain = |c: f32| (lamp[0] / c.max(lamp[0] * 0.1)).powf(NIGHT_DEGREE as f32);
+    // Keep the measured colour intact. A saturated lamp can have no red
+    // reference, so bound the adaptation relative to its strongest channel.
+    let floor = lamp[0].max(lamp[1]).max(lamp[2]) * 0.1;
+    if floor <= 0.0 { return [0.; 2]; }
+    let gain = |c: f32| (lamp[0].max(floor) / c.max(floor)).powf(NIGHT_DEGREE as f32);
     [gain(lamp[1]), gain(lamp[2])]
 }
 
@@ -89,6 +93,23 @@ mod tests {
     fn the_switch_is_opt_in_and_the_last_one_wins() {
         let a = |s: &[&str]| on_in(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         assert!(!a(&[]) && a(&["--indoor-white"]) && !a(&["--indoor-white", "--no-indoor-white"]));
+    }
+
+    #[test]
+    fn red_free_room_lamps_keep_their_colour_and_produce_finite_adaptation() {
+        let eye = [0.; 3];
+        let minimum = 0.1f32.powf(NIGHT_DEGREE as f32);
+        for (colour, expected) in [
+            ([0., 1., 0.], [minimum, 1.]),
+            ([0., 0., 1.], [1., minimum]),
+            ([0., 1., 1.], [minimum, minimum]),
+        ] {
+            let sample = lamps_colour(&[(eye, [0.; 3], 20.), (eye, colour, 60.)], eye, |_| true);
+            assert_eq!(sample, Some(colour));
+            assert_eq!(lamp_balance(sample.unwrap()), expected);
+        }
+        assert_eq!(lamps_colour(&[(eye, [0.; 3], 10.)], eye, |_| true), None);
+        assert_eq!(lamp_balance([0.; 3]), [0.; 2]);
     }
 
     /// After dark the balance is by the lamps in the eye's room, 85 %: paint keeps its colour.
