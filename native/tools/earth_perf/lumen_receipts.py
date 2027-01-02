@@ -20,8 +20,9 @@ For reflection history use FILTERED --against NATIVE --require P-L19.
 Single reports retain the ordered-depth survey, including earlier releases.
 For the page lifecycle across edits, motion or regional cuts use
 python3 -m tools.earth_perf.card_receipts CARDS --against DIRECT.
-Each required class needs a captured match on a GI-active draw and an observed
-lookup fallback across the selected still poses. Matches include updater hits.
+P-L08 requires a GI gather match and a GI fallback for each required class
+across the selected still poses. Aggregate-only archives cannot distinguish
+updater hits.
 A single capture reports receiver weights without a comparison.
 Exit 2 for invalid data, 1 for missing required measurements or no functional
 measurements. Draw evidence cannot approve tickets, attribute final pixels
