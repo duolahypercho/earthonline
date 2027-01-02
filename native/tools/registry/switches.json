@@ -33244,7 +33244,9 @@
     "native/eo-app/src/main.rs",
     "native/eo-data/src/drive_next.rs",
     "native/eo-render/src/agents.rs",
+    "native/eo-render/src/light_samples/clustered/sun.rs",
     "native/eo-render/src/restir_di/evidence/motion.rs",
+    "native/eo-render/src/rt_composite/receiver_counts/contact.rs",
     "native/eo-render/src/rt_scene/lumen_evidence.rs",
     "native/eo-render/src/rt_scene/lumen_evidence/projected.rs"
    ],
@@ -54155,6 +54157,7 @@
     "native/eo-app/src/play.rs",
     "native/eo-render/src/agents/people_receiver.rs",
     "native/eo-render/src/light_samples/clustered.rs",
+    "native/eo-render/src/rt_composite/receiver_counts/contact.rs",
     "native/eo-render/src/rt_reflect.rs"
    ],
    "read": true,
