@@ -4,6 +4,7 @@
 //! group, a stage with more buffers than Metal has, a shader whose binding its
 //! layout lacks. Validating the shaders alone shows none of the three.
 use super::*;
+use crate::rt_scene::exact_tests::visibility::scene_of;
 use lumen::hit_cache::{TestMode, with_test_mode};
 use lumen::speed::{with_hit_regions, with_list_once, with_probe_share};
 
