@@ -120,6 +120,26 @@ pub(crate) struct Model {
 }
 
 impl Model {
+    /// Original local vertex range for an opaque part without validated
+    /// camera metadata. Never use a static BLAS for vertex-shader motion.
+    pub(crate) fn static_vertex_count(
+        kind: u32,
+        vertices: &[crate::scene::Vertex],
+        indices: &[u32],
+    ) -> Option<u32> {
+        let mut high = *indices.first()?;
+        for &index in indices {
+            let v = vertices.get(index as usize)?;
+            if !glam::Vec3::from(v.pos).is_finite()
+                || crate::cluster_geometry::submission::moves_in_shader(kind, v)
+            {
+                return None;
+            }
+            high = high.max(index);
+        }
+        high.checked_add(1)
+    }
+
     /// The direct uploader has no worker-validated spans. Reconcile the
     /// complete ordered cook, including ordinary blended parts, before
     /// allowing its opaque geometry to replace an authored stand-in.
@@ -129,7 +149,7 @@ impl Model {
         source: crate::rt_gi::lumen::scene::source::Source<'_>,
         materials: &[crate::authored::GpuMaterial],
     ) -> Option<Self> {
-        use crate::cluster_geometry::submission::{moves_in_shader, opaque_material};
+        use crate::cluster_geometry::submission::opaque_material;
         use crate::scene::BLEND_BIT;
 
         let mut next = source.index_at;
@@ -153,15 +173,8 @@ impl Model {
                 return None;
             }
             let first = (o.first_index - source.index_at) as usize;
-            let mut high = 0;
-            for &index in source.indices.get(first..first + o.index_count as usize)? {
-                let v = source.vertices.get(index as usize)?;
-                if !glam::Vec3::from(v.pos).is_finite() || moves_in_shader(o.kind, v) {
-                    return None;
-                }
-                high = high.max(index);
-            }
-            high.checked_add(1)
+            let faces = source.indices.get(first..first + o.index_count as usize)?;
+            Self::static_vertex_count(o.kind, source.vertices, faces)
         })
     }
 

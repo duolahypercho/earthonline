@@ -115,8 +115,12 @@ pub(super) struct Source {
 }
 
 impl Source {
+    fn fits_replay(len: usize) -> bool {
+        (12..=WORDS).contains(&len) && len.is_multiple_of(3)
+    }
+
     fn read(kind: ObjectKind, material: u32, vertices: &[Vertex], indices: &[u32]) -> Option<Self> {
-        if !(12..=WORDS).contains(&indices.len()) || indices.len() % 3 != 0 {
+        if !Self::fits_replay(indices.len()) {
             return None;
         }
         Self::ordered(kind, material, vertices, indices, None, Box::default())
@@ -747,14 +751,13 @@ impl PendingModel {
         Self { parts, parents, ray: None }
     }
 
-    // Every ordinary opaque sibling must also be traceable. Small triangles
-    // below the camera's four-face minimum have no replay metadata. Validate
-    // those directly, leaving any unsupported model on its far representation.
+    // A camera bank has a different size limit from an entire ray model.
+    // Validate original spans outside the replay range without registering
+    // a second camera owner. Any unsupported sibling keeps the far box.
     fn ray_model(
         &self, base: u32, objects: &[GpuObject], vertices: &[Vertex], indices: &[u32],
         base_v: u32, base_i: u32, opaque: impl Fn(u32) -> bool,
     ) -> Option<nanite::Model> {
-        if self.parts.is_empty() { return None; }
         let mut parts = self.parts.iter().peekable();
         let mut views = Vec::new();
         let mut model = nanite::Model::checked(objects, base_v, base_i, |part, o| {
@@ -767,19 +770,15 @@ impl PendingModel {
                     return None;
                 }
                 // Keep geometry order, not object order. Blended siblings
-                // are skipped by the BLAS and tiny opaque ones are ray-only.
+                // are skipped by the BLAS and unbanked opaque ones are ray-only.
                 views.push(Some((id, self.parents.iter().any(|c| c.object == id))));
                 return Some(source.vertex_count);
             }
-            if faces.len() >= 12 || !opaque(o.material) { return None; }
+            // A missing in-range entry failed camera validation. Never
+            // retry it under a less restrictive admission test.
+            if Source::fits_replay(faces.len()) || !opaque(o.material) { return None; }
             views.push(None);
-            let mut high = 0;
-            for &index in faces {
-                let v = vertices.get(index as usize)?;
-                if !Vec3::from(v.pos).is_finite() || moves_in_shader(o.kind, v) { return None; }
-                high = high.max(index);
-            }
-            high.checked_add(1)
+            nanite::Model::static_vertex_count(o.kind, vertices, faces)
         })?;
         if parts.next().is_some() { return None; }
         model.views = crate::rt_gi::lumen::scene::multiview::Source::streamed(&model.geoms, views);
@@ -985,7 +984,7 @@ impl Catalog {
 
     fn queue_model(&mut self, base: u32, pending: PendingModel) {
         self.take_model(base);
-        if !pending.parts.is_empty() {
+        if !pending.parts.is_empty() || pending.ray.is_some() {
             self.rays.pending += usize::from(pending.ray.is_some());
             self.pending.insert(base, pending);
         }
@@ -1500,7 +1499,10 @@ mod tests {
     }
 
     fn streamed_model() -> crate::authored::ModelUpload {
-        let n = 32u32;
+        streamed_grid(32)
+    }
+
+    fn streamed_grid(n: u32) -> crate::authored::ModelUpload {
         let mut vertices = Vec::new();
         let mut indices = vec![u32::MAX; 3];
         for y in 0..=n {
@@ -1518,7 +1520,7 @@ mod tests {
             }
         }
         let mut near = GpuObject::new(
-            ObjectKind::Model, [-16., -16., -40.], [16., 16., -40.],
+            ObjectKind::Model, [-16., -16., -40.], [n as f32 - 16., n as f32 - 16., -40.],
             903, indices.len() as u32 - 3, 515,
         );
         near.lod_role = LOD_NEAR;
@@ -1601,6 +1603,67 @@ mod tests {
             assert_eq!(roster.catalog.ray_stats()["resident_triangles"], 0);
         }
         assert_eq!((roster.catalog.rays.published, roster.catalog.rays.retired), (2, 2));
+    }
+
+    #[test]
+    fn camera_model_ray_export_keeps_unbanked_spans_until_eviction() {
+        use crate::rt_scene::{RtKey, model_geoms};
+        let prepare = |up: &crate::authored::ModelUpload| {
+            let objects = &up.objects[1..]; // the footprint lives outside the queued upload
+            let mut pending = PendingModel::prepare(10, objects, &up.vertices, &up.indices, 900, None, |_| true);
+            pending.ray = pending.ray_model(10, objects, &up.vertices, &up.indices, 515, 900, |_| true);
+            pending
+        };
+        let mut roster = Roster::with_camera(&[], 1);
+        // Two triangles, then 16,928. Both fit the ray scene, neither
+        // fits the camera replay range. Only the upload can publish them.
+        for n in [1, 92] {
+            let up = streamed_grid(n);
+            let expected = model_geoms(&up.objects[1..], 900, &up.indices).0;
+            roster.catalog.queue_model(10, prepare(&up));
+            assert_eq!(roster.catalog.rays.pending, 1);
+            assert_eq!(roster.catalog.ray_triangles(10), None);
+            roster.catalog.cancel_or_retire_model(10, |_| panic!("unpublished"));
+            assert!(roster.catalog.finish_model(10, |_| panic!("cancelled")).is_none());
+            roster.catalog.queue_model(10, prepare(&up));
+            let pending = roster.catalog.finish_model(10, |model| {
+                assert_eq!(model.geoms, expected);
+                assert!(model.views.is_none());
+            }).unwrap();
+            assert_eq!(roster.catalog.rays.pending, 0);
+            assert_eq!(roster.catalog.ray_triangles(10), Some(up.triangles));
+            assert!(roster.catalog.finish_model(10, |_| panic!("double publication")).is_none());
+            pending.publish(&mut roster, 10, 1);
+            assert!(roster.catalog.resident.is_empty() && roster.candidates.is_empty());
+            let mut retired = vec![];
+            roster.catalog.cancel_or_retire_model(10, |k| retired.push(k));
+            assert_eq!(retired, [RtKey::Model(10)]);
+            assert_eq!(roster.catalog.ray_triangles(10), None);
+        }
+
+        // One oversized opaque sibling must not steal the other part's
+        // camera view or let an invalid ray cut suppress the footprint.
+        let mut up = streamed_grid(92);
+        let mut sibling = up.objects[1];
+        let large = WORDS as u32 + 3;
+        up.objects[1].index_count = large;
+        sibling.first_index += large;
+        sibling.index_count -= large;
+        up.objects.push(sibling);
+        let pending = prepare(&up);
+        assert_eq!(pending.parts.len(), 1);
+        assert_eq!(pending.parts[0].0, 11);
+        let ray = pending.ray.unwrap();
+        assert_eq!(ray.geoms, model_geoms(&up.objects[1..], 900, &up.indices).0);
+        let views = ray.views.unwrap();
+        assert!(!views.complete);
+        assert_eq!(views.ranges, [(1, sibling.index_count)]);
+        up.vertices[0].normal = 26 << 24;
+        assert!(prepare(&up).ray.is_none(), "animated large part");
+        up.vertices[0].normal = 0;
+        up.indices[3] = u32::MAX;
+        assert!(prepare(&up).ray.is_none(), "missing large part vertex");
+        assert!(prepare(&streamed_grid(301)).ray.is_none(), "over the ray triangle limit");
     }
 
     #[test]
