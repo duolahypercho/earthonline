@@ -333,7 +333,7 @@ fn cold_camera_banks_requested() -> bool {
         && eo_render::lab::toggle("shot_cold_camera_banks").as_deref() == Some("1")
 }
 
-fn capture_lock() -> bool {
+pub(super) fn capture_lock() -> bool {
     crate::last_switch("capture-lock").unwrap_or(false)
 }
 
@@ -350,7 +350,7 @@ const LOCK_FLUSH_AWAY_M: f32 = 1.0e6;
 /// tracker's jump limit (0.5 s), so the cut is not read as a turn that widens the cone.
 const LOCK_VIEW_GAP_S: f64 = 10.0;
 /// (`--capture-lock`) The longest wait for the feed to build one warm-up step, s.
-const LOCK_FEED_WAIT_S: f64 = 5.0;
+pub(super) const LOCK_FEED_WAIT_S: f64 = 5.0;
 
 /// (`--capture-lock`) The resident kit packs, the resident street packs, and the packs each defers for space.
 type PackState = (Option<Vec<(u32, u8, u32)>>, Option<Vec<(u32, u32, bool)>>, Option<usize>, Option<usize>);

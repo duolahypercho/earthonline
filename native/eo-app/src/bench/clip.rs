@@ -717,8 +717,18 @@ pub fn run(io: &mut Io, path: &PathBuf, dir: &Path, timeout: f64) -> Result<()> 
     let clips = load(path)?;
     std::fs::create_dir_all(dir)?;
     let far = io.args.far.max(20000.0);
+    let locked = shots::capture_lock();
     for c in clips.iter().filter(|c| shots::wanted(&c.name)) {
-        let result = one(io, c, dir, timeout, far);
+        if locked && io.agents.opts.on {
+            io.agents.lock_capture_feed(Some(Duration::from_secs_f64(shots::LOCK_FEED_WAIT_S)));
+        }
+        let result = one(io, c, dir, timeout, far, locked);
+        if locked {
+            if result.is_err() && let Some(gpu) = io.renderer.agents.get() {
+                let _ = gpu.finish_primary_capture();
+            }
+            io.agents.lock_capture_feed(None);
+        }
         if c.population.is_some() {
             io.agents.measure_capture_live_pose(false);
         }
@@ -873,7 +883,22 @@ impl Clip {
     }
 }
 
-fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> {
+// A startup snapshot cannot identify a later draw. Include the submitted
+// primary instances after interpolation and attachments for the saved tick.
+fn locked_agent_pose(on: bool, current: bool, time: f64, upload: Option<(usize, &str)>) -> Result<Value> {
+    if !on {
+        return Ok(json!({"state": "disabled"}));
+    }
+    anyhow::ensure!(current && time.is_finite(), "agent publication is not current");
+    let (count, digest) = upload.context("no primary agent upload for the saved tick")?;
+    Ok(json!({
+        "state": "submitted", "count": count, "sha256": digest,
+        "sim_time_s": time, "feed_current": true,
+    }))
+}
+
+fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32, locked: bool) -> Result<()> {
+    let locked_agents = locked && io.agents.opts.on;
     let capture_grove = observe_grove(io.args, &std::env::args().collect::<Vec<_>>());
     let aspect = io.aspect();
     let (frames, every) = cadence(c.seconds, c.fps);
@@ -1014,6 +1039,11 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         shots::CLIP_SYNC.store(false, std::sync::atomic::Ordering::Relaxed);
         report
     };
+    if locked_agents {
+        anyhow::ensure!(agents["on"] == true && agents["ready"] == true && agents["sync_capture"] == true
+            && agents["feed_late_steps"] == 0 && io.agents.capture_feed_current(),
+            "clip {}: locked agent placement did not finish: {agents}", c.name);
+    }
     io.agents.set_fauna_player(None);
     let settle = io.settle(&cam0, timeout)?;
     let mut available = None;
@@ -1032,8 +1062,10 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     // (`flock`, `dog_walk`) put down, and a moment for them to reach the drawn list
     io.agents.set_fauna_staged(c.flock);
     io.agents.set_clip_dog(c.dog_walk, 0.0, focus);
-    for _ in 0..30 {
+    for step in 0..30 {
         io.agents.pump_for_view(io.ctx, io.renderer, focus, 1.0 / 60.0, Some(&cam0));
+        anyhow::ensure!(!locked_agents || io.agents.capture_feed_current(),
+            "clip {}: agent feed missed locked warm-up step {step}", c.name);
     }
     // the feed works on its own thread: thirty pumps in a row can pass before
     // a birds' first tick is drawn, and the first frame had none. Wait for them.
@@ -1316,7 +1348,14 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         if let Some((cap, _)) = c.population {
             io.agents.walker_selection = Some(crate::agents::WalkerSelection { eye: cam.eye, cap, available });
         }
+        if locked_agents && i % every == 0 {
+            io.renderer.agents.get().context("locked agents have no GPU buffers")?.begin_primary_capture();
+        }
         let agent_stats = io.agents.pump_for_view(io.ctx, io.renderer, crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), 1.0 / 60.0, Some(&cam));
+        // Check every step, including unsaved ones. A second zero-dt upload
+        // on slow builds would change the interpolation clock for that arm.
+        anyhow::ensure!(!locked_agents || io.agents.capture_feed_current(),
+            "clip {}: agent feed missed locked frame {i}", c.name);
         // what the body and the car meet must not depend on how long a frame took to write:
         // the feed's build of this step is taken, and the streets' parked cars are all in
         if drive.is_some() || foot.is_some() {
@@ -1549,6 +1588,13 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             // The simulation can advance the sun even without a keyed time.
             record["time_of_day"] = json!(io.renderer.look.time_of_day());
             record["sun_sim_time_s"] = json!(io.agents.sim_time);
+            if locked {
+                let upload = io.renderer.agents.get().filter(|_| locked_agents).and_then(|gpu| gpu.finish_primary_capture());
+                record["agent_pose"] = locked_agent_pose(
+                    io.agents.opts.on, io.agents.capture_feed_current(), io.agents.sim_time,
+                    upload.as_ref().map(|(count, sha)| (*count, sha.as_str())),
+                ).with_context(|| format!("clip {}: agent pose for frame {i}", c.name))?;
+            }
             if let Some((at, heading, kmh)) = drive.as_ref().map(|d| d.state()) {
                 record["player_car"] = json!({ "at": at, "heading_deg": heading.to_degrees().rem_euclid(360.0), "kmh": kmh });
             }
@@ -1785,6 +1831,19 @@ mod tests {
     use super::*;
 
     const KEYS: &str = r#""keys": [{"t": 0, "eye": [0, 2, 0], "look_at": [0, 2, -1]}, {"t": 1, "eye": [0, 2, 0], "look_at": [1, 2, -1]}]"#;
+
+    #[test]
+    fn locked_agent_pose_distinguishes_disabled_from_missing_or_stale_uploads() {
+        assert_eq!(locked_agent_pose(false, false, 0.0, None).unwrap(), json!({"state": "disabled"}));
+        let sha = "a".repeat(64);
+        let active = Some((12, sha.as_str()));
+        assert!(locked_agent_pose(true, false, 0.5, active).is_err());
+        assert!(locked_agent_pose(true, true, 0.5, None).is_err());
+        assert!(locked_agent_pose(true, true, f64::NAN, active).is_err());
+        assert_eq!(locked_agent_pose(true, true, 0.5, active).unwrap(), json!({
+            "state": "submitted", "count": 12, "sha256": sha, "sim_time_s": 0.5, "feed_current": true,
+        }));
+    }
 
     #[test]
     fn clip_warmup_limits_the_queue_and_drains_before_sampling() {
