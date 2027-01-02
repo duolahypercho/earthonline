@@ -346,7 +346,7 @@ def surface_classes(cache, counters, gi):
     matched = [k for k in SURFACES if classes[k]["matched"] and gi]
     fallback = [k for k in SURFACES if classes[k]["fallback"]]
     result = evidence(len(matched) == len(fallback) == len(SURFACES),
-                      "Card matches include updater hits. GI gather use is draw-wide",
+                      "Matches include updater hits. GI is draw-wide. Leaf sides and final pixels are unresolved.",
                       dict(registration=reg, population=population, coverage=classes),
                       counters["fallback"])
     result.update(matched_classes=matched, fallback_classes=fallback)
@@ -1016,11 +1016,29 @@ def surface_args(args, enabled):
     return [arg for arg in args if arg not in toggles]
 
 
+def surface_sources(command, pose):
+    """Check necessary launch conditions only. Registration and hits come from the draw."""
+    from .light_receipts import flag
+    matched = pose["tasks"]["P-L08"].get("matched_classes", ())
+    if "skinned" in matched:
+        check(flag(command, "rt-scene-match") is True, "Skinned card match without live skin source")
+    if "leaf" in matched:
+        # Grove tree selection can also come from the settings layer. Geometric
+        # blade registration still requires virtual foliage and grove pages.
+        check(all(flag(command, f"nanite-{k}") is True for k in ("pages", "lod", "foliage", "groves"))
+              and all(flag(command, f"{k}-geometry") is not False for k in ("shared", "virtual"))
+              and (flag(command, "cluster-geometry") is not True or flag(command, "virtual-geometry") is True),
+              "Leaf card match without geometric grove source")
+
+
 def surface_view(data, enabled, frames):
     command = data["command_line"]
     check(command[-2] == "--out" and command.count("--out") == 1, "Unknown capture command")
     args = surface_args(command[1:-2], enabled)
-    args[args.index("--shots") + 1] = "<frozen camera>"
+    # fixed_command checks both capture paths. Compare their digests in the plan.
+    for key in ("--shots", "--settings-layer"):
+        if key in args:
+            args[args.index(key) + 1] = "<frozen input>"
     camera = {**data["resolved"], **data.get("resolved_framed", {})}
     values = [*camera["eye"], camera["yaw_rad"], camera["pitch_rad"], camera["fov_y_deg"],
               data["time_of_day"]]
@@ -1077,14 +1095,15 @@ def verify(path, against=None, earlier=None):
         return dict(mode="editor", commit=commit, observations=poses)
     # Reuse the frozen camera, shot names, release identity and fixed-frame
     # contract. This report is independent of the DI and image verifier.
-    from .light_receipts import FRAMES, plan
+    from .light_receipts import FRAMES, fixed_command, plan
     run = plan(folder)
     other = None
     if against is not None:
         check(path == folder and Path(against).is_dir(), "Use complete surface capture folders")
         other = plan(Path(against))
         check(all(run[k] == other[k] for k in ("poses", "settings", "commit", "reference", "requested"))
-              and surface_args(run["common"], True) == surface_args(other["common"], False),
+              and surface_args(run["common"], True) == surface_args(other["common"], False)
+              and surface_args(run["controls"], True) == surface_args(other["controls"], False),
               "Unmatched surface control inputs")
     poses = []
     previous = 0
@@ -1097,6 +1116,13 @@ def verify(path, against=None, earlier=None):
         previous = pose["scene_frame"]
         if other:
             control, off = fixed_light(other, i, FRAMES)
+            try:
+                command = fixed_command(run, data)
+                fixed_command(other, control)
+            except (KeyError, ValueError, TypeError) as exc:
+                raise ValueError(f"{name} surface build or command changed: {exc}") from exc
+            check(run["exe_sha256"] == other["exe_sha256"], "Different surface executables")
+            surface_sources(command, pose)
             check(pose["scene_frame"] == off["scene_frame"]
                   and surface_view(data, True, FRAMES) == surface_view(control, False, FRAMES),
                   f"{name} surface draw, conditions or command changed")
@@ -1111,7 +1137,7 @@ def verify(path, against=None, earlier=None):
                                            scene_frame=off["scene_frame"], gi_traced_frames=FRAMES)
         poses.append(pose)
     check(poses, "Undeclared light-check pose")
-    return dict(mode="light", commit=run["commit"], observations=poses,
+    return dict(mode="light", commit=run["commit"], exe_sha256=run.get("exe_sha256"), observations=poses,
                 surface_classes=dict(surface_summary(poses), paired=against is not None))
 
 
@@ -1122,7 +1148,7 @@ def main(argv=None):
     parser.add_argument("--earlier", type=Path, nargs=2, metavar=("LOW", "MID"),
                         help="Earlier fixed reference windows for the same path, with --against")
     parser.add_argument("--require", choices=TASKS, action="append", default=[],
-                        help="Require each draw, except P-L08 uses class coverage over the selected light poses")
+                        help="Require each draw, except P-L08 needs class coverage across paired fixed-light poses")
     args = parser.parse_args(argv)
     try:
         report = verify(args.report, args.against, args.earlier)
@@ -1130,8 +1156,9 @@ def main(argv=None):
             pose["measured"] = [k for k, v in pose["tasks"].items() if v["state"] == "measured"]
         print(json.dumps(report, indent=2, allow_nan=False))
         required = set(args.require)
-        if "P-L08" in required and "surface_classes" in report:
-            if report["surface_classes"]["state"] != "measured":
+        if "P-L08" in required:
+            classes = report.get("surface_classes", {})
+            if classes.get("paired") is not True or classes.get("state") != "measured":
                 return 1
             required.remove("P-L08")
             if not required:

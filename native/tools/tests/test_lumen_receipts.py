@@ -117,7 +117,12 @@ def frozen_surfaces(folder, enabled, crowd=("skinned",)):
         scene = dict(png=name + ".png", frames_noted=frame)
         save(name + ".scene.json", scene)
         save(name + ".json", dict(file=scene["png"], name=name, input=spec, weather="clear",
-             command_line=["eo-app", *args, "--out", str(folder)], time_of_day=21, width=32, height=18,
+             build=dict(commit="a"*40, checkout_commit="a"*40, profile="release",
+                        checkout_changed_tracked_files=0, exe_sha256="e"*64),
+             command_line=["eo-app", "--rt-scene-match", "--nanite-pages", "--nanite-lod",
+                           "--nanite-foliage", "--nanite-groves", "--grove-trees",
+                           "--shots", str(folder / camera), *args[2:], "--out", str(folder)],
+             time_of_day=21, width=32, height=18,
              rt=dict(gi=dict(asked=True, live=True, config={}), shot=dict(gi=dict(frames=72, traced_frames=72))),
              resolved=dict(eye=[0, i, 3], yaw_rad=0, pitch_rad=0, fov_y_deg=50),
              taa=dict(frames=72, fixed_frames=72, scene_light=scene, lumen_evidence=receipt)))
@@ -530,6 +535,98 @@ class LumenReceipts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "leaf attribution"):
             light(still(s))
 
+    def test_surface_coverage_requires_a_control_even_for_a_complete_single_run(self):
+        with tempfile.TemporaryDirectory() as temp:
+            on = Path(temp) / "cards"
+            frozen_surfaces(on, True)
+            # Archives without a release stamp still support class inspection.
+            shot = on / "crowd.json"
+            data = verify.read(shot)
+            del data["build"]
+            shot.write_text(json.dumps(data))
+            with redirect_stdout(io.StringIO()) as stream:
+                self.assertEqual(verify.main([str(on), "--require", "P-L08"]), 1)
+            coverage = json.loads(stream.getvalue())["surface_classes"]
+            self.assertEqual(coverage["state"], "measured")
+            self.assertFalse(coverage["paired"])
+            off = Path(temp) / "direct"
+            frozen_surfaces(off, False)
+            with self.assertRaisesRegex(ValueError, "build"):
+                verify.verify(on, off)
+
+    def test_surface_control_uses_the_same_clean_executable_for_every_pose(self):
+        with tempfile.TemporaryDirectory() as temp:
+            on, off = Path(temp) / "cards", Path(temp) / "direct"
+            frozen_surfaces(on, True)
+            for key, wrong in (("checkout_commit", "f"*40), ("commit", "b"*40), ("profile", "debug"),
+                               ("checkout_changed_tracked_files", 1), ("exe_sha256", "f"*64)):
+                frozen_surfaces(off, False)
+                for path in (off / "grove.json", off / "crowd.json"):
+                    data = verify.read(path)
+                    data["build"][key] = wrong
+                    path.write_text(json.dumps(data))
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    verify.verify(on, off)
+            # Matching a pair at every pose is insufficient when the second
+            # camera was taken with another executable on both sides.
+            frozen_surfaces(off, False)
+            for folder in (on, off):
+                shot = folder / "crowd.json"
+                data = verify.read(shot)
+                data["build"]["exe_sha256"] = "f"*64
+                shot.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "between poses"):
+                verify.verify(on, off)
+
+    def test_surface_control_checks_actual_commands_against_the_frozen_plan(self):
+        with tempfile.TemporaryDirectory() as temp:
+            on, off = Path(temp) / "cards", Path(temp) / "direct"
+            for change in ("tail", "camera", "defaults", "--no-rt-scene-match", "--no-nanite-groves"):
+                for folder, enabled in ((on, True), (off, False)):
+                    frozen_surfaces(folder, enabled)
+                    for name in ("grove", "crowd"):
+                        path = folder / (name + ".json")
+                        data = verify.read(path)
+                        argv = data["command_line"]
+                        if change == "tail":
+                            argv.insert(-2, "--no-rt-people-receivers")
+                        elif change == "camera":
+                            argv[argv.index("--shots")+1] = str(folder / "other.json")
+                        elif change == "defaults":
+                            if name == "crowd":
+                                argv.insert(1, "--ground-bounce")
+                        else:
+                            argv.insert(argv.index("--shots"), change)
+                        path.write_text(json.dumps(data))
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    verify.verify(on, off)
+
+    def test_surface_control_compares_staged_settings_by_content(self):
+        from earth_perf.light_receipts import digest
+
+        def stage(folder, enabled, value):
+            frozen_surfaces(folder, enabled)
+            layer = "capture/settings-layer.json"
+            (folder / layer).write_text(json.dumps(value))
+            info = verify.read(folder / "inputs.json")
+            info["args"].extend(["--settings-layer", layer])
+            info["layer"] = dict(path=layer, sha256=digest((folder / layer).read_bytes()))
+            (folder / "inputs.json").write_text(json.dumps(info))
+            for name in ("grove", "crowd"):
+                shot = folder / (name + ".json")
+                data = verify.read(shot)
+                data["command_line"][-2:-2] = ["--settings-layer", str(folder / layer)]
+                shot.write_text(json.dumps(data))
+
+        with tempfile.TemporaryDirectory() as temp:
+            on, off = Path(temp) / "cards", Path(temp) / "direct"
+            stage(on, True, {})
+            stage(off, False, {})
+            self.assertTrue(verify.verify(on, off)["surface_classes"]["paired"])
+            stage(off, False, {"different": True})
+            with self.assertRaisesRegex(ValueError, "control inputs"):
+                verify.verify(on, off)
+
     def test_only_matching_camera_sets_can_cover_surface_classes_across_poses(self):
         with tempfile.TemporaryDirectory() as temp:
             on, off = Path(temp) / "cards", Path(temp) / "direct"
@@ -544,6 +641,7 @@ class LumenReceipts(unittest.TestCase):
             code, report = run()
             self.assertEqual(code, 0)
             self.assertTrue(report["surface_classes"]["paired"])
+            self.assertEqual(report["exe_sha256"], "e"*64)
             self.assertEqual(report["surface_classes"]["classes"]["skinned"]["matched_poses"], ["crowd"])
             for pose in report["observations"]:
                 self.assertNotIn("P-L08", pose["measured"])
