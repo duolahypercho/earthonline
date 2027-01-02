@@ -339,7 +339,7 @@ fn prepare_factor(slot: u32, base: u32, count: u32) {
     for (var corner = 0u; corner < 3u; corner++) {
         let index = indices[first + 3u * tri + corner];
         let vertex = index + offset;
-        if (select(vertex < index, vertex > index, bitcast<i32>(offset) < 0) ||
+        if (select((vertex < index), (vertex > index), bitcast<i32>(offset) < 0) ||
             vertex >= arrayLength(&vertices) / 5u) { return; }
         let normal = vertices[vertex * 5u + 3u];
         if (corner == 0u) { raw = normal; }
