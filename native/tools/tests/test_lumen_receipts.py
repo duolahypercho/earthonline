@@ -87,7 +87,19 @@ def surfaces(*kinds):
     return s
 
 
-def frozen_surfaces(folder, enabled, crowd=("skinned",)):
+def glass_layers():
+    sample = dict(pixel=[1, 0], depth_m=[.5, .8], opaque_depth_m=1., mirror_m=[2., 3.],
+                  selected_mirror_m=2., through=[.5, .25], combined_through=.125,
+                  front_shift_px=[0., 1.], rear_shift_px=[1., 0.], backing_rgb=[1., 0., 0.],
+                  straight_term_rgb=[.125, 0., 0.], resolved_term_rgb=[0., .125, 0.])
+    double = dict(sample, exit_depth_m=[.6, .9], face_through=[1., .5, .5, .5])
+    return dict(state="measured", size=[32, 18], no_writer=574, single=0, ordered=2, more_than_two=0,
+                invalid_pair=0, mirror_selected=1, nonzero_slab_shift=2, changed_backing=2,
+                ordered_sample=sample, changed_sample=sample, closed_slabs=1, double_shift=1,
+                double_changed=1, double_changed_sample=double)
+
+
+def frozen_surfaces(folder, enabled, crowd=("skinned",), *, glass=None):
     from earth_perf.light_receipts import digest
 
     def save(path, data):
@@ -100,6 +112,9 @@ def frozen_surfaces(folder, enabled, crowd=("skinned",)):
     camera = "capture/shots.json"
     args = ["--shots", camera, "--play-look", "--scene-light-capture", "--light-samples",
             "--restir-di", "--rt-gi", "--lumen-surface-cache" if enabled else "--no-lumen-surface-cache"]
+    if glass is not None:
+        args.extend(["--rt-reflect", "--glass-rt", "--lumen-reflections",
+                     "--glass-reproject" if glass else "--no-glass-reproject"])
     save("inputs.json", dict(args=args, commits={"native": "a"*40},
          camera=dict(path=camera, sha256=digest((folder / camera).read_bytes())),
          light_check=dict(reference=False, poses=names, frames=72, probes="renderer defaults")))
@@ -114,6 +129,14 @@ def frozen_surfaces(folder, enabled, crowd=("skinned",)):
             draw["passes"]["radiosity"] = draw["passes"]["probe_visibility"]
             receipt = dict(status="no_surface_cache_or_gi", regional=False, shot_frame=72,
                            draw_submissions=draw)
+        if glass is not None:
+            passes = receipt["draw_submissions"]["passes"]
+            for k in ("reflections", "rt_reflection_trace", "rt_glass_trace"):
+                passes[k] = dict(passes["surface_cache"])
+            support = receipt["receivers"]
+            support["trace_submissions"].update(ray_glass="submitted", ray_reflections="submitted")
+            support["glass_layers"] = (glass_layers() if glass else
+                                       dict(state="unavailable", reason="lumen_glass_reprojection_unavailable"))
         scene = dict(png=name + ".png", frames_noted=frame)
         save(name + ".scene.json", scene)
         save(name + ".json", dict(file=scene["png"], name=name, input=spec, weather="clear",
@@ -305,6 +328,87 @@ class LumenReceipts(unittest.TestCase):
         v["ordered"] = 2
         with self.assertRaises(ValueError):
             light(data)
+
+    def test_glass_requires_dominant_mirror_and_real_transmission_at_the_double_sample(self):
+        def inspect(**edits):
+            v = glass_layers()
+            v["double_changed_sample"].update(edits)
+            return verify.closed_panes(verify.pane_observation(v))["state"]
+
+        self.assertEqual(inspect(), "measured")
+        self.assertEqual(inspect(selected_mirror_m=0.), "unmeasured")
+        self.assertEqual(inspect(resolved_term_rgb=[0., 0., 0.]), "unmeasured")
+        with self.assertRaisesRegex(ValueError, "dominant"):
+            inspect(selected_mirror_m=3.)
+        # A back pane may dominate after attenuation. At equal weights the front wins.
+        rear = dict(face_through=[1., .75, 1., .5], through=[.75, .5],
+                    combined_through=.375, straight_term_rgb=[.375, 0., 0.])
+        self.assertEqual(inspect(**rear, selected_mirror_m=3.), "measured")
+        with self.assertRaisesRegex(ValueError, "dominant"):
+            inspect(**rear)
+        tie = dict(face_through=[1., .625, 1., .4], through=[.625, .4],
+                   combined_through=.25, straight_term_rgb=[.25, 0., 0.])
+        self.assertEqual(inspect(**tie), "measured")
+        with self.assertRaisesRegex(ValueError, "dominant"):
+            inspect(**tie, selected_mirror_m=3.)
+        # Small inconsistent products must not slip through a fixed absolute tolerance.
+        with self.assertRaisesRegex(ValueError, "energy"):
+            inspect(face_through=[1., .5, 1., 1e-7], through=[.5, 1e-7],
+                    combined_through=1e-7, straight_term_rgb=[1e-7, 0., 0.])
+
+    def test_glass_paired_cli_rejects_an_ordered_archive_as_two_closed_panes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            on, off = Path(temp) / "on", Path(temp) / "off"
+            frozen_surfaces(on, True, glass=True)
+            frozen_surfaces(off, True, glass=False)
+
+            def run(*extra):
+                with redirect_stdout(io.StringIO()) as stream:
+                    code = verify.main([str(on), "--require", "P-L18", *extra])
+                return code, json.loads(stream.getvalue())
+
+            self.assertEqual(run()[0], 1)
+            code, report = run("--against", str(off))
+            self.assertEqual(code, 0)
+            self.assertFalse(report["surface_classes"]["paired"])
+            for pose in report["observations"]:
+                self.assertEqual(pose["glass_control"]["scene_frame"], pose["scene_frame"])
+                self.assertIn("P-L18", pose["measured"])
+            path = on / "crowd.json"
+            data = verify.read(path)
+            v = data["taa"]["lumen_evidence"]["receivers"]["glass_layers"]
+            for field in ("closed_slabs", "double_shift", "double_changed", "double_changed_sample"):
+                del v[field]
+            path.write_text(json.dumps(data))
+            # Preserve the depth-only survey, fail strict comparison even if the other pose passed.
+            self.assertIn("P-L18", run()[1]["observations"][1]["measured"])
+            code, report = run("--against", str(off))
+            self.assertEqual(code, 1)
+            self.assertNotIn("P-L18", report["observations"][1]["measured"])
+
+    def test_glass_control_rejects_unmatched_and_stale_views(self):
+        with tempfile.TemporaryDirectory() as temp:
+            on, off = Path(temp) / "on", Path(temp) / "off"
+            for enabled, path, value in (
+                (False, "resolved.eye", [0, 0, 0]),
+                (False, "build.exe_sha256", "f"*64),
+                (False, "taa.lumen_evidence.receivers.glass_layers", glass_layers()),
+                (False, "taa.lumen_evidence.receivers.glass_layers.reason", "texture_atomics_unavailable"),
+                (True, "taa.lumen_evidence.receivers.trace_submissions.ray_glass", "disabled"),
+                (True, "taa.lumen_evidence.receivers.glass_layers.size", [18, 32]),
+            ):
+                frozen_surfaces(on, True, glass=True)
+                frozen_surfaces(off, True, glass=False)
+                shot = (on if enabled else off) / "grove.json"
+                doc = verify.read(shot)
+                row = doc
+                *prefix, key = path.split(".")
+                for part in prefix:
+                    row = row[part]
+                row[key] = value
+                shot.write_text(json.dumps(doc))
+                with self.subTest(path=path), self.assertRaises(ValueError):
+                    verify.verify(on, off)
 
     def test_integrated_fog_requires_a_current_lit_and_attenuated_cell(self):
         data = still(observation())

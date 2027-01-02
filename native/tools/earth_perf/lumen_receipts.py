@@ -6,6 +6,8 @@ For paired contact pixels use CONTACT_CLIPS --against DISABLED_CLIPS.
 For fixed native path captures use REF --against CONTROL --require P-L21.
 Add --earlier LOW MID to compare three increasing reference accumulations.
 For matched surface registration use CARDS --against DIRECT --require P-L08.
+For two closed panes use GLASS --against NO_REPROJECTION --require P-L18.
+Single reports retain the ordered-depth survey, including earlier releases.
 For the page lifecycle across edits, motion or regional cuts use
 python3 -m tools.earth_perf.card_receipts CARDS --against DIRECT.
 Each required class needs a captured match on a GI-active draw and an observed
@@ -19,6 +21,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+import struct
 import sys
 
 
@@ -530,6 +533,37 @@ def pane_observation(v):
     return evidence(pairs, "Ordered interfaces at a pixel. A slab can supply both. Mirror history is separate.", v)
 
 
+def closed_panes(observed):
+    """Narrow a validated pane_observation to the actual four-interface witness."""
+    v = observed["counters"]
+    if v is None:
+        return observed
+    sample = v.get("double_changed_sample")
+    if sample is None:
+        return evidence(False, "No changed transmission through two closed slabs", v)
+    # Mirrors elsewhere in the frame cannot establish reflection at this pixel.
+    # Match lr_pane_mirror including the attenuation of the rear reflection,
+    # float32 rounding and the front pane winning ties.
+    def f32(x):
+        return struct.unpack("<f", struct.pack("<f", x))[0]
+
+    front, rear = sample["through"]
+    weights = f32(1 - front), f32(front * f32(1 - rear))
+    mirror = sample["selected_mirror_m"]
+    if not mirror or not max(weights):
+        return evidence(False, "No selected reflection in the two-slab sample", v)
+    check(mirror == sample["mirror_m"][int(weights[1] > weights[0])], "Wrong dominant glass mirror")
+    faces = sample["face_through"]
+    total = sample["combined_through"]
+    if not min(front, rear, total) or not any(sample["resolved_term_rgb"]):
+        return evidence(False, "No transmitted energy at the selected glass sample", v)
+    check(all(math.isclose(a * b, t, rel_tol=1e-6) for a, b, t in
+              ((faces[0], faces[1], front), (faces[2], faces[3], rear), (front, rear, total))),
+          "Inconsistent closed slab energy")
+    return evidence(True, "Two closed slabs, changed transmitted backing and a dominant mirror. "
+                    "This does not measure acceptance of mirror history.", v)
+
+
 def transmission(tasks, support):
     for key, task, observe in (("glass_layers", "P-L18", pane_observation),
                                ("translucency_volume", "P-L17", volume_observation)):
@@ -1032,10 +1066,10 @@ def regional_cards(folder, info, *, replies=None):
     return dict(mode="regional", commit=commit, observations=poses)
 
 
-def surface_args(args, enabled):
-    toggles = ("--no-lumen-surface-cache", "--lumen-surface-cache")
+def surface_args(args, enabled, switch="lumen-surface-cache"):
+    toggles = ("--no-" + switch, "--" + switch)
     check([arg for arg in args if arg in toggles] == [toggles[enabled]],
-          "Expected one explicit surface-cache switch")
+          f"Expected one explicit {switch.removeprefix('lumen-')} switch")
     check(args.count("--shots") == 1, "Expected one surface camera")
     return [arg for arg in args if arg not in toggles]
 
@@ -1055,10 +1089,10 @@ def surface_sources(command, pose):
               "Leaf card match without geometric grove source")
 
 
-def surface_view(data, enabled, frames):
+def surface_view(data, enabled, frames, switch="lumen-surface-cache"):
     command = data["command_line"]
     check(command[-2] == "--out" and command.count("--out") == 1, "Unknown capture command")
-    args = surface_args(command[1:-2], enabled)
+    args = surface_args(command[1:-2], enabled, switch)
     # fixed_command checks both capture paths. Compare their digests in the plan.
     for key in ("--shots", "--settings-layer"):
         if key in args:
@@ -1074,6 +1108,26 @@ def surface_view(data, enabled, frames):
           and data["taa"]["lumen_evidence"]["regional"] is False,
           "Surface comparison needs traced GI on both sides")
     return args, values, data["width"], data["height"], data["weather"], rt["gi"]["config"]
+
+
+def glass_control(pose, off, data, control):
+    """The off view must still trace the same glass, with reprojection disabled."""
+    for row, shot in ((pose, data), (off, control)):
+        sample = shot["taa"]["lumen_evidence"]
+        check(row["state"] == "recorded" and all(row["submissions"][k] == "submitted"
+              for k in ("reflections", "rt_reflection_trace", "rt_glass_trace"))
+              and all(sample["receivers"]["trace_submissions"][k] == "submitted"
+                      for k in ("ray_reflections", "ray_glass")),
+              f"{row['name']} missing glass or reflection submission")
+    disabled = off["tasks"]["P-L18"]
+    check(disabled["state"] == "fallback" and disabled["scope"] == "lumen_glass_reprojection_unavailable",
+          "Expected explicit legacy glass fallback")
+    task = closed_panes(pose["tasks"]["P-L18"])
+    if task["counters"] is not None:
+        check(task["counters"]["size"] == [data["width"], data["height"]],
+              "Glass target does not match the saved view")
+    pose["tasks"]["P-L18"] = task
+    pose["glass_control"] = dict(scene_frame=off["scene_frame"], reason=disabled["scope"])
 
 
 def fixed_light(run, index, frames):
@@ -1122,13 +1176,15 @@ def verify(path, against=None, earlier=None):
     from .light_receipts import FRAMES, fixed_command, plan
     run = plan(folder)
     other = None
+    glass = False
     if against is not None:
         check(path == folder and Path(against).is_dir(), "Use complete surface capture folders")
         other = plan(Path(against))
+        glass = "--glass-reproject" in run["controls"] and "--no-glass-reproject" in other["controls"]
+        switch = "glass-reproject" if glass else "lumen-surface-cache"
         check(all(run[k] == other[k] for k in ("poses", "settings", "commit", "reference", "requested"))
-              and surface_args(run["common"], True) == surface_args(other["common"], False)
-              and surface_args(run["controls"], True) == surface_args(other["controls"], False),
-              "Unmatched surface control inputs")
+              and all(surface_args(run[k], True, switch) == surface_args(other[k], False, switch)
+                      for k in ("common", "controls")), f"Unmatched {switch} control inputs")
     poses = []
     previous = 0
     for i, spec in enumerate(run["poses"]):
@@ -1146,33 +1202,36 @@ def verify(path, against=None, earlier=None):
             except (KeyError, ValueError, TypeError) as exc:
                 raise ValueError(f"{name} surface build or command changed: {exc}") from exc
             check(run["exe_sha256"] == other["exe_sha256"], "Different surface executables")
-            surface_sources(command, pose)
             check(pose["scene_frame"] == off["scene_frame"]
-                  and surface_view(data, True, FRAMES) == surface_view(control, False, FRAMES),
+                  and surface_view(data, True, FRAMES, switch) == surface_view(control, False, FRAMES, switch),
                   f"{name} surface draw, conditions or command changed")
-            draw = control["taa"]["lumen_evidence"]["draw_submissions"]
-            check(pose["state"] == "recorded" and off["state"] == "no_surface_cache_or_gi"
-                  and off["submissions"]["surface_cache"] == "disabled"
-                  and off["submissions"]["radiosity"] != "submitted"
-                  and draw["passes"]["surface_cache"]["requested"] is False
-                  and all(draw[k] is True for k in ("trace_scene_attached", "trace_camera_supported", "trace_scene_live")),
-                  f"{name} missing live surface-cache contrast")
-            pose["surface_control"] = dict(state=off["state"], surface_cache="disabled",
-                                           scene_frame=off["scene_frame"], gi_traced_frames=FRAMES)
+            if glass:
+                glass_control(pose, off, data, control)
+            else:
+                surface_sources(command, pose)
+                draw = control["taa"]["lumen_evidence"]["draw_submissions"]
+                check(pose["state"] == "recorded" and off["state"] == "no_surface_cache_or_gi"
+                      and off["submissions"]["surface_cache"] == "disabled"
+                      and off["submissions"]["radiosity"] != "submitted"
+                      and draw["passes"]["surface_cache"]["requested"] is False
+                      and all(draw[k] is True for k in ("trace_scene_attached", "trace_camera_supported", "trace_scene_live")),
+                      f"{name} missing live surface-cache contrast")
+                pose["surface_control"] = dict(state=off["state"], surface_cache="disabled",
+                                               scene_frame=off["scene_frame"], gi_traced_frames=FRAMES)
         poses.append(pose)
     check(poses, "Undeclared light-check pose")
     return dict(mode="light", commit=run["commit"], exe_sha256=run.get("exe_sha256"), observations=poses,
-                surface_classes=dict(surface_summary(poses), paired=against is not None))
+                surface_classes=dict(surface_summary(poses), paired=against is not None and not glass))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
-    parser.add_argument("--against", type=Path, help="Matched clip, real-time path or cache-disabled fixed-light control")
+    parser.add_argument("--against", type=Path, help="Matched clip, real-time path, or fixed-light control without cards or glass reprojection")
     parser.add_argument("--earlier", type=Path, nargs=2, metavar=("LOW", "MID"),
                         help="Earlier fixed reference windows for the same path, with --against")
     parser.add_argument("--require", choices=TASKS, action="append", default=[],
-                        help="Require each draw, except P-L08 needs class coverage across paired fixed-light poses")
+                        help="Require each draw. P-L18 needs paired closed slabs. P-L08 needs class coverage across paired poses")
     args = parser.parse_args(argv)
     try:
         report = verify(args.report, args.against, args.earlier)
@@ -1180,6 +1239,9 @@ def main(argv=None):
             pose["measured"] = [k for k, v in pose["tasks"].items() if v["state"] == "measured"]
         print(json.dumps(report, indent=2, allow_nan=False))
         required = set(args.require)
+        if "P-L18" in required and (not report["observations"] or any(
+                "glass_control" not in p for p in report["observations"])):
+            return 1
         if "P-L15" in required and report.get("mode") == "clip":
             if any(row["switch"] == "gi-contact" and row["contact_pixels"]["state"] != "observed"
                    for row in report["comparison"]):
