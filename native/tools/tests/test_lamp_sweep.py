@@ -174,6 +174,57 @@ class Sweep(unittest.TestCase):
                 if n > 1:
                     self.assertEqual(stage["samples"][0]["response"]["state"], "no_staged_lamp")
 
+    def test_room_exclusions_cannot_mix_with_a_blocked_or_visible_sample(self):
+        self.capture(self.on, True, 1)
+        saved = self.capture(self.off, False, 1)
+        for stage in (0, 1):
+            data = copy.deepcopy(saved)
+            row = data["stages"][stage]["frames"][2]
+            samples = row["rendering"]["lamp_series"]["samples"]
+            samples["lamp_receivers"]["receivers"]["people"].update(visits=2, outside=1)
+            (self.off / "lamp-sweep.json").write_text(json.dumps(data))
+            with self.subTest(stage=stage):
+                report = sweep.verify(self.on, self.off)
+                self.assertIn("no_single_lamp_positive_and_blocked_receiver", report["gaps"])
+                self.assertIsNone(report["single_lamp_blocked_lane"])
+
+    def test_ordinary_actor_cannot_claim_skin_or_groom_from_another_draw(self):
+        captures = [(folder, self.capture(folder, enabled, 1))
+                    for folder, enabled in ((self.on, True), (self.off, False))]
+        for lane in ("hero_skin", "strands"):
+            for folder, saved in captures:
+                data = copy.deepcopy(saved)
+                for stage in data["stages"]:
+                    for row in stage["frames"]:
+                        samples = row["rendering"]["lamp_series"]["samples"]
+                        lanes = samples["lamp_receivers"]["receivers"]
+                        lanes[lane], lanes["people"] = lanes["people"], lanes[lane]
+                        lanes["people"].update(visits=1, state="lamp_not_evaluated")
+                (folder / "lamp-sweep.json").write_text(json.dumps(data))
+            with self.subTest(lane=lane):
+                report = sweep.verify(self.on, self.off)
+                self.assertIn("no_single_lamp_positive_and_blocked_receiver", report["gaps"])
+                self.assertIsNone(report["single_lamp_blocked_lane"])
+                # Identical counters qualify once that receiver belongs to
+                # the actor in every draw on both sides.
+                records = [sweep.read(self.on, True)[1], sweep.read(self.off, False)[1]]
+                for arm in records:
+                    for frames in arm.values():
+                        for row in frames:
+                            row["actor"] = dict(state="live", hero_skin=True, strands=lane == "strands")
+                self.assertEqual(sweep.occlusion(*records), (lane, "translated"))
+
+    def test_live_actor_cannot_claim_nearby_ordinary_receivers(self):
+        records = []
+        for folder, enabled in ((self.on, True), (self.off, False)):
+            self.capture(folder, enabled, 1)
+            records.append(sweep.read(folder, enabled)[1])
+        self.assertEqual(sweep.occlusion(*records), ("people", "translated"))
+        for frames in records[1].values():
+            for row in frames:
+                row["actor"] = dict(state="live", hero_skin=True, strands=False)
+        self.assertEqual(sweep.occlusion(*records), (None, None))
+
     def test_zero_capacity_records_all_counts_as_unavailable(self):
         saved = self.capture(self.on, True, 0)
         self.assertEqual(saved["events"], [])

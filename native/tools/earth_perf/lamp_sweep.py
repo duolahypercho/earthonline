@@ -252,6 +252,7 @@ def read(root, requested):
         values = series.updated(values, patch)
         lamps = {k: v for k, v in values.items() if k.startswith("light.")}
         highlighted = next(iter(lamps.values())) if len(lamps) == 1 else None
+        same_pose = values[series.RECEIVER] == specs[0][1][series.RECEIVER]
         observations, states, found, ambiguous = [], [], set(), set()
         for index, (label, data) in enumerate(zip(SAMPLES, frames)):
             row, previous = series.read_frame(data, edit, values, initial, run["history"],
@@ -267,10 +268,13 @@ def read(root, requested):
             row["change"] = data["change"]
             actor = light.lamp_actor(row, values[series.RECEIVER], run["asset_details"])
             counters = light.lamp_stages(row, highlighted, values[series.RECEIVER])
-            lane = "hero_skin" if actor["hero_skin"] else "people"
+            if actor["state"] == "ordinary":
+                lane = "people"
+            else:
+                lane = "hero_skin" if actor["hero_skin"] else None
             if counters["state"] != "recorded":
                 gaps.add(name + "_receiver_" + counters["reason"])
-            elif not counters["receivers"][lane]["visits"]:
+            elif lane is None or not counters["receivers"][lane]["visits"]:
                 gaps.add(name + "_receiver_unobserved")
             ranks, uncertain = sources(lamps, row, reserved)
             found.update(ranks.values())
@@ -279,7 +283,8 @@ def read(root, requested):
             if actor["state"] == "ordinary" and values[series.RECEIVER].get("live_pose"):
                 gaps.add(name + "_ordinary_pose_fallback")
             observations.append(dict(sample=previous, ranks=ranks, actor=actor, route=row["restir_receivers"],
-                                     active=shadow_active, counters=counters))
+                                     active=shadow_active, stages=counters, lamp=highlighted,
+                                     same_pose=same_pose, step=name))
             states.append(dict(sample=label, frame=last, serial=previous["serial"], dispatch=previous["dispatch"],
                                vsm_active=shadow_active, fallback=data["rendering"]["virtual_shadow_maps"]["fallback_reason"],
                                sampled=len(ranks), attempted=di["attempted"], capacity=di["capacity"],
@@ -348,21 +353,22 @@ def pair(name, enabled, disabled, gaps):
 
 
 def occlusion(on, off):
-    # Only one staged lamp has an attributable GPU source slot. A changed
-    # direct sample by itself cannot establish a blocked path.
-    for lane in light.LAMP_RECEIVERS:
-        def observed(group, state):
-            for records in (on, off):
-                if group not in records:
-                    return False
-                for frame in records[group][1:]:
-                    v = frame["counters"].get("receivers", {}).get(lane)
-                    if not v or v["state"] != state or (state == "positive" and v["blocked"]):
-                        return False
-            return True
-        for visible, blocked in (("origin", "translated"), ("translated", "origin")):
-            if observed("01-" + visible, "positive") and observed("01-" + blocked, "blocked"):
-                return lane, blocked
+    # Only the single lamp has an attributable GPU slot. Classify both
+    # arms together so every later draw at each position must agree on
+    # the receiver and pass the same room gates as the editor series.
+    frames = []
+    for records in (on, off):
+        for name in ("01-origin", "01-translated"):
+            draws = records.get(name, ())
+            if len(draws) != len(SAMPLES):
+                return None, None
+            frames.extend(draws[1:])
+    for lane, result in light.lamp_comparison(frames).items():
+        positions = result["positions"]
+        if (result["positive_and_blocked"] and len(positions) == 2
+                and sum(len(p["steps"]) for p in positions) == len(frames)):
+            blocked = next(p for p in positions if p["state"] == "blocked")
+            return lane, blocked["steps"][0].split("-", 1)[1]
     return None, None
 
 
