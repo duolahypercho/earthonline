@@ -1133,7 +1133,15 @@ pub fn model_upload(
             normal: if n == 0 {
                 0
             } else {
-                let curv = eo_assets::glb::unpack_normal_curv(n).clamp(-118, 118);
+                // ObjectKind::Model also carries the station's baked light,
+                // sign and moving step tags. A single step byte excludes the
+                // entire static model from ray export. Keep the nearest
+                // unreserved curvature on ordinary building uploads.
+                let curv = match eo_assets::glb::unpack_normal_curv(n) {
+                    24 => 23,
+                    25 | 26 => 27,
+                    c => c.clamp(-118, 118),
+                };
                 eo_assets::glb::pack_normal_with_curv((nm * eo_assets::glb::unpack_normal(n)).to_array(), curv)
             },
             color: white,
@@ -2529,6 +2537,64 @@ mod kit_repeat_tests {
                 let row = set.materials.resolve(&kit, &mask);
                 assert!(set.materials.gpu[row as usize].is_blend());
             }
+        }
+    }
+
+    #[test]
+    fn static_model_curvature_preserves_ray_admission_and_station_tags() {
+        use crate::rt_gi::lumen::scene::source::Source;
+        use crate::rt_scene::nanite::Model;
+        use eo_assets::glb::{CookedModel, CookedPart, pack_normal_with_curv, unpack_normal_curv};
+        use glam::{DMat4, DVec3};
+
+        let normal = |c| pack_normal_with_curv([0., 1., 0.], c);
+        let mut model = CookedModel {
+            positions: vec![[0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            indices: vec![0, 2, 1, 1, 2, 3, 0, 1, 3, 0, 3, 2],
+            parts: vec![CookedPart {
+                material: 0, first_index: 0, index_count: 12, min: [0.; 3], max: [1.; 3],
+            }],
+            ..Default::default()
+        };
+        let mut set = AuthoredSet::empty();
+        let frame = eo_assets::placement::footprint_frame(
+            &[DVec2::ZERO, DVec2::X, DVec2::ONE, DVec2::Y], 0,
+        ).unwrap();
+        set.buildings.push(AuthoredBuilding {
+            id: "static".into(), record_key: "static".into(),
+            asset: AssetRef { url: "static.glb".into(), sha256: "0".repeat(64), bytes: 0, storey: None },
+            placement: Placement {
+                world_from_model: DMat4::IDENTITY, frame, base_y: 0., drift_m: 0.,
+                lod_center: DVec3::ZERO, lod_radius: 2.,
+            },
+            group: 7,
+            slot: ModelSlot {
+                vertex_offset: 0, vertex_count: 4, index_offset: 0, index_count: 12,
+                object_offset: 0, object_count: 1,
+            },
+            counts: GlbCounts::default(), material_map: vec![0],
+            prepared: Mutex::new(None), weather: Default::default(),
+        });
+        let direct = |up: &ModelUpload| Model::direct(&up.objects, 7, Source {
+            vertices: &up.vertices, indices: &up.indices, vertex_at: 0, index_at: 0,
+        }, &set.materials.gpu);
+        for samples in [[24, 25, 26, -26], [23, 27, 0, 118], [-127, -24, 119, 127]] {
+            model.normals = samples.map(normal).to_vec();
+            let mut up = model_upload(&set, 0, &model, ArenaBase::default(), &set.materials.gpu).unwrap();
+            assert_eq!(direct(&up).unwrap().geoms[0].index_count, 12);
+            for (v, c) in up.vertices.iter().zip(samples) {
+                let stored = unpack_normal_curv(v.normal);
+                assert_eq!(v.normal & 0x00ff_ffff, normal(c) & 0x00ff_ffff);
+                assert!(!(24..=26).contains(&stored));
+                if (24..=26).contains(&c) {
+                    assert_eq!(stored.abs_diff(c), (c - 23).min(27 - c) as u8);
+                } else {
+                    assert_eq!(stored, c.clamp(-118, 118));
+                }
+            }
+            // Deliberate step data must still force the ordinary fallback.
+            up.vertices[1].normal = normal(26);
+            assert!(direct(&up).is_none());
         }
     }
 
