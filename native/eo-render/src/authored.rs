@@ -547,10 +547,17 @@ impl MaterialTable {
             }
             return id;
         }
-        let key = format!(
+        let mut key = format!(
             "{}|{:?}|{}|{}|{:?}|{}|{:?}",
             m.name, m.base_color, m.metallic, m.roughness, m.emissive, m.emissive_strength, m.alpha_mode
         );
+        // Two primitives can share every factor but have different masks.
+        // Even adjacent f32 cutoffs can put them on opposite draw lists.
+        if m.alpha_mode == AlphaMode::Mask {
+            use std::fmt::Write;
+            let cutoff = if m.alpha_cutoff == 0. { 0. } else { m.alpha_cutoff };
+            write!(key, "|cutoff={:08x}", cutoff.to_bits()).unwrap();
+        }
         if let Some(&i) = self.by_key.get(&key).filter(|_| !self.gltf_materials || (m.extensions == Default::default() && (self.gltf_factors_only || m.extension_maps.is_empty()))) {
             return i;
         }
@@ -570,16 +577,12 @@ impl MaterialTable {
         } else {
             m.metallic
         };
-        // MASK with a constant alpha: drawn or not, decided once.
-        if m.alpha_mode == AlphaMode::Mask && m.base_color[3] < m.alpha_cutoff {
-            // Fully cut out: keep it in the table but transparent at zero opacity.
-        }
+        // Equality passes the mask. A malformed threshold cannot establish
+        // opaque coverage, so keep it on the ordinary transparent route.
+        let cut_out = m.alpha_mode == AlphaMode::Mask
+            && (!m.alpha_cutoff.is_finite() || m.alpha_cutoff < 0. || m.base_color[3] < m.alpha_cutoff);
         let s = m.emissive_strength;
-        let mut flags = if blend || (m.alpha_mode == AlphaMode::Mask && m.base_color[3] < m.alpha_cutoff) {
-            F_BLEND
-        } else {
-            0
-        };
+        let mut flags = if blend || cut_out { F_BLEND } else { 0 };
         if is_glass {
             flags |= F_GLASS;
         }
@@ -588,7 +591,7 @@ impl MaterialTable {
                 m.base_color[0],
                 m.base_color[1],
                 m.base_color[2],
-                if m.alpha_mode == AlphaMode::Mask { if m.base_color[3] < m.alpha_cutoff { 0.0 } else { 1.0 } } else if blend { m.base_color[3] } else { 1.0 },
+                if cut_out { 0.0 } else if blend && m.alpha_mode != AlphaMode::Mask { m.base_color[3] } else { 1.0 },
             ],
             emissive: [m.emissive[0] * s, m.emissive[1] * s, m.emissive[2] * s, 0.0],
             params: [if silver { m.roughness.min(0.04) } else { m.roughness }, metallic, 0.0, 0.0],
@@ -2372,6 +2375,134 @@ mod kit_repeat_tests {
         assert_eq!(uv0_sign_flags(uv, "door:stainless"), uv);
         assert_eq!(uv0_sign_flags(uv, "interior-sign"), uv);
         assert_eq!(uv0_sign_flags(0, "panel:outdoor-sign"), 0);
+    }
+
+    #[test]
+    fn multipart_mask_cutoffs_survive_cache_placement_and_ordinary_fallback() {
+        use crate::cluster_geometry::submission::{State, validate_and_cook};
+        use eo_assets::cache::{decode, encode};
+        use glam::{DMat4, DVec3};
+        use serde_json::json;
+
+        // Adjacent thresholds straddle the same constant alpha on two
+        // equally named primitives. Each part has four faces for admission.
+        let threshold = f32::from_bits(0.5f32.to_bits() + 1);
+        let mask = |cutoff: f32| json!({
+            "name": "mesh-screen", "alphaMode": "MASK", "alphaCutoff": cutoff,
+            "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 0.5]}
+        });
+        let mut bin = Vec::new();
+        for x in [0f32, 2.] {
+            for v in [x, 0., 0., x + 1., 0., 0., x, 1., 0., x, 0., 1.] {
+                bin.extend(v.to_le_bytes());
+            }
+        }
+        bin.extend([0, 2, 1, 1, 2, 3, 0, 1, 3, 0, 3, 2]);
+        let doc = json!({
+            "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}], "nodes":[{"mesh":0}],
+            "buffers":[{"byteLength":bin.len()}], "bufferViews":[{"buffer":0,"byteLength":bin.len()}],
+            "accessors":[
+                {"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[0,0,0],"max":[1,1,1]},
+                {"bufferView":0,"byteOffset":48,"componentType":5126,"count":4,"type":"VEC3","min":[2,0,0],"max":[3,1,1]},
+                {"bufferView":0,"byteOffset":96,"componentType":5121,"count":12,"type":"SCALAR"}
+            ],
+            "meshes":[{"primitives":[
+                {"attributes":{"POSITION":0},"indices":2,"material":0},
+                {"attributes":{"POSITION":1},"indices":2,"material":1}
+            ]}],
+            "materials":[mask(0.5), mask(threshold)]
+        });
+        let bytes = gltf::binary::Glb {
+            header: gltf::binary::Header { magic: *b"glTF", version: 2, length: 0 },
+            json: serde_json::to_vec(&doc).unwrap().into(),
+            bin: Some(bin.into()),
+        }.to_vec().unwrap();
+        let source = eo_assets::glb::cook_glb(&bytes).unwrap();
+        let cached = decode(&encode(&source)).unwrap();
+        let asset = AssetRef {
+            url: "shared.glb".into(), sha256: eo_assets::glb::sha256_hex(&bytes),
+            bytes: bytes.len() as u64, storey: None,
+        };
+        let kit = KitLibrary::load().unwrap();
+        let frame = eo_assets::placement::footprint_frame(
+            &[DVec2::ZERO, DVec2::X, DVec2::ONE, DVec2::Y], 0,
+        ).unwrap();
+        for (advanced, order) in [(false, [0, 1]), (false, [1, 0]), (true, [0, 1]), (true, [1, 0])] {
+            let mut set = AuthoredSet::empty();
+            set.materials.gltf_materials = advanced;
+            let mut vertices = Vec::new();
+            let mut indices = Vec::new();
+            let mut objects = Vec::new();
+            let mut parts = Vec::new();
+            for (i, model) in [&source, &cached].into_iter().enumerate() {
+                assert_eq!(model.materials[1].alpha_cutoff, threshold);
+                let mut rows = [0; 2];
+                for j in order {
+                    rows[j] = set.materials.resolve(&kit, &model.materials[j]);
+                }
+                assert_ne!(rows[0], rows[1]);
+                let origin = DVec3::X * (i as f64 * 4.);
+                let record = format!("instance-{i}");
+                set.buildings.push(AuthoredBuilding {
+                    id: record.clone(), record_key: record.clone(), asset: asset.clone(),
+                    placement: Placement {
+                        world_from_model: DMat4::from_translation(origin), frame, base_y: 0., drift_m: 0.,
+                        lod_center: origin, lod_radius: 4.,
+                    },
+                    group: i as u32,
+                    slot: ModelSlot {
+                        vertex_offset: vertices.len() as u32, vertex_count: model.positions.len() as u32,
+                        index_offset: indices.len() as u32, index_count: model.indices.len() as u32,
+                        object_offset: objects.len() as u32, object_count: 2,
+                    },
+                    counts: GlbCounts::default(), material_map: rows.to_vec(),
+                    prepared: Mutex::new(None), weather: Default::default(),
+                });
+                let upload = model_upload(&set, i, model, ArenaBase::default(), &set.materials.gpu).unwrap();
+                for (j, o) in upload.objects.iter().enumerate() {
+                    assert_eq!(o.material, rows[j]);
+                    assert_eq!(o.kind & BLEND_BIT != 0, j == 1);
+                    assert_eq!(set.materials.gpu[o.material as usize].base[3], if j == 0 { 1. } else { 0. });
+                    let mut p = model_primitive(
+                        &asset.url, &record, &asset.sha256, j, model.parts[j].material, o.material,
+                    ).unwrap();
+                    p.scene_id = objects.len() as u32;
+                    parts.push(p);
+                    objects.push(*o);
+                }
+                vertices.extend(upload.vertices);
+                indices.extend(upload.indices);
+            }
+            assert_eq!(set.materials.factor_materials, 2);
+            assert_ne!(parts[0].key.object, parts[2].key.object);
+            let (batch, cooked) = validate_and_cook(
+                &vertices, &indices, &objects, &set.materials, &parts, None, true,
+            ).unwrap();
+            assert!(cooked.page_report.applied);
+            assert_eq!(cooked.object_ids, [0, 2]);
+            for id in [0, 2] {
+                assert!(cooked.clusters.iter().any(|c| c.object_id == id));
+            }
+            for p in &parts {
+                let binding = batch.registration(p.scene_id).unwrap();
+                assert_eq!(binding.primitive, p);
+                assert_eq!(p.original_material, p.key.part);
+                assert_eq!(binding.state, if p.key.part == 0 { State::Rigid } else { State::Ordinary });
+            }
+
+            // Signed zero expresses one threshold. A malformed import must
+            // never inherit a valid opaque row, even when the name matches.
+            let mut mask = source.materials[0].clone();
+            mask.alpha_cutoff = 0.;
+            let zero = set.materials.resolve(&kit, &mask);
+            mask.alpha_cutoff = -0.;
+            assert_eq!(set.materials.resolve(&kit, &mask), zero);
+            for bad in [-1., f32::NAN, f32::INFINITY] {
+                mask.alpha_cutoff = bad;
+                let row = set.materials.resolve(&kit, &mask);
+                assert!(set.materials.gpu[row as usize].is_blend());
+            }
+        }
     }
 
     #[test]
