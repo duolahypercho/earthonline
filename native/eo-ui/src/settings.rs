@@ -1570,13 +1570,6 @@ impl PlayerSettings {
         }
     }
 
-    pub fn perf_readout_label(&self) -> &'static str {
-        match self.perf_readout.as_str() {
-            "fps" => "FPS",
-            "detailed" => "Detailed",
-            _ => "Off",
-        }
-    }
 }
 
 /// Everything the menus edit.
@@ -1971,24 +1964,6 @@ impl Settings {
             _ => "1080p",
         }
         .to_string();
-    }
-
-    /// Estimated GPU load `0.0..=1.0` from active preset, quality dials, resolution and density.
-    pub fn gpu_load_estimate(&self, play_defaults: bool) -> f32 {
-        let sh = self.shadow_quality_level(play_defaults) as f32 / 3.0;
-        let lt = self.lighting_quality_level(play_defaults) as f32 / 3.0;
-        let wd = self.world_detail_level(play_defaults) as f32 / 3.0;
-        let fg = self.foliage_detail_level(play_defaults) as f32 / 3.0;
-        let dens = self.player.traffic_density as f32;
-        let scale = self.performance.resolution_scale as f32;
-        let res_mul = match self.player.resolution.as_str() {
-            "1280x720" => 0.78,
-            "1920x1080" => 1.0,
-            "2560x1440" => 1.15,
-            _ => 1.12,
-        };
-        let base = 0.28 * sh + 0.30 * lt + 0.22 * wd + 0.12 * fg + 0.08 * dens;
-        (base * (0.65 + 0.35 * scale) * res_mul).clamp(0.14, 0.98)
     }
 
     /// Reset all player settings cleanly to defaults.

@@ -47,8 +47,6 @@ struct App {
     keys: HashSet<KeyCode>,
     looking: bool,
     last: Instant,
-    fps_frames: u32,
-    fps_t: Instant,
     process_start: Instant,
     first_frame_reported: bool,
 }
@@ -118,8 +116,6 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         keys: HashSet::new(),
         looking: false,
         last: Instant::now(),
-        fps_frames: 0,
-        fps_t: Instant::now(),
         process_start,
         first_frame_reported: false,
     };
@@ -313,21 +309,6 @@ impl App {
         if !self.first_frame_reported {
             self.first_frame_reported = true;
             println!("process start -> first presented frame: {:.0} ms", self.process_start.elapsed().as_secs_f64() * 1e3);
-        }
-        self.fps_frames += 1;
-        let el = self.fps_t.elapsed().as_secs_f32();
-        if el >= 1.0 {
-            if let Some(lab) = &self.lab {
-                g.window.set_title(&lab.title(&g.renderer.look));
-            } else {
-                g.window.set_title(&format!(
-                    "Earth Online native slice - {:.0} fps ({:.2} ms) - slice renderer, not the game",
-                    self.fps_frames as f32 / el,
-                    el * 1e3 / self.fps_frames as f32
-                ));
-            }
-            self.fps_frames = 0;
-            self.fps_t = Instant::now();
         }
     }
 }

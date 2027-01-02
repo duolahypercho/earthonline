@@ -1806,10 +1806,6 @@ impl Ui {
                 self.hud_picked = true;
                 cycle_str(&mut self.settings.player.hud_visibility, settings::HUD_VISIBILITY_MODES)
             }
-            "perfReadout" => {
-                cycle_str(&mut self.settings.player.perf_readout, settings::PERF_READOUT_MODES);
-                self.settings.performance.show_fps = self.settings.player.perf_readout != "off";
-            }
             "interactionKey" => self.settings.player.interact_with_f = !self.settings.player.interact_with_f,
             "sprintToggle" => self.settings.player.sprint_toggle = !self.settings.player.sprint_toggle,
             "speedMph" => self.settings.player.speed_mph = !self.settings.player.speed_mph,

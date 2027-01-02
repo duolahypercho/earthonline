@@ -1307,16 +1307,6 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 desc: "Shows contextual interaction hints like entering vehicles and opening doors.",
                 live: true,
             },
-            SettingRow {
-                label: "Performance Readout",
-                value: pl.perf_readout_label().to_string(),
-                kind: RowKind::Cycle,
-                action: Action::PlayerCycle("perfReadout", 0),
-                frac: None,
-                toggle_on: false,
-                desc: "Overlays a quiet real-time frame rate counter in the corner of the viewport.",
-                live: true,
-            },
         ],
     }
 }
@@ -1620,8 +1610,8 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
     let footer_st = st(Stack::Pause, 400, c.len(Len::Clamp(theme::px(11.5), theme::vw(0.80), theme::px(13.5))));
     let footer_y = card.bottom() - pad - footer_st.size * 1.15;
     let fb = p.text.baseline(footer_st, footer_y, 1.15);
-    let show_gpu_meter = matches!(c.player_tab, PlayerSettingsTab::Graphics | PlayerSettingsTab::Display);
-    let lower_limit = if show_gpu_meter { footer_y - 54.0 } else { footer_y - 22.0 };
+    let graphics_or_display = matches!(c.player_tab, PlayerSettingsTab::Graphics | PlayerSettingsTab::Display);
+    let lower_limit = footer_y - 22.0;
     let sec_hdr = st(Stack::Pause, 600, 11.0).tracking(0.10).upper();
 
     match c.player_tab {
@@ -1696,19 +1686,17 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
             p.text(ix, hb2, "Active HUD Modules", sec_hdr, ds::ACCENT);
             iy += 20.0;
             let pl = &c.settings.player;
-            let modules: [(&str, &str, bool); 5] = [
+            let modules: [(&str, &str, bool); 4] = [
                 (if c.context_hud { "Walking map" } else { "Minimap" }, if !pl.show_minimap { "Hidden" } else if c.context_hud { "On route" } else { "Visible" }, pl.show_minimap),
                 if c.context_hud { ("Clock", "Pause", true) } else { ("Compass", if pl.show_compass { "Visible" } else { "Hidden" }, pl.show_compass) },
                 ("Speedometer", if pl.speed_mph { "MPH" } else { "KM/H" }, true),
                 ("Key Prompts", if pl.show_prompts { "Enabled" } else { "Hidden" }, pl.show_prompts),
-                ("Perf Readout", pl.perf_readout_label(), pl.perf_readout != "off"),
             ];
             let half_w = (iw - 14.0) * 0.5;
-            let show_rows = if lower_limit - iy >= 104.0 { modules.len() } else { 4 };
             let step = if lower_limit - iy > 116.0 { 32.0 } else { 29.0 };
             let l_st = st(Stack::Pause, 400, 11.5);
             let v_st = st(Stack::Pause, 500, 11.5);
-            for (mi, (name, val, on)) in modules.iter().take(show_rows).enumerate() {
+            for (mi, (name, val, on)) in modules.iter().enumerate() {
                 let bx = ix + (mi % 2) as f32 * (half_w + 14.0);
                 let by = iy + (mi / 2) as f32 * step;
                 let chip = Rect::new(bx, by, half_w, 26.0);
@@ -1751,73 +1739,8 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
         _ => {}
     }
 
-    // 4c. Bottom Hardware Impact Meter (on Graphics & Display) + Live/Restart Status Footer.
-
-    if show_gpu_meter {
-        let load = c.settings.gpu_load_estimate(c.play_defaults);
-        let (load_tier, load_col, fps_target) = if load < 0.36 {
-            ("LOW", ds::LIVE, "Target: 120+ FPS at 1080p")
-        } else if load < 0.62 {
-            ("MODERATE", theme::hex(0xd4b968), "Target: 90+ FPS at 1080p")
-        } else if load < 0.84 {
-            ("HIGH", ds::ACCENT, "Target: 60+ FPS at 1080p")
-        } else {
-            ("EXTREME", ds::CAUTION, "Target: 45\u{2013}60 FPS at 1080p")
-        };
-        let bar_h = 16.0;
-        let load_st = st(Stack::Pause, 500, c.len(Len::Clamp(theme::px(11.0), theme::vw(0.76), theme::px(13.0)))).tracking(0.05).upper();
-        let bar_y = footer_y - 10.0 - bar_h;
-        let lbl_y = bar_y - 8.0 - load_st.size * 1.15;
-
-        let lb_b = p.text.baseline(load_st, lbl_y, 1.15);
-        let pre_w = p.text(ix, lb_b, "Estimated GPU load: ", load_st, rgba(168, 178, 190, 0.84));
-        p.text(ix + pre_w, lb_b, load_tier, load_st, load_col);
-
-        // 4-segment gradient meter inside sleek rounded recessed trough with silky rounded left & right endcaps.
-        let bar_r = Rect::new(ix, bar_y, iw, bar_h);
-        p.rrect(bar_r, bar_h * 0.5, rgba(10, 13, 19, 0.78));
-        let in_h = bar_h - 4.0;
-        let cap_r = in_h * 0.5;
-        let fill_w = ((iw - 4.0) * load).clamp(in_h + 4.0, iw - 4.0);
-        let bar_cy = bar_y + bar_h * 0.5;
-        let fill_x0 = ix + 2.0;
-        let fill_x1 = fill_x0 + fill_w;
-        // Rounded left cap (seafoam).
-        p.ellipse(fill_x0 + cap_r, bar_cy, cap_r, cap_r, 0.0, theme::hex(0x4ec498));
-        // Rounded right cap (interpolated active color).
-        let tip_col = if load < 0.45 {
-            theme::hex(0x88c284)
-        } else if load < 0.78 {
-            ds::ACCENT
-        } else {
-            theme::hex(0xe26f55)
-        };
-        p.ellipse(fill_x1 - cap_r, bar_cy, cap_r, cap_r, 0.0, tip_col);
-        // Gradient body between left and right caps.
-        let body_r = Rect::new(fill_x0 + cap_r, bar_y + 2.0, (fill_w - in_h).max(1.0), in_h);
-        let screen = [w, h];
-        p.set_scissor(Some(body_r), screen);
-        p.linear(
-            Rect::new(fill_x0, bar_y + 2.0, iw - 4.0, in_h),
-            Dir::ToRight,
-            &[
-                (0.0, theme::hex(0x4ec498)),
-                (0.45, theme::hex(0xb8c072)),
-                (0.76, ds::ACCENT),
-                (1.0, theme::hex(0xe26f55)),
-            ],
-        );
-        p.set_scissor(None, screen);
-        // 3 crisp vertical dark segment dividers at 25%, 50%, 75%.
-        for seg in 1..4 {
-            let sx = ix + iw * (seg as f32 / 4.0);
-            p.rect(Rect::new(sx - 1.0, bar_y + 1.0, 2.0, bar_h - 2.0), rgba(14, 18, 25, 0.92));
-        }
-        p.rrect_stroke(bar_r, bar_h * 0.5, 1.0, rgba(255, 255, 255, 0.16));
-
-        p.text(ix, fb, fps_target, footer_st, rgba(168, 178, 190, 0.84));
-    } else {
-        p.rect(Rect::new(ix, footer_y - 12.0, iw, 1.0), rgba(255, 255, 255, 0.09));
+    p.rect(Rect::new(ix, footer_y - 12.0, iw, 1.0), rgba(255, 255, 255, 0.09));
+    if !graphics_or_display {
         let note_l = match c.player_tab {
             PlayerSettingsTab::Audio => "Changes update the live city mix immediately",
             PlayerSettingsTab::Controls => "Saved automatically to player profile",
@@ -1826,7 +1749,7 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
         p.text(ix, fb, note_l, footer_st, rgba(168, 178, 190, 0.80));
     }
 
-    let needs_restart = show_gpu_meter && (c.startup.is_some_and(|snap| c.settings.needs_restart(snap, c.play_defaults)) || !active_row.live);
+    let needs_restart = graphics_or_display && (c.startup.is_some_and(|snap| c.settings.needs_restart(snap, c.play_defaults)) || !active_row.live);
     let (status_txt, status_dot) = if needs_restart {
         ("Restart Required", ds::ACCENT)
     } else if c.hdr.is_none() && matches!(active_row.action, Action::PlayerSlider("hdrPeak" | "hdrPaperWhite" | "hdrUiBrightness")) {
