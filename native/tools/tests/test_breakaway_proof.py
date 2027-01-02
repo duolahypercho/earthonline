@@ -15,29 +15,41 @@ BASE = ["--play", "--no-smooth-time", "--fillmore-geary-detail"]
 X, Z = drive.AIM
 
 
-def plate(enabled=True):
-    post = dict(source=7, part=12, slot=112, home=[X, 2, Z], model=4,
+def plate(enabled=True, aim=drive.AIM):
+    x, z = aim
+    post = dict(source=7, part=12, slot=112, home=[x, 2, z], model=4,
                 plate_model=5, plate_variant=42)
-    return dict(tile=[-10, -6], part=13, slot=113, at=[X, 4.3, Z + 0.03],
+    return dict(tile=[int(x // 128), int(z // 128)], part=13, slot=113, at=[x, 4.3, z + 0.03],
                 detached=False, post=post if enabled else None)
 
 
-def ownership(enabled, hit):
-    sign = plate(enabled)
+def ownership(enabled, hit, aim=drive.AIM):
+    sign = plate(enabled, aim)
+    x, z = aim
     rows = []
     if hit:
         sign["detached"] = True
         for model, variant, part in ((4, 0, 12), (5, 42, 13)):
             rows.append(dict(body=94, tile=sign["tile"], source=7, part=part, slot=100 + part,
-                             model=model, variant=variant, body_position=[X+1, 2, Z],
+                             model=model, variant=variant, body_position=[x+1, 2, z],
                              trace="tilted_excluded"))
     return dict(signs=[sign], enabled=enabled, bodies=int(hit), unbound_bodies=0,
                 resident_bodies=int(hit), resident_parts=len(rows), sample=rows)
 
 
+def feedback(serial):
+    witness = dict(instance=112, model=4, mesh=34, packed_pose=0x800000ef, source_first=18,
+                   source_count=12, page_first=4096, draw_count=9, instances=3, loose=1)
+    view = dict(resident_commands=1, trimmed_commands=1, witness=witness)
+    return dict(bound_parts=2, pool=dict(generation=1, resident=1, capacity=2, installed_after=2),
+                sample=dict(active=True, serial=serial, age=1, generation=1, camera=view, sun=copy.deepcopy(view)))
+
+
 class PrivatePlay:
     """Only emulate input transport and presentations. No engine process."""
-    def __init__(self, enabled):
+    def __init__(self, enabled, alternate=False):
+        self.alternate = alternate
+        self.start, self.aim = ((-26.5, 12.), (-0.5, 12.)) if alternate else (drive.START, drive.AIM)
         self.enabled = enabled
         self.commands = []
         self.frame = self.driven = 0
@@ -55,12 +67,17 @@ class PrivatePlay:
             if data["input"].get("forward"):
                 self.driven += 1
         elif name in ("earth_status", "earth_frame"):
-            here = [drive.START[0], 2, drive.START[1]] if not self.driven else [X-2, 2, Z]
+            x, z = self.aim
+            here = [self.start[0], 2, self.start[1]] if not self.driven else [x-2, 2, z]
             driver = dict(car="vehicle.sedan", throttle=float(self.driven > 0))
             player = dict(mode="Driving(1)" if self.boarded else "OnFoot", feet=here,
                           activated=int(self.activated), driving=driver if self.boarded else None)
             props = dict(enabled=True, gpu_enabled=True,
-                         breakaway=ownership(self.enabled, self.enabled and bool(self.driven)))
+                         breakaway=ownership(self.enabled, self.enabled and bool(self.driven), self.aim))
+            if self.alternate and self.enabled and self.driven:
+                props["breakaway_pages"] = feedback(self.frame)
+            elif self.alternate and not self.enabled:
+                props["breakaway_pages"] = {"fallback": "breakaway props disabled", "sample": None}
             stream = dict(props=props, presented_frame=self.frame)
             result.update(offscreen=True, editable=True, values={"paused": False}, player=player,
                           viewport=[1920, 1080], camera={}, rendering={"city_stream": stream})
@@ -70,15 +87,16 @@ class PrivatePlay:
 
 
 class TestBreakawayProof(unittest.TestCase):
-    def report(self, enabled):
+    def report(self, enabled, alternate=False):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         release.save_json(root / "inputs.json", dict(
             editor_check=True, breakaway_check=True, commits={"game": "abc"},
-            args=BASE + [drive.ON if enabled else drive.OFF]))
+            args=BASE + [drive.ON if enabled else drive.OFF]
+            + (["--spawn", "-26.5,12,1.5707963267948966"] if alternate else [])))
         (root / "result.log").write_text("Earth live READY\n")
-        host = PrivatePlay(enabled)
+        host = PrivatePlay(enabled, alternate)
         with patch.object(drive.game, "request", side_effect=host.request):
             drive.inspect(root, root)
         start = next(i for i, c in enumerate(host.commands) if c[0] == "earth_activate")
@@ -90,11 +108,7 @@ class TestBreakawayProof(unittest.TestCase):
         return root
 
     def test_piece_commands_bind_to_the_driven_post_and_published_pool(self):
-        witness = dict(instance=112, model=4, mesh=34, packed_pose=239, source_first=18, source_count=12,
-                       page_first=4096, draw_count=9, instances=3, loose=1)
-        view = dict(resident_commands=1, trimmed_commands=1, witness=witness)
-        report = dict(bound_parts=2, pool=dict(generation=1, resident=1, capacity=2, installed_after=2),
-                      sample=dict(serial=4, age=1, generation=1, camera=view, sun=copy.deepcopy(view)))
+        report = feedback(4)
         row = dict(frame=30, loose=ownership(True, True), pages=report)
         pair = drive.page_draws([row, dict(row, frame=31)], plate(), True)
         self.assertEqual(pair["state"], "matched")
@@ -144,6 +158,80 @@ class TestBreakawayProof(unittest.TestCase):
             f.write("gpu: uncaptured error: validation failed\n")
         with self.assertRaisesRegex(ValueError, "Renderer failed"):
             drive.compare(on, off)
+
+    def test_portable_course_crosses_with_registered_pose_and_control(self):
+        self.assertEqual(drive.route(["--spawn", "-1248,-728,0"]), (drive.START, drive.AIM))
+        for malformed in ("0,0,inf", "0", "-1,2,3,4"):
+            with self.assertRaises(ValueError):
+                drive.route(["--spawn", malformed])
+        on, off = self.report(True, True), self.report(False, True)
+        pair = drive.compare(on, off, strict_pages=True, require_crossing=True)
+        hit = pair["active"]["crossing"]
+        self.assertEqual((hit["source"], hit["to"], hit["body"], hit["slot"]), ([-1, 0], [0, 0], 94, 112))
+        self.assertIsNone(pair["inactive"]["crossing"])
+        pages = pair["active"]["index_pages"]["paired"]
+        self.assertTrue(pages and all(page["body"] == hit["body"] for page in pages))
+        with self.assertRaisesRegex(ValueError, "disabled page control"):
+            steps = release.load_json(off / "drive.json", [])
+            steps[1]["pages"] = None
+            release.save_json(off / "drive.json", steps)
+            drive.compare(on, off, strict_pages=True)
+
+    def test_require_crossing_rejects_player_only_and_a_returning_piece(self):
+        on, off = self.report(True), self.report(False)
+        with self.assertRaisesRegex(ValueError, "paired camera"):
+            drive.compare(on, off, strict_pages=True)
+        steps = release.load_json(on / "drive.json", [])
+        steps[-1]["car"][0] = -1151.
+        release.save_json(on / "drive.json", steps)
+        with self.assertRaisesRegex(ValueError, "street tile"):
+            drive.compare(on, off, require_crossing=True)
+        on, off = self.report(True, True), self.report(False, True)
+        image = release.load_json(on / "01-after.json", {})
+        for row in image["rendering"]["city_stream"]["props"]["breakaway"]["sample"]:
+            row["body_position"][0] = -0.1
+        release.save_json(on / "01-after.json", image)
+        with self.assertRaisesRegex(ValueError, "street tile"):
+            drive.compare(on, off, require_crossing=True)
+
+    def test_crossing_needs_new_feedback_after_body_reaches_the_adjacent_tile(self):
+        on, off = self.report(True, True), self.report(False, True)
+        steps = release.load_json(on / "drive.json", [])
+        for row in steps[1:-1]:
+            for part in row["loose"]["sample"]:
+                part["body_position"][0] = -0.25
+        # The last presentation only repeats the previous serial.
+        steps[-1]["pages"] = steps[-2]["pages"]
+        release.save_json(on / "drive.json", steps)
+        self.assertTrue(drive.compare(on, off, require_crossing=True)["active"]["crossing"])
+        with self.assertRaisesRegex(ValueError, "No new paired feedback"):
+            drive.compare(on, off, strict_pages=True, require_crossing=True)
+
+    def test_strict_pages_rejects_independent_serials_invalid_flags_and_unrelated_poses(self):
+        on, off = self.report(True, True), self.report(False, True)
+        steps = release.load_json(on / "drive.json", [])
+        for defect in ("serial", "flag", "pose", "active", "slot", "roster", "fallback"):
+            rows = copy.deepcopy(steps)
+            for i, row in enumerate(rows[1:]):
+                sample = row["pages"]["sample"]
+                if defect == "serial":
+                    sample["camera" if i % 2 else "sun"].update(resident_commands=0, trimmed_commands=0, witness=None)
+                elif defect == "flag":
+                    for view in ("sun", "camera"):
+                        sample[view]["witness"]["packed_pose"] = 239
+                elif defect == "pose":
+                    sample["sun"]["witness"]["packed_pose"] += 1
+                elif defect == "slot":
+                    sample["camera"]["witness"]["instance"] += 1
+                elif defect == "roster":
+                    row["pages"]["bound_parts"] += 1
+                elif defect == "fallback":
+                    row["pages"]["fallback"] = "prop views suppressed"
+                else:
+                    sample["active"] = False
+            release.save_json(on / "drive.json", rows)
+            with self.subTest(defect=defect), self.assertRaisesRegex(ValueError, "paired camera"):
+                drive.compare(on, off, strict_pages=True)
 
     def test_reject_partial_or_unrelated_drives(self):
         on, off = self.report(True), self.report(False)

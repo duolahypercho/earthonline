@@ -1,5 +1,11 @@
 """Private --play check of real registered props. Compare two worker reports with
-python3 -B -m tools.earth_perf.breakaway_proof ACTIVE_REPORT INACTIVE_REPORT
+python3 -B -m tools.earth_perf.breakaway_proof ACTIVE_REPORT INACTIVE_REPORT --strict-pages
+
+For another approach, use the same --spawn X,Z,YAW with nonzero yaw in
+radians on both launches. Stage the sedan at X,Z and aim at the resident
+plate nearest 26 m ahead. Zero yaw preserves the original proof route.
+Use --require-crossing to demand that the original post reaches another
+128 m street tile in the saved drive and remains there in the last image.
 
 The sign and sedan are ordinary city assets. Position the player only while
 staging the run. From boarding to braking every action goes through earth_play.
@@ -19,6 +25,7 @@ from .editor_proof import presented
 # assume it survived clearance. Pick by the actual resident plate in both modes.
 START = (-1254.7027, -710.1084)
 AIM = (-1230.4245, -719.8874)
+TILE_M = 128  # eo_street::STREET_TILE_M
 OBJECT = "object.breakaway_sedan"
 ON, OFF = "--breakaway-props", "--no-breakaway-props"
 
@@ -48,14 +55,30 @@ def xz(point):
     return point[0], point[2]
 
 
+def route(args):
+    if "--spawn" in args:
+        pos = args.index("--spawn") + 1
+        require(args.count("--spawn") == 1 and pos < len(args), "Ambiguous spawn")
+        spawn = [float(v) for v in args[pos].split(",")]
+        require(len(spawn) in (2, 3) and all(map(math.isfinite, spawn)), "Invalid spawn")
+        if len(spawn) == 3 and spawn[2] != 0:
+            x, z, yaw = spawn
+            return (x, z), (x + 26 * math.sin(yaw), z + 26 * math.cos(yaw))
+    return START, AIM
+
+
+def tile(point):
+    return [math.floor(v / TILE_M) for v in xz(point)]
+
+
 def identity(sign):
     return sign["tile"], sign["part"], sign["at"]
 
 
-def target(signs):
+def target(signs, aim=AIM):
     # Registration is deliberately not a ranking criterion: disabling
     # breakaways removes it while leaving the same physical sign standing.
-    options = [(math.dist(xz(s["at"]), AIM), identity(s), s) for s in signs]
+    options = [(math.dist(xz(s["at"]), aim), identity(s), s) for s in signs]
     if not options:
         return None
     distance, _, sign = min(options, key=lambda q: q[:2])
@@ -120,6 +143,7 @@ def page_draws(rows, plate, enabled):
     hits = {"camera": [], "sun": []}
     reasons = set()
     previous = {}
+    paired = []
     for row in rows:
         pages = row.get("pages")
         if not pages:
@@ -139,6 +163,7 @@ def page_draws(rows, plate, enabled):
         if not owner:
             reasons.add("another body detached first")
             continue
+        current = {}
         for view, values in hits.items():
             part = record[view]
             draws = part["resident_commands"]
@@ -172,16 +197,31 @@ def page_draws(rows, plate, enabled):
             previous[view] = (serial, witness)
             values.append(dict(serial=serial, age=record["age"], reported_at=row["frame"],
                                body=owner["body"], generation=record["generation"], **witness))
+            current[view] = witness
+        # Both witnesses must come from one published feedback sample.
+        # The views may select different mesh LODs but read the same rolled
+        # instance. pr_loose also requires the pose flag in its top bit.
+        if len(current) == 2:
+            pose = current["camera"]["packed_pose"]
+            if (record.get("active") is True and pose & 0x80000000 and not pages.get("fallback")
+                    and pose == current["sun"]["packed_pose"]
+                    and pages["bound_parts"] == loose["resident_parts"] >= 2):
+                paired.append(dict(serial=serial, reported_at=row["frame"], age=record["age"],
+                                   generation=record["generation"], body=owner["body"],
+                                   instance=owner["slot"], model=owner["model"], packed_pose=pose))
+            else:
+                reasons.add("unmatched or inactive detached pose")
     state = "matched" if all(hits.values()) else "partial" if enabled else "disabled"
-    return dict(state=state, draws=hits, gaps=sorted(reasons),
+    return dict(state=state, draws=hits, paired=paired, gaps=sorted(reasons),
                 scope="Delayed commands for the opaque post. No exact frame, ray hit or visible pixel inferred.")
 
 
-def check(rows, enabled):
+def check(rows, enabled, course=(START, AIM)):
     """Recheck the source and drive from the saved presentations, not a verdict bit."""
     require(len(rows) >= 4 and rows[0]["phase"] == "start" and rows[-1]["phase"] == "brake",
             "Incomplete drive")
-    plate = target(rows[0]["loose"]["signs"])
+    origin, aim = course
+    plate = target(rows[0]["loose"]["signs"], aim)
     require(plate and plate["detached"] is False and ((plate["post"] is not None) == enabled),
             "No matching standing plate at the start")
     if enabled:
@@ -189,7 +229,8 @@ def check(rows, enabled):
                 and math.dist(xz(plate["at"]), xz(plate["post"]["home"])) <= 0.251,
                 "Plate has no registered sign post")
     start = xz(rows[0]["car"])
-    require(math.dist(start, START) <= 1.0, "Wrong starting car")
+    require(math.dist(start, origin) <= 1.0, "Wrong starting car")
+    crossing = None
     previous = 0
     hit = None
     closest = math.inf
@@ -218,13 +259,23 @@ def check(rows, enabled):
                 hit = owner
             if hit:
                 require(owner and owner["body"] == hit["body"], "Detached plate lost its owner")
+                # The renderer keeps the original source key after a move.
+                # Compare the physical body origin against its own home,
+                # never the plate offset, vehicle or spectator camera.
+                home, now = plate["post"]["home"], owner["body_position"]
+                if tile(home) == plate["tile"] and tile(now) != plate["tile"]:
+                    if not crossing or crossing["to"] != tile(now):
+                        crossing = dict(frame=row["frame"], body=owner["body"], slot=owner["slot"],
+                                        source=tile(home), to=tile(now), position=now)
+                else:
+                    crossing = None
     require(throttle and closest <= 3.75, "No measured throttle and close sedan approach")
     if enabled:
         require(hit and math.dist(owner["body_position"], plate["post"]["home"]) > 0.05,
                 "No registered post displacement on the driven route")
     return {"plate": plate, "start": rows[0]["car"], "closest_m": closest,
             "body": hit, "final": rows[-1]["loose"]["sample"],
-            "index_pages": page_draws(rows, plate, enabled)}
+            "crossing": crossing, "index_pages": page_draws(rows, plate, enabled)}
 
 
 def inspect(live, report):
@@ -266,15 +317,18 @@ def inspect(live, report):
             "Drive staging area in use")
     # Locate the actual street surface and an existing sign before activating
     # the car. An empty, loading or disabled prop registry cannot prove off.
-    edit(state, "apply", changes={"player.place": [*START, 90]})
+    start, aim = route(meta["args"])
+    alternate = (start, aim) != (START, AIM)
+    heading = math.degrees(math.atan2(aim[0]-start[0], aim[1]-start[1])) if alternate else 90
+    edit(state, "apply", changes={"player.place": [*start, heading]})
     plate = None
     for _ in range(90):
         state = status()
         props = state.get("rendering", {}).get("city_stream", {}).get("props", {})
-        if not props.get("gpu_enabled") or math.dist(xz(state["player"]["feet"]), START) > 1:
+        if not props.get("gpu_enabled") or math.dist(xz(state["player"]["feet"]), start) > 1:
             continue
         loose = sample(state, enabled)
-        chosen = target(loose["signs"])
+        chosen = target(loose["signs"], aim)
         if chosen and plate == chosen and (not enabled or chosen["post"]):
             break
         plate = chosen
@@ -282,7 +336,7 @@ def inspect(live, report):
         release.save_json(report / "missing-sign.json", state["rendering"].get("city_stream"))
         raise ValueError("No stable, registered street sign near the route")
     require(plate["detached"] is False and not loose["bodies"], "Already broken at staging")
-    x, z = START
+    x, z = start
     px, pz = xz(plate["at"])
     yaw = math.atan2(px-x, pz-z)
     position = [x, state["player"]["feet"][1] + 0.5, z]
@@ -328,22 +382,24 @@ def inspect(live, report):
             current, gap = observe(state, "drive")
             if current["detached"] or (not enabled and gap <= 3.0):
                 break
-            if math.dist(xz(state["player"]["feet"]), START) > math.dist(START, (px, pz)) + 5:
+            if math.dist(xz(state["player"]["feet"]), start) > math.dist(start, (px, pz)) + 5:
                 break
-        for _ in range(4):
+        # Keep the alternate approach under observation while the loose
+        # post travels and delayed camera and sun commands arrive.
+        for _ in range(24 if alternate else 4):
             edit(state, "play", input={"handbrake": True, "duration_ms": 1000})
             state = status()
             observe(state, "brake")
         final = frame("01-after", state)
     finally:
         release.save_json(report / "drive.json", rows)
-    outcome = check(rows, enabled)
+    outcome = check(rows, enabled, (start, aim))
     require(same_plate(final, plate)["detached"] is enabled,
             "Final image has different sign ownership")
     release.save_json(report / "breakaway.json", outcome)
 
 
-def compare(active, inactive):
+def compare(active, inactive, *, strict_pages=False, require_crossing=False):
     """Pair only matching launches and actual physical anchors across modes."""
     from .proof import renderer_error
     results, launches = [], []
@@ -363,7 +419,17 @@ def compare(active, inactive):
                 ready |= line.strip() == "Earth live READY"
         require(ready, "No playable game")
         rows = release.load_json(directory / "drive.json", [])
-        result = check(rows, enabled)
+        result = check(rows, enabled, route(args))
+        if strict_pages:
+            if enabled:
+                require(result["index_pages"]["paired"],
+                        "No paired camera and sun page commands for one detached pose")
+            else:
+                for row in rows:
+                    pages = row.get("pages") or {}
+                    require(pages.get("fallback") == "breakaway props disabled"
+                            and "sample" in pages and pages["sample"] is None
+                            and not pages.get("bound_parts"), "Missing disabled page control")
         for name, moved in (("00-standing", False), ("01-after", enabled)):
             image = release.load_json(directory / f"{name}.json", {})
             loose = sample(image, enabled)
@@ -374,8 +440,17 @@ def compare(active, inactive):
                          else image["presented_frame"] > rows[-1]["frame"]),
                     "Images do not bracket driving or show the expected ownership")
             if moved:
-                require(body(loose, result["plate"])["body"] == result["body"]["body"],
+                final = body(loose, result["plate"])
+                require(final["body"] == result["body"]["body"],
                         "Different detached body in the final image")
+                if require_crossing:
+                    crossing = result["crossing"]
+                    require(crossing and tile(final["body_position"]) == crossing["to"],
+                            "Registered body did not remain across a street tile boundary")
+                    if strict_pages:
+                        require(any(pair["reported_at"] >= crossing["frame"]
+                                    for pair in result["index_pages"]["paired"]),
+                                "No new paired feedback reported since the crossing")
             require((directory / f"{name}.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"),
                     "Missing game PNG")
         results.append(result)
@@ -384,7 +459,8 @@ def compare(active, inactive):
     require(identity(a["plate"]) == identity(b["plate"]) and math.dist(a["start"], b["start"]) <= 0.5,
             "Different approach or physical plate across modes")
     return dict(commit=launches[0][0][0], active=a, inactive=b,
-                scope="Native local driving and CPU bindings to resident rigid pieces. "
+                strict_pages=strict_pages, require_crossing=require_crossing,
+                scope="Native local driving, CPU bindings and delayed opaque post commands when observed. "
                       "Inspect the matching PNGs for visibility. No GPU pixel or ray hit inferred.")
 
 
@@ -393,5 +469,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("active", type=Path)
     parser.add_argument("inactive", type=Path)
+    parser.add_argument("--strict-pages", action="store_true",
+                        help="Require a single paired camera and sun sample and the disabled control")
+    parser.add_argument("--require-crossing", action="store_true",
+                        help="Require the original registered body to cross a 128 m street tile edge")
     options = parser.parse_args()
-    print(json.dumps(compare(options.active, options.inactive), indent=2, allow_nan=False))
+    print(json.dumps(compare(options.active, options.inactive, strict_pages=options.strict_pages,
+                             require_crossing=options.require_crossing), indent=2, allow_nan=False))
