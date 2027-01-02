@@ -20,15 +20,18 @@ FORMATS = {"Depth16Unorm": "<H", "Depth32Float": "<f", "Rgba16Float": "<4e"}
 LAYOUT = ("width", "height", "depth_format", "clear_depth", "reversed_z", "color_format")
 
 
-def request(q):
+def request(q, *, virtual=False):
     require(isinstance(q, dict) and set(q) == {"kind", "view", "start", "end"}, "invalid layer request")
     kind, view, start, end = (q[k] for k in ("kind", "view", "start", "end"))
-    require(kind in ("sun", "probe") and all(map(count, (view, start, end)))
-            and view < (3 if kind == "sun" else 6) and start <= end, "invalid secondary view or interval")
+    limits = {"sun": 3, "probe": 6}
+    if virtual:
+        limits["virtual_sun"] = 1
+    require(kind in limits and all(map(count, (view, start, end)))
+            and view < limits[kind] and start <= end, "invalid secondary view or interval")
     return kind, view, start, end
 
 
-def schedule(spec, doc):
+def schedule(spec, doc, *, virtual=False):
     if "secondary_layers" not in spec:
         return []
     items = spec["secondary_layers"]
@@ -37,7 +40,7 @@ def schedule(spec, doc):
     step = doc["frames"][1]["sim_frame"]
     keys = []
     for item in items:
-        kind, view, start, end = key = request(item)
+        kind, view, start, end = key = request(item, virtual=virtual)
         require(end <= ticks and (start+step-1)//step*step <= end, "no saved tick in layer interval")
         require(not any((kind, view) == (k, v) and start <= b and a <= end for k, v, a, b in keys),
                 "overlapping layer requests")
@@ -142,14 +145,20 @@ def paired(folders, layers, channel):
 
 
 def depths(folders, layers):
-    info = layers[0]
+    samples = ((a, b) for (a,), (b,) in paired(folders, layers, "depth"))
+    return depth_stats(layers[0], samples)
+
+
+def depth_stats(info, samples):
+    """Reduce aligned depth codes, either a whole image or one remapped tile interior."""
     scale = 65535 if info["depth_format"] == "Depth16Unorm" else 1
     clear = info["clear_depth"] * scale
     width = info["width"]
     gained = lost = shared = nearer = farther = 0
     peak = 0
     examples = {}
-    for i, ((a,), (b,)) in enumerate(paired(folders, layers, "depth")):
+    i = -1
+    for i, (a, b) in enumerate(samples):
         if a == clear and b == clear:
             continue
         if a == clear:
@@ -173,6 +182,7 @@ def depths(folders, layers):
         if reason == "max_abs_delta" or reason not in examples:
             examples[reason] = dict(xy=[i % width, i // width], trimmed=a/scale, ordinary=b/scale)
     total = width * info["height"]
+    require(i + 1 == total, "wrong depth sample count")
     return dict(pixels=total, trimmed_covered=shared+gained, ordinary_covered=shared+lost,
                 both_clear=total-shared-lost-gained, gained=gained, lost=lost,
                 silhouette_changes=lost+gained, both_covered=shared, depth_changes=nearer+farther,
