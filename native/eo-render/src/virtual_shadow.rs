@@ -2062,6 +2062,103 @@ mod tests {
         }
     }
 
+    /// Run each assembled receiver on the CPU. Only the two depth lookups
+    /// are synthetic, with a distinct answer per level and a count even on
+    /// misses. A declaration that the receiver never calls cannot pass.
+    #[test]
+    fn virtual_shadow_maps_compact_receivers_follow_requested_level() {
+        use crate::wgsl_cpu::{Shader, V};
+
+        let features = look::ShaderFeatures {
+            virtual_shadow_maps: true,
+            vsm_compact_receivers: true,
+            ..look::ShaderFeatures::NONE
+        };
+        for clip in [false, true] {
+            let old = crate::sun_rule::CLIP_SCOPED.replace(Some(clip));
+            let sources = look::with_shader_features(features, || {
+                let types = crate::props::pr_types_src();
+                [
+                    ("opaque props", crate::props::prop_draw_source_split(&types, true)),
+                    ("cutout props", crate::props::prop_draw_source_split(&types, false)),
+                    ("agents", crate::agents::physical_materials_test_source()),
+                    ("city", look::city_shader_source()),
+                ]
+            });
+            crate::sun_rule::CLIP_SCOPED.set(old);
+            for (name, src) in sources {
+                let src = src.replacen("fn lk_virtual_page(", r#"
+                    var<private> test_sun_calls: u32;
+                    var<private> test_sun_pages: u32;
+                    fn lk_virtual_page(w: vec3f, n: vec3f, soft: bool, level: u32) -> f32 {
+                        test_sun_calls++;
+                        if ((test_sun_pages & (1u << level)) == 0u) { return -1.; }
+                        return f32(level + 1u) / 8.;
+                    }
+                    fn test_real_page("#, 1);
+                let module = naga::front::wgsl::parse_str(&src)
+                    .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
+                let mut shader = Shader::new(module);
+                shader.stub("lk_cascade", V::F(1.));
+                let V::Ptr(look, _) = shader.global("look") else { unreachable!() };
+                let V::Ptr(frame, _) = shader.global("frame") else { unreachable!() };
+                let set = |field, row: [f32; 4]| {
+                    shader.store(&V::Ptr(look, vec![shader.member("Look", field)]), V::vec(&row));
+                };
+                set("key_dir", [0., 1., 0., 1.]);
+                set("cam_fwd", [1., 0., 0., 0.]);
+                set("cascade_split", [12., 20., 40., 35.]);
+                let tile = V::Ptr(look, vec![shader.member("Look", "lx"), 59, 0]);
+                shader.store(&tile, V::F(520.)); // 512 interior
+                let calls = shader.global("test_sun_calls");
+                let pages = shader.global("test_sun_pages");
+                let check = |distance: f32, focal: f32, mask, expected: f32, reads| {
+                    set("ao_params", [0., 1. / focal, 0., 0.]);
+                    shader.store(&pages, V::U(mask));
+                    shader.store(&calls, V::U(0));
+                    let pos = V::vec(&[distance, 0., 0.]);
+                    let args = vec![pos, V::vec(&[0., 1., 0.])];
+                    let vis = shader.call("lk_shadow", args).unwrap().f();
+                    assert_eq!((vis, shader.load(&calls).u()), (expected, reads),
+                        "{name}, clip={clip}, distance={distance}, focal={focal}, mask={mask}");
+                };
+                if name == "city" {
+                    // The city can still advance past a missing level.
+                    if clip {
+                        check(4., 512., 1 << 3, 0.5, 2);
+                    } else {
+                        check(8., 512., 3, 0.1875, 2);
+                    }
+                    continue;
+                }
+                check(1., 512., 63, 0.125, 1);
+                check(4., 512., 63, if clip { 0.375 } else { 0.125 }, 1);
+                check(4., 1024., 63, if clip { 0.25 } else { 0.125 }, 1);
+                check(4., 512., 1 << 3, 1., 1); // miss even with a coarser page
+                check(7., 512., 63, if clip { 0.5 } else { 0.125 }, 1);
+                check(8., 512., 63, if clip { 0.75 } else { 0.5625 }, 1);
+                check(9., 512., 63, 1., 0);
+                if clip {
+                    check(4., 128., 63, 0.625, 1);
+                    check(4., 64., 63, 0.75, 1);
+                    check(4., 32., 63, 1., 0); // beyond the last level
+                }
+                check(-1., 512., 63, 1., 0);
+                set("cascade_split", [3., 20., 40., 35.]);
+                check(4., 512., 63, 1., 0);
+                set("cascade_split", [12., 20., 40., 35.]);
+                shader.store(&tile, V::F(0.));
+                check(4., 512., 63, 1., 0);
+                shader.store(&tile, V::F(520.));
+                shader.store(&V::Ptr(frame, vec![shader.member("Frame", "copy_step"), 2]), V::F(1.));
+                check(4., 512., 63, 1., 0);
+            }
+        }
+    }
+
     #[test]
     fn virtual_shadow_maps_count_unique_samples_in_the_blend_band() {
         let mut samples = [0; SAMPLE_BINS];

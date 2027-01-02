@@ -608,6 +608,7 @@ impl Shader {
                 Math::Exp => x[0].exp(),
                 Math::Exp2 => x[0].exp2(),
                 Math::Log => x[0].ln(),
+                Math::Log2 => x[0].log2(),
                 Math::Pow => x[0].powf(x[1]),
                 Math::Sqrt => x[0].sqrt(),
                 Math::InverseSqrt => 1.0 / x[0].sqrt(),

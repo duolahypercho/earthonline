@@ -1011,7 +1011,7 @@ fn lk_virtual_page(world: vec3f, ng: vec3f, soft: bool, level: u32) -> f32 {
 }
 // sf:end
 
-// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP+
+// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP&!VSM_COMPACT_RECEIVERS+
 // The finest resident page from `level` up, or -1: the cascade answers.
 fn lk_clip_from(world: vec3f, ng: vec3f, soft: bool, level: u32) -> vec2f {
     for (var l = level; l < 6u; l++) {
@@ -1021,17 +1021,25 @@ fn lk_clip_from(world: vec3f, ng: vec3f, soft: bool, level: u32) -> vec2f {
     return vec2f(-1., 6.);
 }
 
-// The level whose texel is one pixel of this receiver (sun_rule.rs `clip_level`), with the
-// last quarter of a level blended into the next.
-fn lk_clip_shadow(world: vec3f, ng: vec3f, soft: bool, fallback: f32) -> f32 {
-    let px = distance(world, look.cam_pos.xyz) * look.ao_params.y;
-    // Clamp only the index. Negative log footprints control the fade out of level zero.
+// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP+
+// The level whose texel is one pixel (sun_rule.rs clip_level) and the signed
+// log footprint within it. Keep negative footprints for the level zero fade.
+fn lk_clip_level(distance_m: f32) -> vec2f {
+    let px = distance_m * look.ao_params.y;
     let t = log2(max(px * (look.lx[59].x - 8.) / 1.5, 1e-6));
-    let level = u32(ceil(max(t, 0.)));
+    let level = ceil(max(t, 0.));
+    return vec2f(level, t - level);
+}
+
+// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP&!VSM_COMPACT_RECEIVERS+
+// Blend the last quarter of a level into the next.
+fn lk_clip_shadow(world: vec3f, ng: vec3f, soft: bool, fallback: f32) -> f32 {
+    let footprint = lk_clip_level(distance(world, look.cam_pos.xyz));
+    let level = u32(footprint.x);
     if (level >= 6u) { return fallback; }
     let fine = lk_clip_from(world, ng, soft, level);
     var v = select(fallback, fine.x, fine.x >= 0.);
-    let blend = lk_smooth(-0.25, 0., t - f32(level));
+    let blend = lk_smooth(-0.25, 0., footprint.y);
     // If the search already advanced, the next level resolves to the
     // same page (or the same cascade miss). Reuse its filtered visibility.
     if (blend > 0. && fine.y == f32(level)) {
@@ -1121,15 +1129,22 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
         vis = mix(pages, vis, lk_smooth(16., 18., distance_m));
     }
 // sf:end
-// sf:VSM_COMPACT_RECEIVERS&!SUN_CLIPMAP+
-    // A single level keeps the object shaders small. Hand off to the
-    // ordinary cascade over the full fine/coarse transition band.
+// sf:VSM_COMPACT_RECEIVERS+
+    // Limit the Metal object shaders to a single lookup.
+    // Follow the requested level, but keep the cascade for a miss or fade.
     if (!probe && c == 0 && look.lx[59].x > 0. && vd >= 0.) {
         let distance_m = distance(world, look.cam_pos.xyz);
         if (distance_m < 9.) {
-            let fine = lk_virtual_page(world, ng, soft && LK_SHADOW_SOFT, 0u);
-            if (fine >= 0.) {
-                vis = mix(fine, vis, lk_smooth(7., 9., distance_m));
+// sf:VSM_COMPACT_RECEIVERS&SUN_CLIPMAP+
+            let level = u32(lk_clip_level(distance_m).x);
+// sf:VSM_COMPACT_RECEIVERS&!SUN_CLIPMAP+
+            let level = 0u;
+// sf:VSM_COMPACT_RECEIVERS+
+            if (level < 6u) {
+                let fine = lk_virtual_page(world, ng, soft && LK_SHADOW_SOFT, level);
+                if (fine >= 0.) {
+                    vis = mix(fine, vis, lk_smooth(7., 9., distance_m));
+                }
             }
         }
     }
