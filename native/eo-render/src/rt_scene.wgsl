@@ -75,8 +75,11 @@ fn rt_fetch_mat(mi: u32) -> RtMat {
 @group(0) @binding(6) var<storage, read> rt_layer_mean: array<vec4<f32>>;
 // sf:INTERIOR_PBR+
 // (`--interior-pbr`) the market's enclosure and practicals (rt_scene.rs `set_interior`).
-@group(0) @binding(7) var<uniform> rt_int: RtInteriorParams;
-@group(0) @binding(8) var<storage, read> rt_int_lights: array<RtInteriorLight>;
+struct RtInterior {
+    params: RtInteriorParams,
+    lights: array<RtInteriorLight, 64>,
+};
+@group(0) @binding(8) var<storage, read> rt_int: RtInterior;
 // sf:end
 struct RtWaterParams {
     // origin_x, origin_z, size_x, size_z (world m)
@@ -738,16 +741,16 @@ fn rt_uv0_albedo(m: RtMat, uv: vec2f, mip: f32) -> vec3<f32> {
 // (`--interior-pbr`) The market's enclosure [0..1] (its sky and rim sealed out): z = 0 is the
 // storefront glass, the front ramping over 0.05..2.2 m so the entrance's sky spills in.
 fn rt_in_interior_enclosure(p: vec3<f32>) -> f32 {
-    if (rt_int.y_active.z < 0.5) {
+    if (rt_int.params.y_active.z < 0.5) {
         return 0.0;
     }
-    let dp = p.xz - rt_int.origin_extent.xy;
-    let lx = dot(dp, rt_int.inv_basis.xy);
-    let lz = dot(dp, rt_int.inv_basis.zw);
-    let w = rt_int.origin_extent.z;
-    let d = rt_int.origin_extent.w;
-    let y0 = rt_int.y_active.x;
-    let y1 = rt_int.y_active.y;
+    let dp = p.xz - rt_int.params.origin_extent.xy;
+    let lx = dot(dp, rt_int.params.inv_basis.xy);
+    let lz = dot(dp, rt_int.params.inv_basis.zw);
+    let w = rt_int.params.origin_extent.z;
+    let d = rt_int.params.origin_extent.w;
+    let y0 = rt_int.params.y_active.x;
+    let y1 = rt_int.params.y_active.y;
     let sx = smoothstep(0.05, 0.30, lx) * (1.0 - smoothstep(w - 0.30, w - 0.05, lx));
     let sz_front = smoothstep(0.05, 2.2, lz);
     let sz_back = 1.0 - smoothstep(d - 0.30, d - 0.05, lz);
@@ -758,16 +761,16 @@ fn rt_in_interior_enclosure(p: vec3<f32>) -> f32 {
 // (`--interior-pbr`) Where the market's practicals light [0..1]: the whole ground floor, the
 // displays just inside the glass and ~0.5 m out of the entrance.
 fn rt_in_interior_lights(p: vec3<f32>) -> f32 {
-    if (rt_int.y_active.z < 0.5) {
+    if (rt_int.params.y_active.z < 0.5) {
         return 0.0;
     }
-    let dp = p.xz - rt_int.origin_extent.xy;
-    let lx = dot(dp, rt_int.inv_basis.xy);
-    let lz = dot(dp, rt_int.inv_basis.zw);
-    let w = rt_int.origin_extent.z;
-    let d = rt_int.origin_extent.w;
-    let y0 = rt_int.y_active.x;
-    let y1 = rt_int.y_active.y;
+    let dp = p.xz - rt_int.params.origin_extent.xy;
+    let lx = dot(dp, rt_int.params.inv_basis.xy);
+    let lz = dot(dp, rt_int.params.inv_basis.zw);
+    let w = rt_int.params.origin_extent.z;
+    let d = rt_int.params.origin_extent.w;
+    let y0 = rt_int.params.y_active.x;
+    let y1 = rt_int.params.y_active.y;
     let sx = smoothstep(-0.15, 0.25, lx) * (1.0 - smoothstep(w - 0.25, w + 0.15, lx));
     let sz_front = smoothstep(-0.6, 0.25, lz);
     let sz_back = 1.0 - smoothstep(d - 0.25, d + 0.15, lz);
@@ -777,10 +780,10 @@ fn rt_in_interior_lights(p: vec3<f32>) -> f32 {
 
 // (`--interior-pbr`) The practicals' units per candela, as sky.rs's gather (`interior_k`).
 fn rt_interior_k() -> f32 {
-    let key_g = lk_luma(look.key.xyz) * max(look.key_dir.y, 0.0) * rt_int.light_scale.z;
+    let key_g = lk_luma(look.key.xyz) * max(look.key_dir.y, 0.0) * rt_int.params.light_scale.z;
     let fill_g = lk_luma(look.hemi_sky.xyz + look.ambient.xyz + rt_sh(vec3<f32>(0.0, 1.0, 0.0)) * (look.ambient.w * 0.55));
     let day_k = 0.022 * max(0.45 + 0.55 * (key_g + fill_g), 0.75);
-    return mix(day_k, rt_int.light_scale.x, rt_int.light_scale.y);
+    return mix(day_k, rt_int.params.light_scale.x, rt_int.params.light_scale.y);
 }
 
 // (`--interior-pbr`) The store's light for a reflection ray that leaves through a seam, downward.
@@ -2329,7 +2332,7 @@ fn rt_mark_practical(li: RtLocalLight, count: u32, seen: ptr<function,vec2u>) {
         let bit = 1u << (j & 31u);
         let word = j >> 5u;
         if (((*seen)[word] & bit) != 0u) { continue; }
-        let a = rt_int_lights[j];
+        let a = rt_int.lights[j];
 // sf:SOURCE_LIGHTING&INTERIOR_PBR&RT_INTERIOR_EMITTERS+
         // Match the physical shape and direction verbatim. The frame can change
         // power or shadow ownership, without becoming another luminaire.
@@ -2354,7 +2357,7 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
     let frame_count = select(min(rt_local_count[0], max_l), 0u, look.sources.x > 0.5);
 // sf:SOURCE_LIGHTING&INTERIOR_PBR+
     let interior_weight = rt_in_interior_lights(p);
-    let extra = select(0u, min(u32(rt_int.light_scale.w + 0.5), 64u), interior_weight > 0.);
+    let extra = select(0u, min(u32(rt_int.params.light_scale.w + 0.5), 64u), interior_weight > 0.);
     let n_lights = frame_count + extra;
     var seen = vec2u(0u);
 // sf:!SOURCE_LIGHTING|!INTERIOR_PBR+
@@ -2403,7 +2406,7 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
         } else {
             let j = i - frame_count;
             if ((seen[j >> 5u] & (1u << (j & 31u))) != 0u) { continue; }
-            let a = rt_int_lights[j];
+            let a = rt_int.lights[j];
 // sf:SOURCE_LIGHTING&INTERIOR_PBR&RT_INTERIOR_EMITTERS+
             let direction = a.dir_pad.xyz;
             let shape = a.size_cone_kind;
@@ -2416,7 +2419,7 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
             li = RtLocalLight(a.pos_range.xyz, cd, a.color_intensity.rgb, a.pos_range.w,
                 direction, shape.y, shape.z, u32(shape.w), shape.x, 0.);
 // sf:SOURCE_LIGHTING&INTERIOR_PBR&!RT_INTERIOR_EMITTERS+
-            let overhead = a.pos_range.y > rt_int.y_active.x + 2.45;
+            let overhead = a.pos_range.y > rt_int.params.y_active.x + 2.45;
             let cd = a.color_intensity.w * rt_interior_k() * interior_weight;
             li = RtLocalLight(a.pos_range.xyz, cd, a.color_intensity.rgb, a.pos_range.w,
                 vec3f(0.,-1.,0.), select(-2., -0.30, overhead), select(-1., 0.45, overhead), 4u, 0., 0.);
@@ -3029,16 +3032,16 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
 // sf:end
 // sf:INTERIOR_PBR&!SOURCE_LIGHTING+
     // Legacy dedicated pass. Source lighting merges both lists above.
-    let n_lights = min(u32(rt_int.light_scale.w + 0.5), 64u);
+    let n_lights = min(u32(rt_int.params.light_scale.w + 0.5), 64u);
     if (in_lgt > 0.001 && n_lights > 0u) {
         let int_k = rt_interior_k();
-        let ceil_thresh = rt_int.y_active.x + 2.45;
+        let ceil_thresh = rt_int.params.y_active.x + 2.45;
         var e_int = vec3<f32>(0.0);
         var dom_score = 0.0;
         var dom_dir = vec3<f32>(0.0, 1.0, 0.0);
         var dom_dist = 0.0;
         for (var li_idx = 0u; li_idx < n_lights; li_idx = li_idx + 1u) {
-            let li = rt_int_lights[li_idx];
+            let li = rt_int.lights[li_idx];
             let dv = li.pos_range.xyz - p;
             let d2 = max(dot(dv, dv), 0.06);
             let dist = sqrt(d2);

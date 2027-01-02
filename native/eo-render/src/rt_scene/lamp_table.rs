@@ -87,7 +87,7 @@ const NAME: &str = "fn rt_mark_practical(";
 const LOOP: &str = "    for (var j = 0u; j < count; j++) {\n";
 const LOOK_UP: &str = r"    var at = rt_practical_place(li.pos);
     for (var n = 0u; n < 256u; n++) {
-        let number = (rt_int_lights[at >> 2u].table >> ((at & 3u) * 8u)) & 0xffu;
+        let number = (rt_int.lights[at >> 2u].table >> ((at & 3u) * 8u)) & 0xffu;
         if (number == 0u) { return; }
         at = (at + 1u) & 0xffu;
         let j = number - 1u;
@@ -113,7 +113,7 @@ pub(super) fn shader(source: String) -> String {
         return source + "\nINVALID_INDOOR_LAMP_TABLE_HOOK\n";
     }
     let table = old.replacen(NAME, "fn rt_mark_practical_at(", 1).replacen(LOOP, LOOK_UP, 1);
-    let both = old.replacen(LOOP, &format!("    if (rt_int.y_active.w != 0.) {{ rt_mark_practical_at(li, count, seen); return; }}\n{LOOP}"), 1);
+    let both = old.replacen(LOOP, &format!("    if (rt_int.params.y_active.w != 0.) {{ rt_mark_practical_at(li, count, seen); return; }}\n{LOOP}"), 1);
     format!("{}{table}{both}{PLACE}{}", &source[..at], &source[end..]).replacen(PADDING, TABLE, 1)
 }
 

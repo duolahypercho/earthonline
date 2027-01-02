@@ -1018,7 +1018,8 @@ fn dedicated_miss_source(source_lighting: bool, enclosed_light: bool) -> String 
 struct Light { light_scale: vec4f, key: vec4f, key_dir: vec4f, hemi_sky: vec4f, ambient: vec4f }
 struct Refl { fwd: vec4f }
 var<private> look: Light;
-var<private> rt_int: Light;
+struct Interior { params: Light }
+var<private> rt_int: Interior;
 var<private> rr: Refl;
 const LK_PI = 3.14159265359;
 fn lk_luma(c: vec3f) -> f32 { return dot(c, vec3f(.2126,.7152,.0722)); }
@@ -1048,7 +1049,7 @@ fn rt_iv_eval(p: vec3f) -> OtherVolume { return OtherVolume(0., vec3f(0.), false
 @compute @workgroup_size(1)
 fn furnace(@builtin(global_invocation_id) id: vec3u) {
     rr.fwd.w = 80.;
-    rt_int.light_scale = vec4f(0.);
+    rt_int.params.light_scale = vec4f(0.);
     results[0] = rr_eval_miss(vec3f(0.), vec3f(0.,1.,0.), vec3f(0.), vec3f(0.,-1.,0.), 0.5, 1.);
     results[1] = rr_eval_miss(vec3f(0.), vec3f(0.,1.,0.), vec3f(0.), vec3f(0.,1.,0.), 0.5, 1.);
 }

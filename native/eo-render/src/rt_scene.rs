@@ -372,6 +372,17 @@ struct RtInteriorParams {
     light_scale: [f32; 4],
 }
 
+/// One storage binding shared by compute and inline glass rays. The enclosure
+/// can change with the hour without re-uploading any of the 64 fixture slots.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct RtInterior {
+    params: RtInteriorParams,
+    lights: [RtInteriorLight; MAX_INTERIOR_LIGHTS],
+}
+
+const INTERIOR_LIGHTS_OFFSET: u64 = std::mem::offset_of!(RtInterior, lights) as u64;
+
 // Publishing an empty set retires the last blocker. This applies to
 // standalone probes and reflections even without authored geometry.
 fn publish_trace_set(rebuild: bool, total: usize, was_live: bool, tracked: bool) -> bool {
@@ -1695,8 +1706,8 @@ pub struct RtScene {
     di_dynamic_only: AtomicBool,
     /// (`--rt-dynamic-lights`) Pre-allocated zero-allocation per-frame vehicle emitter extractor.
     dyn_lights_extractor: Mutex<crate::rt_dynamic_lights::RtDynamicLightsExtractor>,
-    /// (`--interior-pbr`) rt_scene.wgsl bindings 7 and 8 (made only with its code compiled in).
-    interior_bufs: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    /// (`--interior-pbr`) rt_scene.wgsl binding 8 (made only with its code compiled in).
+    interior_buf: Option<wgpu::Buffer>,
     compiled_features: crate::look::ShaderFeatures,
     native_cache: bool,
     pub(crate) lumen_attached: bool,
@@ -2458,13 +2469,15 @@ impl RtScene {
         let local = local::Rows::new(device);
         let local_bytes = local.bytes();
         let tlas = device.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("rt-tlas"), max_instances: MAX_INSTANCES, flags: refit::Whole::flags(wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE), update_mode: wgpu::AccelerationStructureUpdateMode::Build });
-        // (`--interior-pbr`) the market's enclosure and practicals: bindings 7 and 8, only with its code.
+        // (`--interior-pbr`) the enclosure and practicals share binding 8.
         let init_int = RtInteriorParams { light_scale: [0.0014, 0.0, 1.0, 0.0], ..Default::default() };
-        let interior_bufs = (features.interior_pbr && features.supermarket).then(|| {
-            let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rt-interior-params"), contents: bytemuck::bytes_of(&init_int), usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST });
-            let zero = [RtInteriorLight { pos_range: [0.0; 4], color_intensity: [0.0; 4], size_cone_kind: [0.0; 4], dir_pad: [0.0; 4] }; MAX_INTERIOR_LIGHTS];
-            let lights = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("rt-interior-lights"), contents: bytemuck::cast_slice(&zero), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST });
-            (params, lights)
+        let interior_buf = (features.interior_pbr && features.supermarket).then(|| {
+            let data = RtInterior { params: init_int, lights: bytemuck::Zeroable::zeroed() };
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("rt-interior"),
+                contents: bytemuck::bytes_of(&data),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            })
         });
         let interior_volumes_buf = features.interior_volumes_active().then(|| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -2553,7 +2566,7 @@ impl RtScene {
             &geo_buf,
             init.material_buf,
             &layer_mean_buf,
-            interior_bufs.as_ref(),
+            interior_buf.as_ref(),
             &kit_albedo_view,
             kit_finish_views.as_ref(),
             &albedo_samp,
@@ -2577,7 +2590,7 @@ impl RtScene {
             &geo_buf,
             init.material_buf,
             &layer_mean_buf,
-            interior_bufs.as_ref(),
+            interior_buf.as_ref(),
             &kit_albedo_view,
             kit_finish_views.as_ref(),
             &albedo_samp,
@@ -2591,7 +2604,7 @@ impl RtScene {
             interior_volumes_buf.as_ref(),
             surface_cache.as_ref(),
         );
-        let int_bytes = interior_bufs.as_ref().map_or(0, |(p, l)| p.size() + l.size())
+        let int_bytes = interior_buf.as_ref().map_or(0, |b| b.size())
             + interior_volumes_buf.as_ref().map_or(0, |b| b.size());
         Self {
             config,
@@ -2626,7 +2639,7 @@ impl RtScene {
             dyn_lights_gpu: None,
             di_dynamic_only: AtomicBool::new(false),
             dyn_lights_extractor: Mutex::new(crate::rt_dynamic_lights::RtDynamicLightsExtractor::new()),
-            interior_bufs,
+            interior_buf,
             compiled_features: features,
             native_cache,
             lumen_attached: false,
@@ -2710,10 +2723,10 @@ impl RtScene {
         let tex_arr = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false };
         let tex_2d = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
         // Binding 0 (`look`) is COMPUTE-only: `blend_rt_pipeline` strips it and reads Group 1's `look`,
-        // freeing 1 fragment buffer slot so binding 17 (`rt_local_count`) stays within Metal's 31-buffer limit.
+        // leaving a fragment slot for binding 17 (`rt_local_count`) under Metal's 29-buffer limit.
         let mut layout_entries = vec![ec(0, ubuf), e(1, wgpu::BindingType::AccelerationStructure { vertex_return: false }), e(2, sbuf), e(3, sbuf), e(4, sbuf), e(5, sbuf), e(6, sbuf)];
         if features.interior_pbr && features.supermarket {
-            layout_entries.extend([e(7, ubuf), e(8, sbuf)]);
+            layout_entries.push(e(8, sbuf));
         }
         // Bindings 9-17 are always present so every RT pass samples textured facades, volumetric cloud
         // dome on secondary glass hits, dynamic instanced trees/props/vehicles/pedestrians, shore-masked
@@ -2768,7 +2781,7 @@ impl RtScene {
         geo_buf: &wgpu::Buffer,
         material_buf: &wgpu::Buffer,
         layer_mean_buf: &wgpu::Buffer,
-        interior_bufs: Option<&(wgpu::Buffer, wgpu::Buffer)>,
+        interior_buf: Option<&wgpu::Buffer>,
         kit_albedo_view: &wgpu::TextureView,
         kit_finish_views: Option<&[wgpu::TextureView; 2]>,
         albedo_samp: &wgpu::Sampler,
@@ -2791,11 +2804,8 @@ impl RtScene {
             wgpu::BindGroupEntry { binding: 5, resource: material_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 6, resource: layer_mean_buf.as_entire_binding() },
         ];
-        if let Some((params, lights)) = interior_bufs {
-            entries.extend([
-                wgpu::BindGroupEntry { binding: 7, resource: params.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 8, resource: lights.as_entire_binding() },
-            ]);
+        if let Some(interior) = interior_buf {
+            entries.push(wgpu::BindGroupEntry { binding: 8, resource: interior.as_entire_binding() });
         }
         entries.extend([
             wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(kit_albedo_view) },
@@ -2833,7 +2843,7 @@ impl RtScene {
             &self.geo_buf,
             &self.material_buf,
             &self.layer_mean_buf,
-            self.interior_bufs.as_ref(),
+            self.interior_buf.as_ref(),
             &self.kit_albedo_view,
             self.kit_finish_views.as_ref(),
             &self.albedo_samp,
@@ -2862,7 +2872,7 @@ impl RtScene {
             &self.geo_buf,
             &self.material_buf,
             &self.layer_mean_buf,
-            self.interior_bufs.as_ref(),
+            self.interior_buf.as_ref(),
             &self.kit_albedo_view,
             self.kit_finish_views.as_ref(),
             &self.albedo_samp,
@@ -3994,16 +4004,16 @@ impl RtScene {
     /// (`--interior-pbr`) Set (or clear with None and `&[]`) the market's enclosure and its
     /// practicals (at most `MAX_INTERIOR_LIGHTS`); nothing without its code compiled in.
     pub fn set_interior(&self, enclosure: Option<RtInteriorBox>, lights: &[RtInteriorLight]) {
-        let Some((params_buf, lights_buf)) = &self.interior_bufs else { return };
+        let Some(interior) = &self.interior_buf else { return };
         let packed = enclosure.and_then(pack_interior_box);
         let count = lights.len().min(MAX_INTERIOR_LIGHTS);
         if count > 0 && lamp_table::wanted() {
-            let mut all = [RtInteriorLight { pos_range: [0.0; 4], color_intensity: [0.0; 4], size_cone_kind: [0.0; 4], dir_pad: [0.0; 4] }; MAX_INTERIOR_LIGHTS];
+            let mut all: [RtInteriorLight; MAX_INTERIOR_LIGHTS] = bytemuck::Zeroable::zeroed();
             all[..count].copy_from_slice(&lights[..count]);
             lamp_table::fill(&mut all, count);
-            self.queue.write_buffer(lights_buf, 0, bytemuck::cast_slice(&all));
+            self.queue.write_buffer(interior, INTERIOR_LIGHTS_OFFSET, bytemuck::cast_slice(&all));
         } else if count > 0 {
-            self.queue.write_buffer(lights_buf, 0, bytemuck::cast_slice(&lights[..count]));
+            self.queue.write_buffer(interior, INTERIOR_LIGHTS_OFFSET, bytemuck::cast_slice(&lights[..count]));
         }
         let mut st = self.state.lock().unwrap();
         if let Some(fixed) = &mut st.fixed_reference { fixed.invalidate(); }
@@ -4016,12 +4026,12 @@ impl RtScene {
         st.interior_params.light_scale[3] = count as f32;
         let params = st.interior_params;
         drop(st);
-        self.queue.write_buffer(params_buf, 0, bytemuck::bytes_of(&params));
+        self.queue.write_buffer(interior, 0, bytemuck::bytes_of(&params));
     }
 
     /// (`--interior-pbr`) The practicals' scale at the sky's hour (nothing without an enclosure).
     pub fn sync_interior_scale(&self, look: &crate::look::LookGpu) {
-        let Some((params_buf, _)) = &self.interior_bufs else { return };
+        let Some(interior) = &self.interior_buf else { return };
         let mut st = self.state.lock().unwrap();
         if st.interior_box_gpu.is_none() && st.interior_light_count == 0 {
             return;
@@ -4041,13 +4051,13 @@ impl RtScene {
             }
             let params = st.interior_params;
             drop(st);
-            self.queue.write_buffer(params_buf, 0, bytemuck::bytes_of(&params));
+            self.queue.write_buffer(interior, 0, bytemuck::bytes_of(&params));
         }
     }
 
     /// (`--interior-pbr`) The market's box's rows for the composite (None: none, at no cost without its code).
     pub fn interior_box_gpu(&self) -> Option<[[f32; 4]; 3]> {
-        self.interior_bufs.as_ref()?;
+        self.interior_buf.as_ref()?;
         self.state.lock().unwrap().interior_box_gpu
     }
 
@@ -5876,10 +5886,20 @@ const RT_PASS_GI: bool = false;
         let f = crate::look::ShaderFeatures { supermarket: true, interior_pbr: true, rt_gi: true, ..crate::look::ShaderFeatures::ALL };
         let src = crate::look::with_shader_features(f, crate::rt_gi::shader_source);
         let m = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-        for (name, size) in [("RtInteriorParams", std::mem::size_of::<RtInteriorParams>()), ("RtInteriorLight", std::mem::size_of::<RtInteriorLight>())] {
+        for (name, size) in [
+            ("RtInteriorParams", std::mem::size_of::<RtInteriorParams>()),
+            ("RtInteriorLight", std::mem::size_of::<RtInteriorLight>()),
+            ("RtInterior", std::mem::size_of::<RtInterior>()),
+        ] {
             let (_, ty) = m.types.iter().find(|(_, t)| t.name.as_deref() == Some(name)).expect(name);
-            let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner else { panic!("{name}") };
-            assert_eq!(span as usize, size, "{name}");
+            let wgpu::naga::TypeInner::Struct { span, members } = &ty.inner else { panic!("{name}") };
+            assert_eq!(*span as usize, size, "{name}");
+            if name == "RtInterior" {
+                assert_eq!(members.len(), 2);
+                assert_eq!(members[0].offset, 0);
+                assert_eq!(u64::from(members[1].offset), INTERIOR_LIGHTS_OFFSET);
+                assert_eq!(INTERIOR_LIGHTS_OFFSET as usize, std::mem::size_of::<RtInteriorParams>());
+            }
         }
     }
 

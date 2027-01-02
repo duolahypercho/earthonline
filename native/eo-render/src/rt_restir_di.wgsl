@@ -5,7 +5,7 @@
 // Evaluates ray-traced, physically shadowed direct lighting from ALL active
 // scene lights (up to 1,024 `rt_local_lights` — streetlamps, shop windows,
 // neon signs, moving vehicle headlights/taillights, station practicals — plus
-// up to 64 `rt_int_lights` interior fixtures) in ~2 hardware ray-query
+// up to 64 `rt_int.lights` interior fixtures) in ~2 hardware ray-query
 // visibility rays per half-resolution texel, eliminating raster wall light
 // leaking and producing soft area-light penumbrae.
 //
@@ -108,8 +108,8 @@ fn di_frame_count() -> u32 {
 fn di_extra_int_count() -> u32 {
     var extra = 0u;
 // sf:INTERIOR_PBR+
-    if (rt_int.y_active.z > 0.5) {
-        extra = min(u32(rt_int.light_scale.w + 0.5), 64u);
+    if (rt_int.params.y_active.z > 0.5) {
+        extra = min(u32(rt_int.params.light_scale.w + 0.5), 64u);
     }
 // sf:end
     return extra;
@@ -174,10 +174,10 @@ fn di_fetch_unified_light(idx: u32, frame_count: u32) -> RtLocalLight {
     li.pad = 0.0;
 // sf:INTERIOR_PBR+
     let j = idx - frame_count;
-    let n_int = min(u32(rt_int.light_scale.w + 0.5), 64u);
-    if (j < n_int && rt_int.y_active.z > 0.5) {
-        let il = rt_int_lights[j];
-        let k_int = rt_int.light_scale.x * max(rt_int.light_scale.y, 0.55);
+    let n_int = min(u32(rt_int.params.light_scale.w + 0.5), 64u);
+    if (j < n_int && rt_int.params.y_active.z > 0.5) {
+        let il = rt_int.lights[j];
+        let k_int = rt_int.params.light_scale.x * max(rt_int.params.light_scale.y, 0.55);
         li.pos = il.pos_range.xyz;
         li.range = il.pos_range.w;
         li.color = il.color_intensity.rgb;

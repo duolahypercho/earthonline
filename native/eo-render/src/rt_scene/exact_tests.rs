@@ -372,8 +372,8 @@ fn local_light_bits(table: bool) {
         y_active: [0., 4., 1., f32::from(u8::from(table))],
         light_scale: [0.5, 1., 0., interior.len() as f32],
     };
-    let params = init(bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM);
-    let fixtures = init(bytemuck::cast_slice(&interior), storage);
+    let rig = super::RtInterior { params, lights: interior.try_into().unwrap() };
+    let fixtures = init(bytemuck::bytes_of(&rig), storage);
     let water = RtWaterParams { field: [0.; 4], sea: [0.; 4], lights: [1., 1., 1024., 0.], changes: [[[0.; 4]; 2]; 4], lamps: [1., 0., 0., 0.], openings_n: [0.; 4], openings: Default::default() };
     let water = init(bytemuck::bytes_of(&water), wgpu::BufferUsages::UNIFORM);
     let sky = init(bytemuck::cast_slice(&frame), storage);
@@ -405,7 +405,6 @@ fn local_light_bits(table: bool) {
         ];
         // The layout holds only what the variant reads.
         if f.source_lighting {
-            entries.push(wgpu::BindGroupEntry { binding: 7, resource: params.as_entire_binding() });
             entries.push(wgpu::BindGroupEntry { binding: 8, resource: fixtures.as_entire_binding() });
         }
         let scene = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipe.get_bind_group_layout(0), entries: &entries });

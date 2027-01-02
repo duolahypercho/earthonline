@@ -53,6 +53,104 @@ fn checked<T>(d: &wgpu::Device, step: &str, make: impl FnOnce() -> T) -> T {
     made
 }
 
+/// The editor lamp series adds a writable fragment buffer to the shared
+/// look layout. Check it with the actual scene layouts, including the
+/// indoor fixture table. The two owners have different drawing budgets.
+#[test]
+fn glass_rt_layouts_hold_with_interior_lamps_and_receiver_capture() {
+    let f = look::ShaderFeatures {
+        glass_rt: true, rt_reflect: true, physical_materials: true,
+        restir_di: true, car_rt: true, ..play_features()
+    };
+    look::with_shader_features(f, || {
+        let ctx = no_card();
+        assert!(ctx.ray_query);
+        let vp = crate::camera::Camera::new(EYE, 0., 0., 1.6).view_proj_rel();
+        let Scene { ctx, scene, .. } = scene_of(ctx, &[[0.; 16]], &look_uniform(vp), true, false, 0.);
+        let d = &ctx.device;
+        checked(d, "a full set of indoor fixtures", || {
+            let lights: [crate::rt_scene::RtInteriorLight; crate::rt_scene::MAX_INTERIOR_LIGHTS] =
+                bytemuck::Zeroable::zeroed();
+            scene.set_interior(None, &lights);
+            scene.set_interior(None, &[]);
+        });
+        let buffer = |size| d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size, mapped_at_creation: false,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+        });
+        let empty = buffer(256);
+        let receiver = buffer(crate::light_samples::lamp_receivers::BYTES);
+        let look = checked(d, "look with a live lamp recorder", || look::LookGpu::new_with_views(
+            d,
+            look::LookInit {
+                object_buf: &empty, group_buf: &empty, object_count: 1, compact: false,
+                counts: None, bounded: false, output_format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                sample_count: 1, debug_ids: false, vertex_stride: 20,
+            },
+            None, Default::default(), Ok(Some(receiver)), None,
+        ));
+        assert!(look.lamp_receivers.is_some());
+
+        // Only fragment buffers count here. Include the car damage buffer
+        // and the shared instance table, even when an individual car omits them.
+        let draw = |slots: &[u32]| {
+            let entries: Vec<_> = slots.iter().map(|&binding| wgpu::BindGroupLayoutEntry {
+                visibility: wgpu::ShaderStages::FRAGMENT, ..lumen::waves::storage(binding)
+            }).collect();
+            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries })
+        };
+        let city = draw(&[0, 1, 2, 10, 11, 16, 21, 22, 26, 27]);
+        let car = draw(&[0, 1, 2, 16, 22]);
+        let data = draw(&[0, 1, 2, 16]);
+        let main = look.main_bind_group_layout();
+        let test = |label: &str, layouts: &[Option<&wgpu::BindGroupLayout>]| {
+            d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label), bind_group_layouts: layouts, immediate_size: 0,
+            });
+        };
+        let city_rt = scene.city_blend_bind_group_layout();
+        let car_rt = scene.bind_group_layout();
+        checked(d, "general and plain panes", || {
+            test("draw-blend-rt-layout", &[Some(&city), Some(main), Some(city_rt)]);
+        });
+        checked(d, "traced car windows", || {
+            test("agent-car-glass-rays-layout", &[Some(&car), Some(main), Some(&data), Some(car_rt)]);
+        });
+        // Reproduce the old one-buffer excess. Both layouts must be at the
+        // actual Metal boundary, so a missing interior or recorder fails too.
+        let extra = draw(&[0]);
+        let extra_data = draw(&[0, 1, 2, 16, 17]);
+        assert!(refused(d, || test("city over", &[Some(&city), Some(main), Some(city_rt), Some(&extra)])));
+        assert!(refused(d, || test("cars over", &[Some(&car), Some(main), Some(&extra_data), Some(car_rt)])));
+    });
+}
+
+#[test]
+fn glass_rt_shaders_share_interior_lamps_in_plain_and_car_windows() {
+    use crate::cache_visibility_test::validate;
+    use crate::look::ShaderFeatures;
+    let f = ShaderFeatures {
+        glass_rt: true, rt_reflect: true, unified_reflect: true, rt_gi: true,
+        supermarket: true, interior_pbr: true, interior_volumes: true, rt_interior_emitters: true,
+        physical_materials: true, source_lighting: true, surface_lighting: true, hybrid_rooms: true,
+        car_materials: true, car_reflections: true, car_finish: true, car_rt: true,
+        ..ShaderFeatures::ALL
+    };
+    for glass_reproject in [false, true] {
+        let general = crate::live_game::CityRecipe::blend_rt_source(
+            ShaderFeatures { glass_reproject, ..f }, true,
+        );
+        validate(&general);
+        validate(&crate::glass_runs::source(&general));
+    }
+    look::with_shader_features(f, || {
+        let cars = crate::agents::physical_materials_test_source()
+            .replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+        validate(&crate::agents::car_rt_source(&cars).expect("inline car reflections"));
+        validate(&crate::agents::car_rt_glass_source(&cars).expect("mapped cars with sharp glass"));
+    });
+}
+
 fn every_switch<R>(body: impl FnOnce() -> R) -> R {
     look::with_shader_features(play_features(), || launch(|| with_hit_regions(|| with_list_once(|| with_probe_share(|| {
         lumen::adaptive::with_adaptive(true, || lumen::jitter::with(true, || with_test_mode(TestMode::Cells, || {

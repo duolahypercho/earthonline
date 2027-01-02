@@ -190,7 +190,7 @@ pub(crate) fn editable_light_scene(
     });
     let bg = RtScene::make_bg(
         d, &scene.bgl, &look, &acc, &vertex_buf, &index_buf, &geo_buf, &material_buf, &scene.layer_mean_buf,
-        scene.interior_bufs.as_ref(), &albedo, scene.kit_finish_views.as_ref(), &scene.albedo_samp,
+        scene.interior_buf.as_ref(), &albedo, scene.kit_finish_views.as_ref(), &scene.albedo_samp,
         &scene.cloud_refl_view, &dyn_buf, &shore, &scene.water_samp, &water, &lamp_buf, &count_buf,
         scene.interior_volumes_buf.as_ref(), scene.surface_cache.as_ref(),
     );

@@ -2569,8 +2569,8 @@ impl Renderer {
         // Always build the slim Group 0 layout for `draw-blend-rt` (omits opaque-terrain-only
         // `yd_map` binding 31, park-ground bindings 33..=36 and the true-4K park arrays 38..=40)
         // so combined with `city_blend_bgl` (binding 5 `rt_mats` COMPUTE-only), Group 0 (10) +
-        // Group 1 (9) + Group 2 (<=10) <= 29 fragment buffers even with every feature
-        // (`--supermarket --interior-pbr --subway`) on.
+        // Group 1 (10 with lamp diagnostics) + Group 2 (<=9 with the packed interior)
+        // stay within Metal's 29 fragment buffers, including the acceleration structure.
         let needs_slim_blend_rt = rt_scene.is_some() && rt_features.glass_rt;
         let blend_rt_draw_bgl = needs_slim_blend_rt.then(|| {
             let slim_entries: Vec<_> = draw_entries
