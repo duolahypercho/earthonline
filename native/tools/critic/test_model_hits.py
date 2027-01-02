@@ -43,7 +43,10 @@ def clip(folder, enabled):
             continue
         rays(row).update(hits=2, slot_plus_one=8 + i, geometry=1, witness=dict(
             base=20, object=22, publication=4, custom=912, tlas_slot=7+i, geometry=1,
-            camera_parent_offered=True))
+            camera_parent_offered=True,
+            ray_owner=dict(group=2, build_serial=131, geometry_updates=0, mask=61,
+                           active_models=1, active_boxes=0, triangles=11,
+                           first_index=999, index_count=6, material=99)))
         serial = 73 + row["sim_frame"]
         stamp = dict(submitted_serial=serial, consumed_serial=serial)
         model = dict(bank, clusters=1, pages=1, resident_pages=1, ray_model_triangles=11)
@@ -220,6 +223,7 @@ class ModelHits(unittest.TestCase):
             c["visible"] += 1
             c[sample["level"]] += 1
             rays(row)["witness"].update(base=30, object=32)
+            rays(row)["witness"]["ray_owner"].update(group=3, first_index=1500)
         save(self.on / "road.json", self.doc)
         result = check.verify(self.on, self.off)
         self.assertEqual(result["registration_state"], "observed")
@@ -353,6 +357,37 @@ class ModelHits(unittest.TestCase):
         self.assertTrue(event["after"]["resident"])
         self.assertEqual(event["asset"]["part"], 2)
         self.assertEqual(event["after"]["geometry"], 1)
+
+    def test_same_address_cannot_hide_rebuild_refit_or_missing_owner(self):
+        self.tracked_pair()
+        for change in ("build_serial", "geometry_updates", "absent", "unknown"):
+            doc = deepcopy(self.doc)
+            for row in doc["frames"][1:]:
+                w = rays(row)["witness"]
+                if change == "absent":
+                    w.pop("ray_owner")
+                elif change == "unknown":
+                    w["ray_owner"] = None
+                else:
+                    w["ray_owner"][change] += 1
+            save(self.on / "road.json", doc)
+            result = check.verify(self.on, self.off)
+            with self.subTest(change=change):
+                self.assertEqual(result["registration_state"], "observed")
+                self.assertEqual(result["ray_state"], "incomplete")
+                self.assertFalse(result["paired_ray_transition"])
+                self.assertEqual(result["state"], "incomplete")
+
+    def test_sample_needs_one_submitted_owner_for_the_same_group_and_part(self):
+        self.tracked_pair()
+        for change in (dict(active_models=2), dict(active_models=0), dict(active_boxes=1),
+                       dict(mask=0), dict(mask=256), dict(group=3), dict(build_serial=0),
+                       dict(geometry_updates=False), dict(triangles=10), dict(material=17),
+                       dict(first_index=1005), dict(index_count=3)):
+            doc = deepcopy(self.doc)
+            rays(doc["frames"][1])["witness"]["ray_owner"].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check.compare(doc, self.control, ["house"])
 
     def test_camera_and_ray_contradictions(self):
         edits = [

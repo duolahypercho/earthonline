@@ -353,6 +353,7 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
         let mut panel = GpuObject::new(ObjectKind::Model, [-2.; 3], [2.; 3], 0, indices.len() as u32, 0);
         panel.lod_group = 7;
         panel.lod_role = crate::scene::LOD_NEAR;
+        let mut last_build = 0;
         for publication in [1u32, 0, 2] {
             let mut model = crate::rt_scene::nanite::Model::checked(&[panel], 0, 0,
                 |_, _| Some(vertices.len() as u32)).unwrap();
@@ -377,6 +378,19 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
                 assert_eq!(model["witness"]["object"], 42);
                 assert_eq!(model["witness"]["publication"], publication);
                 assert_eq!(model["witness"]["camera_parent_offered"], true);
+                let owner = &model["witness"]["ray_owner"];
+                assert_eq!(owner["group"], panel.lod_group);
+                assert_eq!(owner["active_models"], 1);
+                assert_eq!(owner["active_boxes"], 0);
+                assert!(owner["mask"].as_u64().unwrap() > 0);
+                assert_eq!(owner["first_index"], panel.first_index);
+                assert_eq!(owner["index_count"], panel.index_count);
+                assert_eq!(owner["material"], panel.material);
+                assert_eq!(owner["triangles"], panel.index_count / 3);
+                assert_eq!(owner["geometry_updates"], 0);
+                let build = owner["build_serial"].as_u64().unwrap();
+                assert!(build > last_build, "a replacement must have a fresh BLAS build");
+                last_build = build;
             } else {
                 assert!(model["witness"].is_null());
             }

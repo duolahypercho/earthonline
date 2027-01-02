@@ -1217,6 +1217,10 @@ impl AuthoredMotion {
 
 struct Built {
     blas: wgpu::Blas,
+    // A new build can reuse the key, handle and hit table. Record its
+    // ordinal and all subsequent in-place geometry submissions separately.
+    build_serial: u64,
+    geometry_updates: u64,
     /// Rebuild before putting this source back into a TLAS.
     moved: bool,
     table_at: u32,
@@ -4119,6 +4123,11 @@ impl RtScene {
         st.tlas_live && (!st.instances.is_empty() || st.dyn_count > 0 || st.leaf.as_ref().is_some_and(|l| l.placed > 0))
     }
 
+    fn static_instance_mask(&self) -> u8 {
+        let mask = crate::rt_gi::lumen::motion_guard::static_mask(self.split_masks);
+        crate::ray_guards::solid(crate::reflected_city::detailed(mask))
+    }
+
     /// The frame's scene round `eye` (once a frame, before the first pass that
     /// traces): BLAS builds within the budget, the TLAS when the set changed.
     pub fn update(&self, enc: &mut wgpu::CommandEncoder, eye: Vec3) {
@@ -4486,6 +4495,7 @@ impl RtScene {
                     b.updatable = true;
                 }
                 refit::refit_next(&b.blas, step == moved::Step::Refit);
+                b.geometry_updates += 1;
                 moved_blas.push((k, b.blas.clone(), sizes));
             }
             // the guard that traces only moving bodies has to look at every ray once
@@ -4933,7 +4943,7 @@ impl RtScene {
             let old_total = st.instances.len() + st.dyn_count + st.leaf.as_ref().map_or(0, |l| l.placed) + st.far_city.shown.len();
             for (i, k) in inst.iter().enumerate() {
                 let (b, at, origin) = blas_of(k);
-                let mask = crate::ray_guards::solid(crate::reflected_city::detailed(crate::rt_gi::lumen::motion_guard::static_mask(self.split_masks)));
+                let mask = self.static_instance_mask();
                 tlas[i] = Some(wgpu::TlasInstance::new(b, local::moved(origin), at, mask));
             }
             for (i, k) in far_inst.iter().enumerate() {
@@ -5017,7 +5027,10 @@ impl RtScene {
                         changes.record(&inst, k, e.min, e.max);
                     }
                     let origin = local::static_origin(e.center());
-                    e.built = Some(Built { blas, moved: false, table_at: at, table_len: n, origin, updatable: false });
+                    e.built = Some(Built {
+                        blas, build_serial: st.stats.blas_builds, geometry_updates: 0,
+                        moved: false, table_at: at, table_len: n, origin, updatable: false,
+                    });
                     st.moves.built(k);
                     st.built_set.insert(k);
                 }

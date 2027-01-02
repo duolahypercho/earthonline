@@ -63,6 +63,20 @@ def witness(row, enabled):
     # The BLAS omits blended siblings. Its geometry index need not equal the source part.
     require((obj is None and not w["camera_parent_offered"]) or
             (count(obj) and obj >= w["base"] + geom), "invalid model part")
+    owner = w.get("ray_owner")
+    if owner is not None:
+        require(isinstance(owner, dict) and all(
+                    count(owner.get(k)) and owner[k] < 2**32 for k in
+                    ("group", "mask", "active_models", "active_boxes", "triangles",
+                     "first_index", "index_count", "material"))
+                and all(count(owner.get(k)) and owner[k] < 2**64 for k in
+                        ("build_serial", "geometry_updates"))
+                and owner["build_serial"] > 0 and owner["group"] < 2**32 - 1
+                and 0 < owner["mask"] <= 255 and owner["index_count"] % 3 == 0
+                and 0 < owner["index_count"] <= owner["triangles"] * 3
+                and owner["first_index"] + owner["index_count"] < 2**32, "invalid sampled BLAS")
+        require(owner["active_models"] == 1 and owner["active_boxes"] == 0,
+                "ray group does not have exactly one submitted model and no competing box")
     return record
 
 
@@ -427,16 +441,30 @@ def compare(doc, control, tracks=None, catalog=None):
                 and asset["index_count"] <= 3 * a["ray_model_triangles"],
                 "sampled model is missing its paged parent")
         stats["registered_joins"] += 1
+        owner = w.get("ray_owner")
+        if owner is None:
+            stats["missing_ray_owner"] += 1
+            previous = {k: v for k, v in previous.items() if k[0][0] != a["bank"]}
+            continue
+        require(owner["triangles"] == a["ray_model_triangles"]
+                and owner["first_index"] == asset["first_index"]
+                and owner["index_count"] == asset["index_count"]
+                and owner["material"] == asset["resolved_material"],
+                "sampled BLAS differs from registered model geometry or material")
+        stats["owner_joins"] += 1
         if off is None:
             stats["missing_matched_control"] += 1
             continue
         bank = a["bank"]
         name, paired = targets.get(bank, (None, False))
+        require(name is None or tracked.catalog[name]["group"] == owner["group"],
+                "sampled BLAS has the wrong tracked group")
         for page, resident in pages.get(obj, {}).items():
             key = ((bank, banks[bank][0]), page)
             state = dict(image=row["file"], tick=row["sim_frame"], serial=serial,
                          resident=resident, tlas_slot=w["tlas_slot"], custom=w["custom"],
-                         geometry=w["geometry"], publication=publication, model=name, paired=paired)
+                         geometry=w["geometry"], publication=publication, model=name, paired=paired,
+                         ray_owner=owner)
             before = previous.get(key)
             previous[key] = state
             stats["page_joins"] += 1
@@ -446,6 +474,14 @@ def compare(doc, control, tracks=None, catalog=None):
                     "retained camera page points to a different ray publication or geometry")
             if before["custom"] != state["custom"]:
                 stats["changed_hit_table"] += 1
+                continue
+            old = before["ray_owner"]
+            require(old["group"] == owner["group"], "retained model changed ray group")
+            if old["build_serial"] != owner["build_serial"]:
+                stats["changed_blas_build"] += 1
+                continue
+            if old["geometry_updates"] != owner["geometry_updates"]:
+                stats["updated_blas_geometry"] += 1
                 continue
             if before["resident"] != resident:
                 if tracked.names and (name is None or name != before["model"]):
@@ -490,9 +526,10 @@ def verify(enabled, disabled):
                 "This does not establish the complete authored asset or final pixel visibility.",
                 clips=results, scope="One selected streamed model lookup per draw, including cache updates. "
                 "Requires a registered part and the same camera page observed missing and resident, "
-                "with stable ray publication, geometry and hit-table address. Tracked clips require at least "
-                "one requested part submitted on both paired transition frames. No final pixel, "
-                "whole-scene or BLAS rebuild attribution.")
+                "with one submitted ray model and no competing group box on both draws. Its publication, "
+                "BLAS build, geometry update count, geometry and hit-table address must stay fixed. "
+                "Tracked clips require at least one requested part submitted on both paired transition frames. "
+                "This does not attribute final pixels, other models or intervening visibility.")
 
 
 def main(argv=None):

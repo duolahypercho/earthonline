@@ -1,6 +1,6 @@
 //! EO_LUMEN_EVIDENCE=1 enables diagnostic shader hooks and the still-shot
 //! readback. The extra atomics make this unsuitable for timing measurements.
-use super::RtScene;
+use super::{RtKey, RtScene};
 mod coverage;
 pub(crate) mod far;
 pub(crate) mod groom;
@@ -234,14 +234,68 @@ fn validate_copy(bytes: &[u8], pages: u32, before: Stamp, after: Stamp) -> Resul
     Ok(words)
 }
 
+// Count submitted owners, including the reflection-only tail. Cached
+// alternatives which didn't make the TLAS cannot compete for a ray.
+fn model_owners<'a>(
+    group: u32,
+    keys: impl Iterator<Item = &'a RtKey>,
+    lookup: impl Fn(&RtKey) -> Option<Option<u32>>,
+) -> Option<(usize, usize)> {
+    let (mut models, mut boxes) = (0, 0);
+    for key in keys {
+        match *key {
+            RtKey::Model(_) if lookup(key)? == Some(group) => models += 1,
+            RtKey::FarAuthored(id) if id == group => boxes += 1,
+            _ => {}
+        }
+    }
+    Some((models, boxes))
+}
+
+// Read only on synchronous evidence draws, after releasing the card cache.
+// Keep a lookup with an unprovable join visible but leave its owner unknown.
+fn model_owner(scene: &RtScene, witness: &Value) -> Option<Value> {
+    let number = |k: &str| u32::try_from(witness[k].as_u64()?).ok();
+    let key = RtKey::Model(number("base")?);
+    let slot = number("tlas_slot")? as usize;
+    let geometry = number("geometry")?;
+    let st = scene.state.lock().unwrap();
+    if !st.tlas_live || st.instances.get(slot) != Some(&key) {
+        return None;
+    }
+    let entry = st.entries.get(&key)?;
+    let group = entry.model_group?;
+    let built = entry.built.as_ref()?;
+    let part = entry.geoms.get(geometry as usize)?;
+    let tlas = scene.tlas.lock().unwrap();
+    let instance = tlas.get().get(slot)?.as_ref()?;
+    if !entry.ready() || geometry >= built.table_len
+        || instance.custom_data != number("custom")? || built.table_at != instance.custom_data
+        || instance.transform != super::local::moved(built.origin)
+        || instance.mask == 0 || instance.mask != scene.static_instance_mask()
+    {
+        return None;
+    }
+    let (models, boxes) = model_owners(group, st.instances.iter().chain(&st.far_city.shown),
+        |k| Some(st.entries.get(k)?.model_group))?;
+    Some(json!({
+        "group": group, "build_serial": built.build_serial, "geometry_updates": built.geometry_updates,
+        "active_models": models, "active_boxes": boxes, "mask": instance.mask,
+        "triangles": entry.triangles, "first_index": part.first_index,
+        "index_count": part.index_count, "material": part.material,
+    }))
+}
+
 /// Join a synchronous draw to its still-current model publication.
 /// A delayed observer can report the raw slot but never use this join.
 pub(crate) fn attach_model(scene: &RtScene, bytes: &[u8], counters: &mut Value) -> Result<()> {
     let at = (crate::rt_gi::lumen::scene::MODEL_START + 1) * 4;
     let packed = u32::from_le_bytes(bytes[at..at+4].try_into().unwrap());
     if packed != 0 {
-        let witness = scene.surface_cache.as_ref().and_then(|cache| cache.model_witness(packed))
+        let mut witness = scene.surface_cache.as_ref().and_then(|cache| cache.model_witness(packed))
             .ok_or_else(|| anyhow::anyhow!("Missing streamed model for sampled frame"))?;
+        let owner = model_owner(scene, &witness);
+        witness["ray_owner"] = owner.unwrap_or(Value::Null);
         counters["nanite_models"]["witness"] = witness;
     }
     Ok(())
@@ -347,6 +401,23 @@ impl<'a> Candidate<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lumen_evidence_counts_submitted_model_and_box_owners() {
+        let first = RtKey::Model(40);
+        let second = RtKey::Model(62);
+        let near = [first, RtKey::Model(70), RtKey::FarAuthored(5)];
+        let groups = |key: &RtKey| match *key {
+            RtKey::Model(40 | 62) => Some(Some(7)),
+            RtKey::Model(70) => Some(None),
+            _ => None,
+        };
+        assert_eq!(model_owners(7, near.iter(), groups), Some((1, 0)));
+        let far = [RtKey::FarAuthored(7), second];
+        assert_eq!(model_owners(7, near.iter().chain(&far), groups), Some((2, 1)));
+        assert_eq!(model_owners(7, [first, first].iter(), groups), Some((2, 0)));
+        assert!(model_owners(7, [first, RtKey::Model(9)].iter(), groups).is_none());
+    }
 
     #[test]
     fn lumen_evidence_excludes_timing_and_ordinary_play() {
