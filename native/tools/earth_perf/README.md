@@ -111,7 +111,18 @@ or use Enter for an action. The center of the game stays playable.
   Backspace undoes your last edit. History shows the actor and first
   presentation of a scene revision. A superseded edit can disappear before
   presentation. A presentation alone cannot prove a visible effect.
-- Technology shows observed activation and available fallback reasons.
+- Flags contains controls that the current renderer can change live.
+- Renderer lists controls that require a restart. On **Show**, use Left or
+  Right to browse categories. A setting's left side stages Off and its right
+  side stages On. Select **Show** → **Staged** to inspect all pending changes.
+  Enter or Backspace on a setting removes that choice. **Discard staged**
+  clears the list. **Apply and restart** requests a restart for everyone
+  using the shared game and requires the supervisor. Check the result on
+  return. A staged choice alone leaves the running game unchanged.
+- Technology shows camera readiness and available renderer feedback.
+  Check the frame, revision and lag before interpreting a sample. Partial
+  virtual shadows show how many requested pages and receiver votes were
+  covered. A ready ray scene can have zero submissions.
   Performance plots up to 120 wall, CPU, presentation and GPU intervals
   using the same scale. A blank means no measurement for that frame.
   GPU passes ranks serial intervals separately from nested Lumen intervals.
@@ -576,7 +587,8 @@ can include local paths. Enable editing only with trusted clients.
 
 **Use the game window.** F2 opens Create. Tab and Page Up or Page Down
 switch panels. Up and Down select a row, Left and Right adjust it and
-Enter activates it. Backspace undoes a local edit. F2 or Escape closes
+Enter activates it. Backspace undoes a scene edit, clears an individual
+staged renderer choice or cancels a log confirmation. F2 or Escape closes
 the drawer. Walking and driving continue. Photo mode and Pause suspend
 editing.
 
@@ -588,7 +600,11 @@ editing.
 | Point lights | Add, move or delete a point light, set candela, kelvin and reach |
 | Animation, Audio, Simulation | Play and scrub people clips, change master and music volume, freeze the world while editing |
 | Camera | Field of view and reset |
+| Properties | Edit a scoped value or inherit a broader setting |
+| Flags, Renderer | Change supported live flags or review changes that require a restart |
+| Technology, Lumen coverage | Read feature activity, fallbacks and sample age |
 | Performance, GPU passes | Frame costs from the running game and the last GPU sample |
+| Tasks, Activity, Errors | Track work, review changes and see rejected edits |
 | Sessions, History | Recent editors and observers, changes, undo and redo |
 | Logs | Toggle logging, pause the view, filter by severity or clear the shared buffer |
 
