@@ -1469,7 +1469,7 @@ mod tests {
         use lumen::hit_cache::LocalSources;
 
         let camera = Cam {
-            vp: Mat4::perspective_rh(1., 1., 0.1, 100.),
+            vp: crate::camera::Camera::new(Vec3::ZERO, 0., 0., 16. / 9.).view_proj(),
             eye: Vec3::ZERO, fwd: Vec3::NEG_Z,
             prev_half: Some((640, 360)), proof_epoch: Some(((7, 9, 2), [5, 0])),
         };
