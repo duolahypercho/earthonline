@@ -107,6 +107,35 @@ fn check_issued(@builtin(local_invocation_index) list: u32) {
     }
 }
 
+// The normal 16-word kit header and one stamp per pixel stay at their
+// original addresses. The optional suffix has eight words for retained
+// hardware faces and eight for tiny faces. Bits 29 and 30 identify these
+// paths only when the shorter slot index and both counter sets fit.
+fn stamp_winner(at: u32, kit: bool, opaque: bool, tiny: bool) {
+    let base = 16u + arrayLength(&hits);
+    let extended = arrayLength(&kit_audit) == base + 16u;
+    let other = extended && !kit && opaque;
+    var key = select(0u, hits[at].x, kit);
+    if (other) {
+        key = hits[at].x | select(0x40000000u, 0x60000000u, tiny);
+    }
+    // The late list can retain a previous winner, replace it with a
+    // different material, or replace it with an uninstrumented mask.
+    let old = atomicLoad(&kit_audit[16u + at]);
+    if ((old & 0x7fffff7fu) == key) { return; }
+    if (old != 0u) {
+        let entered = (old & 128u) != 0u;
+        var counter = select(9u, 10u, entered);
+        if (extended && (old & 0x40000000u) != 0u) {
+            let previous = base + select(0u, 8u, (old & 0x20000000u) != 0u);
+            counter = previous + select(5u, 6u, entered);
+        }
+        atomicAdd(&kit_audit[counter], 1u);
+    }
+    if (other) { atomicAdd(&kit_audit[base + select(0u, 8u, tiny)], 1u); }
+    atomicStore(&kit_audit[16u + at], key);
+}
+
 @compute @workgroup_size(8,8)
 fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
     let at = id.y * info.width + id.x;
@@ -122,18 +151,11 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
         let owner = eligible[hit.x];
         if (routes[owner.x] >= 2u) {
             let kit = (owner.y & 255u) == 7u;
+            let record = records[hit.x];
+            let opaque = record.x == owner.x && (record.w & 0x80000000u) == 0u;
+            let tiny = opaque && (info.scene.w & 1u) != 0u && tiny_winner(hit.x, hit.y, cmd);
             if ((info.scene.w & 2u) != 0u && 16u + at < arrayLength(&kit_audit)) {
-                // One lane per camera pixel. The late list may replace a
-                // winner from the early pass even with a non-kit object.
-                let key = select(0u, hits[at].x, kit);
-                let old = atomicLoad(&kit_audit[16u + at]);
-                if ((old & 0x7fffff7fu) != key) {
-                    if (old != 0u) {
-                        let entered = (old & 128u) != 0u;
-                        atomicAdd(&kit_audit[select(9u, 10u, entered)], 1u);
-                    }
-                    atomicStore(&kit_audit[16u + at], key);
-                }
+                stamp_winner(at, kit, opaque, tiny);
             }
             if (kit) {
                 atomicAdd(&feedback[info.scene.z + 1u], 1u);
@@ -141,7 +163,6 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
             // Only accepted rigid UV0 masks have this bit in raster records.
             // The visibility pass already rejected alpha holes. Count winners
             // before ordinary city depth, never registered slots or replays.
-            let record = records[hit.x];
             if (record.x == owner.x) {
                 // draw_material validated both this header and the issued
                 // primitive. Count only winners from a tessellated slot.
@@ -160,7 +181,7 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
                     if (owner.w != 0u) {
                         atomicAdd(&feedback[arrayLength(&feedback) - owner.w], 1u);
                     }
-                } else if ((info.scene.w & 1u) != 0u && tiny_winner(hit.x, hit.y, cmd)) {
+                } else if (tiny) {
                     atomicAdd(&feedback[info.scene.z + 8u], 1u);
                 }
             }

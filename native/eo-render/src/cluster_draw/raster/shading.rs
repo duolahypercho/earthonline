@@ -202,16 +202,17 @@ impl Shading {
         let mut audit = self.audit.lock().unwrap();
         let bytes = (16 + u64::from(view.width) * u64::from(view.height)) * 4;
         let limits = d.limits();
-        if bytes
-            > limits
-                .max_storage_buffer_binding_size
-                .min(limits.max_buffer_size)
-            || self.records.size() / 16 >= (1 << 23)
-        {
+        let limit = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+        let slots = self.records.size() / 16;
+        // Two extra tag bits fit below 2^21 slots. Reserve eight counters
+        // per non-kit path after the existing stamps, never another image.
+        // If either bound fails preserve the full 23-bit kit audit.
+        let bytes = if slots < 1 << 21 && bytes + 64 <= limit { bytes + 64 } else { bytes };
+        if bytes > limit || slots >= 1 << 23 {
             *audit = None;
         } else if audit.as_ref().is_none_or(|buf| buf.size() != bytes) {
             *audit = Some(d.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Nanite diagnostic kit winner stamps"),
+                label: Some("Nanite diagnostic material winner stamps"),
                 size: bytes,
                 usage: Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
                 mapped_at_creation: false,
@@ -233,6 +234,11 @@ impl Shading {
         } else if let Some(buf) = audit.as_ref() {
             enc.clear_buffer(buf, 0, None);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn audit_buffer(&self) -> Buffer {
+        self.audit.lock().unwrap().clone().unwrap()
     }
 
     pub(in crate::cluster_draw) fn copy_audit(&self, enc: &mut wgpu::CommandEncoder, dst: &Buffer) {

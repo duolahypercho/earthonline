@@ -36,8 +36,12 @@ fn nanite_record_paint(offset: u32) {
 // restricted to fewer than 2^23 slots. The two spare bits mark material
 // entry and return without truncating any part of the winning identity.
 var<private> nanite_stamp: u32;
+var<private> nanite_other_base: u32;
 var<private> nanite_paint_seen: bool;
 fn nanite_begin_kit(point: vec2f) {
+    nanite_stamp = 0u;
+    nanite_other_base = 0u;
+    nanite_paint_seen = false;
     if (nanite_paint_key == 0u || arrayLength(&nanite_feedback) <= 16u ||
         nanite_owners[arrayLength(&nanite_owners)-1u] != 0x80000001u) { return; }
     let at = u32(point.y) * nanite_owners[1] + u32(point.x);
@@ -45,6 +49,21 @@ fn nanite_begin_kit(point: vec2f) {
     if (index >= arrayLength(&nanite_feedback)) { return; }
     let marked = atomicLoad(&nanite_feedback[index]);
     if (marked == 0u) { return; }
+    // Record actual calls to the original shade function. Visibility
+    // candidates, depth-only writers and diagnostic replays cannot enter.
+    let base = 16u + arrayLength(&nanite_pixels);
+    if (arrayLength(&nanite_feedback) == base + 16u && (marked & 0x40000000u) != 0u) {
+        let start = base + select(0u, 8u, (marked & 0x20000000u) != 0u);
+        if ((marked & 0x1fffff7fu) != nanite_pixels[at].x) {
+            atomicAdd(&nanite_feedback[start + 7u], 1u);
+            return;
+        }
+        nanite_stamp = index;
+        nanite_other_base = start;
+        let old = atomicOr(&nanite_feedback[index], 128u);
+        atomicAdd(&nanite_feedback[start + select(1u, 3u, (old & 128u) != 0u)], 1u);
+        return;
+    }
     atomicStore(&nanite_feedback[0], 1u);
     if ((marked & 0x7fffff7fu) != nanite_pixels[at].x) {
         atomicAdd(&nanite_feedback[14], 1u);
@@ -56,7 +75,7 @@ fn nanite_begin_kit(point: vec2f) {
 }
 
 fn nanite_compare_paint(color: vec3f, resolved: vec4f) {
-    if (nanite_stamp == 0u) { return; }
+    if (nanite_stamp == 0u || nanite_other_base != 0u) { return; }
     nanite_paint_seen = true;
     if (resolved.a == 0.) { return; }
     // --cluster-view alone checks the ordinary expression. The actual
@@ -78,6 +97,11 @@ fn nanite_sign_paint() {
 fn nanite_finish_kit() {
     if (nanite_stamp == 0u) { return; }
     let old = atomicOr(&nanite_feedback[nanite_stamp], 0x80000000u);
+    if (nanite_other_base != 0u) {
+        let offset = select(2u, 4u, (old & 0x80000000u) != 0u);
+        atomicAdd(&nanite_feedback[nanite_other_base + offset], 1u);
+        return;
+    }
     if ((old & 0x80000000u) != 0u) {
         atomicAdd(&nanite_feedback[15], 1u);
         return;

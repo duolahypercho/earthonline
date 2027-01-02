@@ -7,7 +7,9 @@ use wgpu::{Buffer, BufferUsages as Usage, CommandEncoder, Device};
 
 mod unculled;
 
-pub(in crate::cluster_draw) const ORIGINAL: usize = 32;
+// Original visibility bins, 16 material words per non-kit path, and
+// the coverage partition. The optional unculled replay always follows.
+pub(in crate::cluster_draw) const ORIGINAL: usize = 72;
 pub(in crate::cluster_draw) const WORDS: usize = ORIGINAL + unculled::WORDS;
 const BYTES: u64 = (ORIGINAL * 4) as u64;
 

@@ -76,15 +76,37 @@ fn nanite_winner_comparison_distinguishes_coverage_depth_material_and_camera_gpu
     let invalid = [512, z];
     let full = [a, b, back, front, a, b, a, a, b, a, invalid, b];
     let table = super::super::super::material_table(&[[5, 77, 0, 0]], |_| [2, 2]).unwrap();
-    for inject in [false, true, false] {
+    for (inject, extended, stale) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, true),
+        (false, true, false),
+        (false, false, false),
+    ] {
         let mut pixels = full;
         let mut reference = full;
         let mut keys = [[5u32, 77]; 12];
-        let mut stamps = [0u32; 28];
+        let mut stamps = vec![0u32; if extended { 44 } else { 28 }];
         stamps[16] = 0x80000080 | a[0];
         stamps[17] = b[0];
         stamps[18] = 0x80000080 | b[0];
         stamps[19] = 0x80000080 | b[0];
+        if extended {
+            // Four retained and two tiny stamps. One entered without
+            // returning and two never entered. Leave two pixels unstamped.
+            stamps[20] = 0xc0000080 | a[0];
+            stamps[21] = 0xe0000080 | b[0];
+            stamps[22] = 0x40000080 | a[0];
+            stamps[23] = 0x40000000 | a[0];
+            stamps[24] = 0x60000000 | b[0];
+            stamps[25] = 0xc0000080 | a[0];
+            stamps[28..36].copy_from_slice(&[4, 3, 2, 1, 2, 0, 0, 0]);
+            stamps[36..44].copy_from_slice(&[2, 1, 1, 3, 4, 0, 0, 0]);
+            if stale {
+                stamps[20] ^= 0x20000000; // wrong path
+                stamps[21] ^= 1; // wrong face
+            }
+        }
         if inject {
             pixels[4] = [0; 2]; // missing
             reference[5] = [0; 2]; // unexpected
@@ -155,7 +177,17 @@ fn nanite_winner_comparison_distinguishes_coverage_depth_material_and_camera_gpu
             assert_eq!(&w[3..13], &[12, 12, 0, 0, 0, 0, 0, 0, 0, 0]);
             assert_eq!(&w[13..19], &[4, 1, 1, 6, 0, 0]);
             assert_eq!(w[22], 0);
-            assert_eq!(&w[24..], &[0; 8]);
+            assert_eq!(&w[24..32], &[0; 8]);
+        }
+        if extended {
+            assert_eq!(&w[32..40], &stamps[28..36]);
+            assert_eq!(&w[48..56], &stamps[36..44]);
+            let lost = u32::from(stale);
+            assert_eq!(&w[40..48], &[4 - lost, 0, 0, 2 - lost, 0, 0, lost, 1]);
+            assert_eq!(&w[56..64], &[2 - lost, 0, 0, 1 - lost, 0, 0, lost, 0]);
+            assert_eq!(&w[64..], &[1, 2, 0, 0, 2, 1, 1, 1]);
+        } else {
+            assert_eq!(&w[32..], &[0; 40]);
         }
     }
 }

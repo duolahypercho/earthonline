@@ -30,10 +30,21 @@ fn compare(@builtin(global_invocation_id) id: vec3u) {
     let extent = textureDimensions(ids);
     if (any(id.xy >= extent)) { return; }
     let at = id.y * extent.x + id.x;
+    let base = 16u + extent.x * extent.y;
+    let extended = arrayLength(&stamps) == base + 16u;
     if (at == 0u) {
         atomicStore(&result[0], extent.x);
         atomicStore(&result[1], extent.y);
         atomicStore(&result[2], masks[arrayLength(&masks) - 1u]);
+        if (extended) {
+            // No extra dispatch or readback. The first eight words of
+            // each group describe all calls across the camera lists.
+            atomicStore(&result[64], 1u);
+            for (var i = 0u; i < 8u; i++) {
+                atomicStore(&result[32u + i], stamps[base + i]);
+                atomicStore(&result[48u + i], stamps[base + 8u + i]);
+            }
+        }
     }
     let a = actual[at];
     let b = reference[at];
@@ -85,7 +96,23 @@ fn compare(@builtin(global_invocation_id) id: vec3u) {
     let relation = select(select(2u, 1u, z > a.y), 0u, z == a.y);
     atomicAdd(&result[select(16u, 13u, tiny) + relation], 1u);
     let stamp = stamps[16u + at];
-    if (stamp != 0u) {
+    if (extended && (stamp & 0x40000000u) != 0u) {
+        // Classify independently from the hardware command, never from
+        // the tag alone. These bins count the final winner after replay.
+        let start = select(32u, 48u, tiny);
+        if ((stamp & 0x1fffff7fu) != a.x || ((stamp & 0x20000000u) != 0u) != tiny) {
+            atomicAdd(&result[start + 14u], 1u);
+            return;
+        }
+        atomicAdd(&result[start + 8u + relation], 1u);
+        let status = stamp & 0x80000080u;
+        if (status == 0x80000080u) {
+            atomicAdd(&result[start + 11u + relation], 1u);
+        } else if (status != 0u) {
+            atomicAdd(&result[start + 15u], 1u);
+        }
+    } else if (stamp != 0u) {
+        if (extended) { atomicAdd(&result[68u + relation], 1u); }
         if ((stamp & 0x7fffff7fu) != a.x) {
             atomicAdd(&result[22], 1u);
         } else if ((stamp & 0x80000080u) == 0x80000080u) {
@@ -93,5 +120,9 @@ fn compare(@builtin(global_invocation_id) id: vec3u) {
         } else if (relation == 0u) {
             atomicAdd(&result[23], 1u);
         }
+    } else if (extended) {
+        // Excluded cutouts and missing stamps receive no execution credit.
+        atomicAdd(&result[65u + relation], 1u);
+        if (tiny) { atomicAdd(&result[71], 1u); }
     }
 }

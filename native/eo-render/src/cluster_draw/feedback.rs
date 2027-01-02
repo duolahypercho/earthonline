@@ -100,6 +100,18 @@ fn comparison(words: Option<[u32; super::raster::shading::comparison::WORDS]>) -
     let size = w[0].checked_mul(w[1])?;
     if size == 0 { return None; }
     let depth = |at:usize| json!({"equal":w[at],"nearer":w[at+1],"behind":w[at+2]});
+    let path = |i: usize| json!({
+        "visible":w[i], "entered":w[i+1], "completed":w[i+2],
+        "duplicate_entries":w[i+3], "duplicate_returns":w[i+4],
+        "replaced_before_entry":w[i+5], "replaced_after_entry":w[i+6],
+        "wrong_owner":w[i+7], "stamped":depth(i+8), "returned":depth(i+11),
+        "stamp_mismatch":w[i+14], "incomplete":w[i+15],
+    });
+    let non_kit = (w[64] == 1).then(|| json!({
+        "retained_hardware":path(32), "tiny":path(48),
+        "unstamped":depth(65), "kit_stamped":depth(68), "unstamped_tiny":w[71],
+        "scope":"Original opaque shade calls across camera lists. Final stamp bins use post-city depth. Masks and untracked variants receive no return credit. Tiny samples count coverage attempts before depth. No complete compute material or final RGB claim."
+    }));
     let witness = (w[12] != 0 && w[24] < size).then(|| json!({
         "xy":[w[24]%w[0],w[24]/w[0]], "key":[w[25],w[26]],
         "depth_bits":[w[27],w[28]], "material":[w[29],w[30]], "city_depth_bits":w[31]
@@ -111,6 +123,7 @@ fn comparison(words: Option<[u32; super::raster::shading::comparison::WORDS]>) -
         "material_mismatches":w[11], "different_pixels":w[12], "witness":witness,
         "tiny":depth(13), "retained_hardware":depth(16), "kit_completed":depth(19),
         "kit_stamp_mismatch":w[22], "kit_incomplete_at_equal_depth":w[23],
+        "non_kit_material":non_kit,
         "scope":"Last visibility list against original hardware commands. Depth bins compare post-city depth to bit-identical winners. Equal depth admits ties. Kit completions require a matching shader stamp. No final RGB claim."
     }))
 }
@@ -431,11 +444,21 @@ mod tests {
         s.feedback.winners=Some(w);
         assert_eq!(s.nanite_runtime()["winner_comparison"]["witness"]["xy"],json!([3,1]));
         assert!(s.nanite_runtime()["unculled_reference"].is_null());
+        assert!(s.nanite_runtime()["winner_comparison"]["non_kit_material"].is_null());
+        w[64] = 1;
+        w[32..37].copy_from_slice(&[7, 6, 6, 1, 2]);
+        w[48..53].copy_from_slice(&[9, 8, 8, 3, 4]);
+        w[59] = 5;
         let offset = super::super::raster::shading::comparison::ORIGINAL;
         w[offset..offset+5].copy_from_slice(&[16,8,7,5,4]);
         w[offset+25] = 20;
         s.feedback.winners=Some(w);
         assert_eq!(s.nanite_runtime()["unculled_reference"]["witness"]["xy"],json!([3,1]));
+        let other = &s.nanite_runtime()["winner_comparison"]["non_kit_material"];
+        assert_eq!(other["retained_hardware"]["entered"], 6);
+        assert_eq!(other["retained_hardware"]["duplicate_entries"], 1);
+        assert_eq!(other["tiny"]["duplicate_returns"], 4);
+        assert_eq!(other["tiny"]["returned"]["equal"], 5);
         s.submit_feedback(frame(21),true);
         assert!(s.nanite_runtime()["winner_comparison"].is_null());
         assert!(s.nanite_runtime()["unculled_reference"].is_null());

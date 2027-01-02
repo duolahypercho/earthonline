@@ -448,22 +448,44 @@ fn paint_probe() -> String {
         )
 }
 
+// Exercise the actual camera entry/return wrapper. The second row
+// deliberately evaluates twice. Other rows and the overlay still need
+// the original IDs and colors.
+fn duplicate_row() -> String {
+    OWNERSHIP_SHADER.replace("@fragment", r#"
+fn shade(in: VOut) -> vec4<f32> {
+    return vec4f(f32(256u * in.object + in.color), 0., 0., 1.);
+}
+@fragment"#).replace(
+        "return vec2u(256u * in.object + in.color, in.material);",
+        r#"var value = shade(in).r;
+    if (u32(in.clip.y) == 1u) { value = shade(in).r; }
+    return vec2u(u32(value), in.material);"#,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum MaterialCheck {
+    Ids,
+    Compare,
+    Paint,
+    Entries,
+}
+
 fn ownership_pipeline(
     d: &wgpu::Device,
     empty: &wgpu::BindGroupLayout,
     shading: &Shading,
-    evaluate: bool,
-    paint: bool,
+    check: MaterialCheck,
 ) -> wgpu::RenderPipeline {
     let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Nanite coplanar material probe"),
         source: wgpu::ShaderSource::Wgsl(
-            ownership::camera_source(if evaluate {
-                one_shade::fragment()
-            } else if paint {
-                paint_probe()
-            } else {
-                OWNERSHIP_SHADER.to_owned()
+            ownership::camera_source(match check {
+                MaterialCheck::Compare => one_shade::fragment(),
+                MaterialCheck::Entries => duplicate_row(),
+                MaterialCheck::Paint => paint_probe(),
+                MaterialCheck::Ids => OWNERSHIP_SHADER.to_owned(),
             })
             .into(),
         ),
@@ -512,20 +534,28 @@ fn ownership_pipeline(
 
 #[test]
 fn nanite_shading_coplanar_ownership_matches_visibility_on_gpu() {
-    compare_ownership(false, false)
+    compare_ownership(MaterialCheck::Ids)
 }
 
 #[test]
 fn nanite_compute_shades_each_winning_opaque_sample_once_gpu() {
-    compare_ownership(true, false)
+    compare_ownership(MaterialCheck::Compare)
 }
 
 #[test]
 fn nanite_shading_compute_kit_paint_matches_fragment_and_rejects_stale_colors_gpu() {
-    compare_ownership(false, true)
+    compare_ownership(MaterialCheck::Paint)
 }
 
-fn compare_ownership(evaluate: bool, paint: bool) {
+#[test]
+fn nanite_shading_counts_original_tiny_and_retained_calls_and_duplicates_gpu() {
+    compare_ownership(MaterialCheck::Entries)
+}
+
+fn compare_ownership(check: MaterialCheck) {
+    let evaluate = check == MaterialCheck::Compare;
+    let paint = check == MaterialCheck::Paint;
+    let stamp = check == MaterialCheck::Entries;
     let opts = crate::GpuOptions::default();
     let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
         Ok(ctx) => ctx,
@@ -682,9 +712,11 @@ fn compare_ownership(evaluate: bool, paint: bool) {
             WORD as u32,
         )
         .unwrap();
-        let pipe = ownership_pipeline(d, &layout, &shading, evaluate, paint);
+        let pipe = ownership_pipeline(d, &layout, &shading, check);
 
-        let modes: &[&str] = if paint {
+        let modes: &[&str] = if stamp {
+            &["active", "overflow", "active"]
+        } else if paint {
             &[
                 "active",
                 "first gradient",
@@ -742,7 +774,20 @@ fn compare_ownership(evaluate: bool, paint: bool) {
                     bounds[0] = 0;
                 }
                 let input = (paint && mode != "no vertices").then_some(&vb);
-                shading.encode_materials(d, &mut enc, &view, bounds, input, paint, None);
+                // Use the same visibility IDs but retain only the first
+                // half of the original commands in the hardware list.
+                let hardware = stamp.then(|| {
+                    let mut retained = commands[count as usize..].to_vec();
+                    if split {
+                        retained[5] = 0;
+                    } else {
+                        retained[0] = half;
+                    }
+                    shading.clear_audit(&mut enc, true);
+                    shading.prepare_audit(d, &view, true);
+                    storage(&retained, Usage::empty())
+                });
+                shading.encode_materials(d, &mut enc, &view, bounds, input, paint || stamp, hardware.as_ref());
             }
             let ids = view.ids.create_view(&Default::default());
             let depth = view.depth.create_view(&Default::default());
@@ -790,6 +835,11 @@ fn compare_ownership(evaluate: bool, paint: bool) {
             if evaluate {
                 one_shade::evaluate(d, &mut enc, &view, &raster, &indices, &staging, 2 * plane);
             }
+            if stamp {
+                let audit = shading.audit_buffer();
+                assert_eq!(audit.size(), 4 * (32 + u64::from(W * H)));
+                enc.copy_buffer_to_buffer(&audit, 0, &staging, 2 * plane, audit.size());
+            }
             if paint {
                 enc.copy_buffer_to_buffer(
                     &feedback,
@@ -819,6 +869,16 @@ fn compare_ownership(evaluate: bool, paint: bool) {
             ctx.queue.submit([enc.finish()]);
             let bytes = crate::read_mapped(&ctx, &staging).unwrap();
             let actual: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
+            if stamp {
+                let first = (2 * plane / 4) as usize;
+                assert_eq!(&actual[first..first + 16], &[0; 16], "unexpected kit calls");
+                let base = first + 16 + (W * H) as usize;
+                for (index, columns) in [(base, 5), (base + 8, W - 5)] {
+                    let n = columns * H;
+                    let expected = if routed { [n, n, n, columns, columns, 0, 0, 0] } else { [0; 8] };
+                    assert_eq!(&actual[index..index + 8], &expected, "{mode} split={split}");
+                }
+            }
             if paint {
                 let base = (2 * plane / 4) as usize;
                 let decoded = actual[base];
