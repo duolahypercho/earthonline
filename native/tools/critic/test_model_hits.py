@@ -96,6 +96,7 @@ class ModelHits(unittest.TestCase):
                     continue
                 c = row["cluster_geometry"]
                 # The second active part is registered but not present in the camera sample.
+                c["rejected_samples"] = [dict(id=128, object=23, reason="outside frustum")]
                 for report, field in ((c["roster"], "model_cook"), (c["nanite_pages"]["coverage"], None)):
                     parts = report["active"]
                     parts.append(dict(deepcopy(parts[0]), bank=1, object=23))
@@ -112,13 +113,66 @@ class ModelHits(unittest.TestCase):
         self.tracked_pair()
         result = check.verify(self.on, self.off)
         self.assertEqual(result["registration_state"], "observed")
+        self.assertTrue(result["paired_ray_transition"])
+        self.assertEqual(result["state"], "observed")
         house = result["clips"]["road"]["tracked_models"]["house"]
+        self.assertEqual(house["visible_parts"], [2])
         self.assertEqual(house["paired_frames"], 3)
         first, second = house["parts"]
         self.assertEqual([first["part"], second["part"]], [2, 3])
         self.assertEqual((second["original_material"], second["resolved_material"]), (18, 102))
         self.assertEqual(first["camera_sample"]["scene_id"], 22)
         self.assertIsNone(second["camera_sample"])
+
+    def test_registered_but_never_submitted_does_not_prove_camera_coverage(self):
+        self.tracked_pair()
+        for row in self.doc["frames"]:
+            c = row["cluster_geometry"]
+            c["rejected_samples"].append(dict(id=0, object=22, reason="outside frustum"))
+            c.update(visible_samples=[], visible=0, fine=0, fallback=0)
+        save(self.on / "road.json", self.doc)
+        result = check.verify(self.on, self.off)
+        house = result["clips"]["road"]["tracked_models"]["house"]
+        self.assertEqual(house["visible_parts"], [])
+        self.assertEqual(len(house["parts"]), 2)
+        self.assertEqual(result["registration_state"], "incomplete")
+        self.assertEqual(result["state"], "incomplete")
+
+    def test_a_missing_or_contradictory_sibling_decision_is_not_hidden(self):
+        self.tracked_pair()
+        c = self.doc["frames"][1]["cluster_geometry"]
+        saved = c.pop("rejected_samples")
+        save(self.on / "road.json", self.doc)
+        result = check.verify(self.on, self.off)
+        self.assertTrue(result["paired_ray_transition"])
+        self.assertEqual(result["registration_state"], "incomplete")
+        for claim in (dict(id=0, object=22), dict(id=128, object=22), dict(id=129, object=23)):
+            c["rejected_samples"] = [dict(saved[0], **claim)]
+            with self.subTest(claim=claim), self.assertRaisesRegex(ValueError, "rejected camera"):
+                check.compare(self.doc, self.control, ["house"])
+
+    def test_visible_sibling_must_have_its_own_material_registration(self):
+        self.tracked_pair()
+        for row in self.doc["frames"]:
+            c = row["cluster_geometry"]
+            c["roster"]["active"].append(dict(c["roster"]["active"][0], object=24, bank=2,
+                                               model_cook=dict(asset=None, path="paged")))
+            cover = c["nanite_pages"]["coverage"]["active"]
+            cover.append(dict(cover[0], object=24, bank=2, asset=None, registered=False))
+            if c["bank_sources"]:
+                c["bank_sources"].append(dict(c["bank_sources"][0], object=24, bank=2))
+            sample = c["visible_samples"][0]
+            c["visible_samples"].append(dict(sample, id=256, object=24))
+            c["visible"] += 1
+            c[sample["level"]] += 1
+        save(self.on / "road.json", self.doc)
+        result = check.verify(self.on, self.off)
+        house = result["clips"]["road"]["tracked_models"]["house"]
+        self.assertEqual(house["visible_parts"], [2, 4])
+        self.assertEqual([r["part"] for r in house["parts"]], [2, 3])
+        self.assertTrue(result["paired_ray_transition"])
+        self.assertEqual(result["registration_state"], "incomplete")
+        self.assertEqual(result["state"], "incomplete")
 
     def test_unpaired_ordinary_selection_cannot_certify_parts_despite_a_ray_match(self):
         self.tracked_pair()
@@ -142,12 +196,85 @@ class ModelHits(unittest.TestCase):
                 self.assertEqual(result["state"], "incomplete")
                 self.assertEqual(result["clips"]["road"]["tracked_models"]["house"]["parts"], [])
 
+    def test_a_different_instance_of_the_same_asset_cannot_supply_the_transition(self):
+        self.tracked_pair()
+        other = hashlib.sha256(b"placement-B").digest()[:8][::-1].hex()
+        for row in self.doc["frames"]:
+            c = row["cluster_geometry"]
+            coverage = c["nanite_pages"]["coverage"]
+            coverage["active_model_owners"] = 2
+            for report in (c["roster"], coverage):
+                report["ray_models"].update(resident_models=2, resident_triangles=22, retired=2)
+                part = dict(deepcopy(report["active"][0]), bank=2, object=32)
+                if report is coverage:
+                    part["owner"] = 30
+                    part["asset"]["object"] = other
+                else:
+                    part["tile"] = 30
+                    part["model_cook"]["asset"].update(object=other, scene_id=32, first_index=1500)
+                report["active"].append(part)
+            if c["bank_sources"]:
+                c["bank_sources"].append(dict(c["bank_sources"][0], bank=2, object=32, tile=30))
+            sample = c["visible_samples"][0]
+            c["visible_samples"].append(dict(sample, id=256, object=32))
+            c["visible"] += 1
+            c[sample["level"]] += 1
+            rays(row)["witness"].update(base=30, object=32)
+        save(self.on / "road.json", self.doc)
+        result = check.verify(self.on, self.off)
+        self.assertEqual(result["registration_state"], "observed")
+        self.assertEqual(result["ray_state"], "incomplete")
+        self.assertEqual(result["clips"]["road"]["examples"], [])
+        self.assertEqual(result["clips"]["road"]["counts"]["unattributed_transitions"], 1)
+        self.assertEqual(result["state"], "incomplete")
+
+    def test_a_later_matched_frame_does_not_retroactively_pair_the_transition(self):
+        self.tracked_pair()
+        self.control["frames"][0]["tracked_models"]["models"][0].update(detailed=False, near_selected=False)
+        save(self.off / "road.json", self.control)
+        result = check.verify(self.on, self.off)
+        self.assertEqual(result["registration_state"], "observed")
+        self.assertEqual(result["ray_state"], "observed")
+        self.assertFalse(result["paired_ray_transition"])
+        self.assertEqual(result["state"], "incomplete")
+
+    def test_untracked_clip_cannot_supply_a_tracked_page_transition(self):
+        self.tracked_pair()
+        for folder in (self.on, self.off):
+            plan = folder / "capture/clip.json"
+            spec, = json.loads(plan.read_bytes())
+            other = dict(spec, name="park")
+            del other["track_models"]
+            save(plan, [other, spec])
+            info = json.loads((folder / "inputs.json").read_bytes())
+            info["camera"]["sha256"] = hashlib.sha256(plan.read_bytes()).hexdigest()
+            save(folder / "inputs.json", info)
+            park = json.loads((folder / "road.json").read_bytes())
+            park["name"] = "park"
+            (folder / "park").mkdir()
+            for row in park["frames"]:
+                del row["tracked_models"]
+                image = folder / row["file"]
+                row["file"] = "park/" + image.name
+                (folder / row["file"]).write_bytes(image.read_bytes())
+            save(folder / "park.json", park)
+        c = self.doc["frames"][0]["cluster_geometry"]
+        c["visible_samples"][0]["level"] = "fine"
+        c.update(fine=1, fallback=0)
+        save(self.on / "road.json", self.doc)
+        result = check.verify(self.on, self.off)
+        self.assertTrue(result["clips"]["park"]["examples"])
+        self.assertEqual(result["registration_state"], "observed")
+        self.assertEqual(result["ray_state"], "incomplete")
+        self.assertEqual(result["state"], "incomplete")
+
     def test_one_part_repeated_across_frames_is_not_a_multipart_model(self):
         self.tracked_pair()
         for row in self.doc["frames"]:
             c = row["cluster_geometry"]
             c["roster"]["active"].pop()
             c["nanite_pages"]["coverage"]["active"].pop()
+            c["rejected_samples"].clear()
             if c["bank_sources"]:
                 c["bank_sources"].pop()
         save(self.on / "road.json", self.doc)

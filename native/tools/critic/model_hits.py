@@ -1,7 +1,7 @@
 """Check sampled model ray lookups across a camera page transition, offline.
 
 From native run python3 -B tools/critic/model_hits.py MODELS MODELS_PARALLAX.
-When track_models is present, also check registered parts against the ordinary control.
+When track_models is present, require matching camera submissions and a tracked ray transition.
 Exit 0 for observed requests, 1 for contradictory data, 2 for incomplete evidence.
 """
 import argparse
@@ -163,7 +163,7 @@ def selections(doc, row, owners, history):
     feedback.selections(c, None, scale, set())
     # Resident counts are recorded *after* the upload pump. The actual
     # fallback/fine/split selections reveal residency at the saved draw.
-    pages = {}
+    pages, draws = {}, {}
     for sample in c.get("visible_samples", ()):
         offset = sample["id"] - r["static_clusters"]
         if offset < 0:
@@ -179,6 +179,8 @@ def selections(doc, row, owners, history):
                 and tuple(map(feedback.f32, sample["max"])) == high
                 and (page == feedback.PINNED) == (level == "pinned"),
                 "model sample outside current source")
+        if level != "split":
+            draws.setdefault(bank, sample)
         if page == feedback.PINNED:
             continue
         factor = scale(low, high, True)
@@ -190,7 +192,7 @@ def selections(doc, row, owners, history):
             seen = pages.setdefault(a["object"], {})
             resident = level != "fallback"
             require(seen.setdefault(page, resident) == resident, "mixed residency for one page")
-    return pages
+    return pages, draws
 
 
 class TrackedParts:
@@ -203,6 +205,8 @@ class TrackedParts:
         self.names = names
         self.catalog = catalog  # Stable across bank assignments and clips in this pair.
         self.parts = {n: {} for n in names}
+        self.visible = {n: set() for n in names}
+        self.incomplete = set()
         self.paired = Counter()
         self.missing = Counter()
 
@@ -233,9 +237,9 @@ class TrackedParts:
             seen[key] = m
         return seen
 
-    def observe(self, row, other, owners):
+    def observe(self, row, other, owners, draws):
         if not self.names:
-            return
+            return {}
         current = self.read(row, "enabled")
         ordinary = self.read(other, "ordinary")
         paired = set()
@@ -246,10 +250,7 @@ class TrackedParts:
                 paired.add(key)
                 self.paired[current[key]["id"]] += 1
 
-        # A registered bank can have no sampled draw. A split only selects children.
-        sampled = {s["object"] for s in (row.get("cluster_geometry") or {}).get("visible_samples", ())
-                   if s["level"] != "split"}
-        tiles, placements, ranges = {}, {}, {}
+        tiles, placements, ranges, targets = {}, {}, {}, {}
         for a in owners.values():
             b = a.get("binding")
             if not b:
@@ -274,14 +275,21 @@ class TrackedParts:
             require(self.catalog.setdefault((key, part), binding) == binding
                     and self.catalog.setdefault(material, part) == part,
                     "tracked part or material binding changed")
+            sample = draws.get(a["bank"])
+            if (sample and key in current and target["state"] == "Resident"
+                    and target["ready"] and target["near_selected"]):
+                targets[a["bank"]] = (target["id"], key in paired)
             if key not in paired:
                 continue
             evidence = self.parts[target["id"]].setdefault(part, dict(
                 **binding, tick=row["sim_frame"], serial=row["cluster_geometry"]["submitted_serial"],
                 bank=a["bank"], first_serial=a["first_serial"], scene_id=b["scene_id"],
                 first_index=b["first_index"], path=path, camera_sample=None))
-            if b["scene_id"] in sampled and evidence["camera_sample"] is None:
-                evidence["camera_sample"] = dict(tick=row["sim_frame"], scene_id=b["scene_id"], bank=a["bank"])
+            if sample and evidence["camera_sample"] is None:
+                evidence["camera_sample"] = dict(
+                    tick=row["sim_frame"], scene_id=b["scene_id"], bank=a["bank"],
+                    serial=row["cluster_geometry"]["submitted_serial"], first_serial=a["first_serial"],
+                    cluster=sample["id"], level=sample["level"])
 
         for key, spans in ranges.items():
             spans.sort()
@@ -289,6 +297,39 @@ class TrackedParts:
                 require(start + length <= after and
                         self.catalog[key, i]["original_material"] < self.catalog[key, j]["original_material"],
                         "overlapping or unordered model parts")
+        names = {tile: current[key]["id"] for tile, key in tiles.items() if key in paired}
+        if names:
+            self.visible_roster(row["cluster_geometry"], owners, draws, names)
+        return targets
+
+    def visible_roster(self, c, owners, draws, names):
+        # The upload base plus part number identifies even a sibling whose
+        # registration is missing. Only the current draw can establish that base.
+        r = c["roster"]
+        seen = {s["id"] for s in c.get("visible_samples", ())}
+        for s in c.get("rejected_samples", ()):
+            i = s["id"]
+            if i < r["static_clusters"]:
+                continue
+            bank, local = divmod(i - r["static_clusters"], r["bank_clusters"])
+            a = owners.get(bank)
+            require(count(i) and i not in seen and a and local < a["clusters"]
+                    and s["object"] == a["object"] and "level" not in s
+                    and s["reason"] in ("inactive object", "outside frustum", "backface cone",
+                                        "below pixel threshold", "missing ancestor page", "ancestor level selected"),
+                    "wrong rejected camera candidate")
+            seen.add(i)
+        for bank, a in owners.items():
+            name = names.get(a["tile"])
+            if a["source"] != "Model" or not name:
+                continue
+            start = r["static_clusters"] + bank * r["bank_clusters"]
+            if not all(i in seen for i in range(start, start + a["clusters"])):
+                self.incomplete.add(name)
+            if bank in draws:
+                self.visible[name].add(a["object"] - a["tile"])
+                if a["binding"] is None:
+                    self.incomplete.add(name)
 
     def report(self):
         result = {}
@@ -300,8 +341,13 @@ class TrackedParts:
                 gaps.append("no matched resident near selection")
             if len(parts) < 2:
                 gaps.append("fewer than two registered parts on matched selections")
+            visible = sorted(self.visible[name])
+            if not visible:
+                gaps.append("no submitted part on matched selections")
+            if name in self.incomplete:
+                gaps.append("incomplete camera decisions or missing visible part binding")
             result[name] = dict(identity=self.catalog.get(name), paired_frames=self.paired[name],
-                                missing_receipts=dict(self.missing),
+                                missing_receipts=dict(self.missing), visible_parts=visible,
                                 parts=[dict(part=i, **parts[i]) for i in sorted(parts)], gaps=gaps)
         return result
 
@@ -328,7 +374,7 @@ def compare(doc, control, tracks=None, catalog=None):
         ray = registration(c, True) if c else None
         if ray is None or not c["roster"]["model_pages_enabled"]:
             require(not hit or not hit["hits"], "model hit without active ray registration")
-            tracked.observe(row, other, {})
+            tracked.observe(row, other, {}, {})
             stats["no_model_camera"] += 1
             prior_serial = 0
             previous.clear()
@@ -340,8 +386,8 @@ def compare(doc, control, tracks=None, catalog=None):
         require(serial > prior_serial and ray["published"] >= last_published
                 and ray["retired"] >= last_retired, "replayed camera draw or ray catalog")
         last_published, last_retired = ray["published"], ray["retired"]
-        pages = selections(doc, row, owners, banks)
-        tracked.observe(row, other, owners)
+        pages, draws = selections(doc, row, owners, banks)
+        targets = tracked.observe(row, other, owners, draws)
         live = {}
         for bank, a in owners.items():
             if a["source"] != "Model":
@@ -385,11 +431,12 @@ def compare(doc, control, tracks=None, catalog=None):
             stats["missing_matched_control"] += 1
             continue
         bank = a["bank"]
+        name, paired = targets.get(bank, (None, False))
         for page, resident in pages.get(obj, {}).items():
             key = ((bank, banks[bank][0]), page)
             state = dict(image=row["file"], tick=row["sim_frame"], serial=serial,
                          resident=resident, tlas_slot=w["tlas_slot"], custom=w["custom"],
-                         geometry=w["geometry"], publication=publication)
+                         geometry=w["geometry"], publication=publication, model=name, paired=paired)
             before = previous.get(key)
             previous[key] = state
             stats["page_joins"] += 1
@@ -401,7 +448,16 @@ def compare(doc, control, tracks=None, catalog=None):
                 stats["changed_hit_table"] += 1
                 continue
             if before["resident"] != resident:
+                if tracked.names and (name is None or name != before["model"]):
+                    stats["unattributed_transitions"] += 1
+                    continue
                 stats["transitions"] += 1
+                joined = paired and before["paired"]
+                if joined:
+                    stats["paired_transitions"] += 1
+                # Retain a fully paired example even after four unpaired observations.
+                if joined and stats["paired_transitions"] == 1 and len(examples) == 4:
+                    examples.pop()
                 if len(examples) < 4:
                     examples.append(dict(before=before, after=state, base=w["base"], scene_id=obj,
                                          bank=bank, first_serial=a["first_serial"], local_page=page,
@@ -420,17 +476,22 @@ def verify(enabled, disabled):
         require(isinstance(tracks, list), "invalid tracked model list")
         pair = (json.loads((folder / (name + ".json")).read_bytes()) for folder in (enabled, disabled))
         results[name] = compare(*pair, tracks=tracks, catalog=catalog)
-    matched = any(r["examples"] for r in results.values())
-    tracked = [m for r in results.values() for m in r["tracked_models"].values()]
+    requested = [r for r in results.values() if r["tracked_models"]]
+    tracked = [m for r in requested for m in r["tracked_models"].values()]
+    matched = any(r["examples"] for r in requested or results.values())
+    joined = any(r["counts"].get("paired_transitions") for r in requested) if requested else matched
     gaps = any(m["gaps"] for m in tracked)
-    return dict(commit=signature[0]["commits"], state="observed" if matched and not gaps else "incomplete",
+    return dict(commit=signature[0]["commits"], state="observed" if joined and not gaps else "incomplete",
                 ray_state="observed" if matched else "incomplete",
+                paired_ray_transition=joined if requested else None,
                 registration_state=("incomplete" if gaps else "observed") if tracked else "unrequested",
-                registration_scope="Enabled source and material registration on paired resident near selections. "
-                "Ordinary selections do not record per-part draws or material bindings. Camera samples exclude splits.",
+                registration_scope="Registered active parts and non-split camera submissions on paired near selections. "
+                "The ordinary control supplies placement selection only. Hidden parts need no draw. "
+                "This does not establish the complete authored asset or final pixel visibility.",
                 clips=results, scope="One selected streamed model lookup per draw, including cache updates. "
                 "Requires a registered part and the same camera page observed missing and resident, "
-                "with stable ray publication, geometry and hit-table address. No final pixel, "
+                "with stable ray publication, geometry and hit-table address. Tracked clips require at least "
+                "one requested part submitted on both paired transition frames. No final pixel, "
                 "whole-scene or BLAS rebuild attribution.")
 
 
