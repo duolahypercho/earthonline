@@ -646,6 +646,15 @@ fn dress_receiver(mut src: String) -> String {
     if f.restir_di && !f.pt_restir_di {
         let coverage = crate::look::sf_select(CAR_DI_COVERAGE);
         let lamp = receiver_lamp_gate(f);
+        // Only cabin-capable variants have a forward share. Lamp eligibility
+        // and the coverage gate stay identical for both loop schedules.
+        let lamp = if src.contains(SEAT_RECEIVER_KEEP_AT) {
+            let suppress = "diffuse = vec3f(0.);";
+            assert_eq!(lamp.matches(suppress).count(), 1, "expected one agent diffuse handoff");
+            lamp.replacen(suppress, "diffuse *= ag_dg_lamp;", 1).into()
+        } else {
+            lamp
+        };
         for (marker, code) in [
             ("// CAR_DI_COVERAGE", coverage.trim_end()),
             ("// CAR_DI_LAMP", lamp.as_ref()),
@@ -7019,6 +7028,79 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
             };
             assert_eq!(row[..4], expected, "lamp case {i}");
         }
+    }
+
+    #[test]
+    fn car_receiver_cabin_diffuse_has_one_owner() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::wgsl_cpu::{Shader, V};
+        let source = |restir_di| {
+            let f = ShaderFeatures {
+                car_materials: true, car_finish: true, physical_materials: true,
+                rt_gi: true, rt_reflect: true, rt_shadows: true, restir_di,
+                ..ShaderFeatures::NONE
+            };
+            super::with_car_look(true, false, || with_shader_features(f, || {
+                let cars = super::physical_materials_test_source().replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+                super::opaque_receiver_source(&cars, "AgOut", "ag_shade(in)")
+            }))
+        };
+        // Run the assembled agent lamp gate, including the clustered-only
+        // variant. The green channel is black even behind a lit opening.
+        let probe = |mut src: String| {
+            let (_, after) = src.split_once("var diffuse = pigment;").unwrap();
+            let (gate, _) = after.split_once("if (transport_enabled(1u))").unwrap();
+            let body = format!(r#"
+struct CabinTestLight {{ kind: u32, range: f32, cos_outer: f32 }}
+fn cabin_test_lamp(kind: u32, fraction: f32) -> vec3f {{
+    let li = CabinTestLight(kind, 4., 0.);
+    ag_dg_lamp = fraction;
+    var diffuse = vec3f(1., 0., 0.25);
+    {gate}
+    return diffuse;
+}}
+"#);
+            src.push_str(&body);
+            crate::cache_visibility_test::validate(&src);
+            Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap())
+        };
+        let s = probe(source(true));
+        let raster = probe(source(false));
+        s.store(&s.global("ag_trace_diffuse"), V::B(true));
+        let lamp = |shader: &Shader, kind, fraction| {
+            shader.call("cabin_test_lamp", vec![V::U(kind), V::F(fraction)]).unwrap().floats()
+        };
+        let check = |fraction, total: f32, traced: f32, sheltered: f32| {
+            let forward = lamp(&s, 0, fraction);
+            let reference = lamp(&raster, 0, fraction);
+            assert_eq!(reference, [1., 0., 0.25]);
+            assert!((0.0..=1.0).contains(&fraction));
+            assert_eq!(lamp(&s, 5, fraction), reference, "synthetic lamp stays clustered");
+            for (lit, raw) in forward.into_iter().zip(reference) {
+                // A blocked ray contributes nothing. Only the sheltered
+                // part survives. A clear ray restores exactly the reference.
+                assert!((lit * total - raw * sheltered).abs() < 1e-6, "blocked, {fraction} of {total}");
+                assert!((lit * total + raw * traced - raw * total).abs() < 1e-6, "lit, {fraction} of {total}");
+            }
+        };
+        for (within, cg, lid, sheltered) in [
+            (0., 1., false, 0.), (0., 1., true, 1.), (1., 0.12, false, 0.12),
+            (0.5, 0.6, false, 0.1), (0.5, 0.3, false, 0.), (1., 0., false, 0.),
+        ] {
+            s.store(&s.global("ag_dg_in"), V::F(within));
+            let fraction = s.call("ag_dg_car_lamp", vec![V::F(cg), V::B(lid)]).unwrap().f();
+            let exterior = s.call("ag_dg_traced", vec![V::F(cg)]).unwrap().f();
+            check(fraction, cg, if lid { 0. } else { exterior }, sheltered);
+        }
+        for (within, transmission, day, sheltered) in [
+            (1., 0.2, 0., 0.2), (1., 0.2, 1., 0.), (0.5, 0.2, 0.5, 0.05),
+            (0., 0.2, 0., 0.), (1., 0., 0., 0.),
+        ] {
+            let fraction = s.call("ag_dg_seat_lamp", vec![V::F(within), V::F(transmission), V::F(day)]).unwrap().f();
+            check(fraction, 1. - within + sheltered, 1. - within, sheltered);
+        }
+        s.store(&s.global("ag_trace_diffuse"), V::B(false));
+        assert_eq!(lamp(&s, 0, 0.25), lamp(&raster, 0, 0.25), "uncovered receiver");
     }
 
     #[test]

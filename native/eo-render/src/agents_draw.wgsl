@@ -2945,6 +2945,28 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
             if (!op_reflects(row, op_front)) { ag_silver = vec3f(0.); }
         }
     }
+    // Measure each part's view of the windows before either lamp schedule.
+    // A mirror keeps the street it shows.
+    if (car_on && ag_dg_in > 0.0 && car.cg >= 0.0 && car.role != AG_ROLE_CHROME && car.role != AG_ROLE_REFLECTOR) {
+        let a = ag_agents[in.agent];
+        ag_dg_vis = ag_dg_windows(in.local, normalize(ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), g.s.n)), a.model);
+        if (ag_leaf_open(a)) {
+            ag_dg_vis = min(ag_dg_vis + ag_dg_doorway(in.local, a.model), 0.55);
+        }
+        let at = ag_dg_at(vec2<f32>(car.cg, ag_dg_sun), ag_dg_in, ag_dg_vis);
+        car.cg = at.x;
+        ag_dg_sun = at.y;
+    }
+    let under_lid = car_on && car.role != AG_ROLE_TYRE && ag_leaf_open(ag_agents[in.agent]) && ag_under_lid(in.local, ag_agents[in.agent].model);
+    if (car_on && (ag_dg_in > 0.0 || under_lid)) {
+        ag_dg_lamp = ag_dg_car_lamp(car.cg, under_lid);
+    }
+// sf:CAR_DAY_GLASS|SEATED_LIGHT+
+    var share = vec2<f32>(0.0);
+    if (in_cabin > 0.0) {
+        share = ag_dg_seat();
+        ag_dg_lamp = ag_dg_seat_lamp(in_cabin, share.x, ag_dg_seat_day());
+    }
 // sf:end
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
     if (ts_bore > 0.0) {
@@ -3116,28 +3138,17 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     // (a select, no branch: `ag_cp_settle`)
     let cg_fog = look.fog_color.xyz * ag_car_fog(in.world, g.m);
 // sf:CAR_DAY_GLASS+
-    // each cabin part's own view of the windows (a mirror keeps the street it shows)
-    if (car_on && ag_dg_in > 0.0 && car.cg >= 0.0 && car.role != AG_ROLE_CHROME && car.role != AG_ROLE_REFLECTOR) {
-        let a = ag_agents[in.agent];
-        ag_dg_vis = ag_dg_windows(in.local, normalize(ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), g.s.n)), a.model);
-        if (ag_leaf_open(a)) {
-            ag_dg_vis = min(ag_dg_vis + ag_dg_doorway(in.local, a.model), 0.55);
-        }
-        let at = ag_dg_at(vec2<f32>(car.cg, ag_dg_sun), ag_dg_in, ag_dg_vis);
-        car.cg = at.x;
-        ag_dg_sun = at.y;
-    }
     let cg_direct = ag_dg_direct(g, c.rgb - cg_fog, (1.0 - ag_car_fog(in.world, g.m)) * select(vec3<f32>(1.0), ag_cf_cabin, car.fx.y > 0.0));
     let cg_sun = ag_dg_sun;
 // sf:end
 // sf:CAR_GLASS+
     c = select(c, select(vec4<f32>(cg_fog + (c.rgb - cg_fog) * car.cg, c.a), vec4<f32>(0.0), car.cg < 0.0), car_on & (car.cg != 1.0));
 // sf:CAR_DAY_GLASS+
-    let cg_in = select(0.0, car.cg - (1.0 - ag_dg_in), ag_dg_in > 0.0); // (the cabin's share times its glass, for the bounce below)
+    let cg_in = ag_dg_kept(car.cg); // (the cabin's share times its glass, for the bounce below)
     car.cg = ag_dg_traced(car.cg);
     // (`--car-openings`) with a leaf open, what lies behind it takes no ray-traced shade: the
     // rays' car is shut, so an engine bay or a boot met a lid that is not there and went black
-    if (car_on && car.role != AG_ROLE_TYRE && ag_leaf_open(ag_agents[in.agent]) && ag_under_lid(in.local, ag_agents[in.agent].model)) {
+    if (under_lid) {
         car.cg = 0.0;
     }
 // sf:end
@@ -3232,7 +3243,6 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     // (`--car-day-glass`, `--seated-light`) a driver or passenger sits in the cabin's light
     var seat = vec3<f32>(0.0);
     if (in_cabin > 0.0) {
-        let share = ag_dg_seat();
         // (the roof over one seated: 1.8 m above the car's ground)
         let roof = rail_agent.pos + vec3<f32>(0.0, AG_DG_SEAT_ROOF * rail_agent.scale, 0.0);
         var lit_g = g;
@@ -6254,6 +6264,24 @@ fn ag_dg_seat() -> vec2<f32> {
     return ag_dg_at(cabin.xy, cabin.z, AG_CG_SEAT_OPEN);
 }
 
+// Only the opaque DI receiver reads this. The material later scales the
+// whole forward colour by total. Reserve just the sheltered fraction of
+// an eligible lamp here, before that scale. An opaque tint admits nothing.
+var<private> ag_dg_lamp: f32;
+fn ag_dg_lamp_fraction(total: f32, sheltered: f32) -> f32 {
+    if (total <= 0.0) { return 0.0; }
+    return sheltered / total;
+}
+
+fn ag_dg_seat_day() -> f32 {
+    return smoothstep(-0.05, 0.12, look.sun.y);
+}
+
+fn ag_dg_seat_lamp(within: f32, window: f32, day: f32) -> f32 {
+    let sheltered = within * window * (1.0 - day);
+    return ag_dg_lamp_fraction(1.0 - within + sheltered, sheltered);
+}
+
 // The sun's own light on a surface after `look_light` (its shadow as found there), and the
 // surface's own glow, of `lit`, all of its light; `kept` what is left of both on the way out.
 fn ag_dg_direct(g: AgSurf, lit: vec3<f32>, kept: vec3<f32>) -> vec3<f32> {
@@ -6394,7 +6422,7 @@ fn ag_dg_person(g: AgSurf, c: vec3<f32>, roof: vec3<f32>, share: vec2<f32>, rot:
     let fog = look.fog_color.xyz * lk_fog_out;
     let kept = vec3<f32>(1.0 - lk_fog_out);
     let lit = c - fog;
-    let windows = mix(lit * share.x, ag_dg_openings(g, rot) * kept * AG_DG_PERSON_LIFT, smoothstep(-0.05, 0.12, look.sun.y));
+    let windows = mix(lit * share.x, ag_dg_openings(g, rot) * kept * AG_DG_PERSON_LIFT, ag_dg_seat_day());
     let bounce = ag_dg_bounce(g, roof, share.x * AG_CG_OPEN_SHARE / AG_CG_SEAT_OPEN) * kept * AG_DG_PERSON_FILL;
     return fog + ag_dg_direct(g, lit, vec3<f32>(1.0 - lk_fog_out)) * share.y + windows + bounce;
 }
@@ -6719,11 +6747,21 @@ fn ag_dg_dials(p: vec3<f32>, model: u32) -> vec3<f32> {
     return vec3<f32>(0.85, 0.97, 1.15) * (lux * dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)));
 }
 
+// A partly turned panel can see so little sky that even its outside
+// share exceeds the total transmitted light. Keep both shares nonnegative.
+fn ag_dg_kept(cg: f32) -> f32 {
+    return select(0.0, max(cg - (1.0 - ag_dg_in), 0.0), ag_dg_in > 0.0);
+}
+
+fn ag_dg_car_lamp(cg: f32, under_lid: bool) -> f32 {
+    return ag_dg_lamp_fraction(cg, select(ag_dg_kept(cg), cg, under_lid));
+}
+
 // What the traced passes may take out of a surface scaled by `cg`, and put theirs in for: nothing
 // of what is in a cabin. The windows are solid to their rays, which find a sealed box in there and
 // would put its dark in place of what the windows let in. The sun's own share stays whole.
 fn ag_dg_traced(cg: f32) -> f32 {
-    let mine = select(0.0, cg - (1.0 - ag_dg_in), ag_dg_in > 0.0);
+    let mine = ag_dg_kept(cg);
     ag_dg_sun = ag_dg_sun + mine;
     return cg - mine;
 }
