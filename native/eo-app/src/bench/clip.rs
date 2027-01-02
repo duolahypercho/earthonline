@@ -62,6 +62,17 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+// Save the lens supplied to Renderer::update even on cameras without a
+// cluster bank. This matrix precedes temporal jitter in the render pass.
+fn record_camera_projection(record: &mut Value, cam: &Camera) {
+    record["near"] = json!(cam.near);
+    record["camera_projection"] = json!({
+        "near": cam.near, "far": cam.far, "aspect": cam.aspect,
+        "fov_y_deg": cam.fov_y_deg, "roll": cam.roll, "jitter": cam.jitter,
+        "view_projection_columns": cam.view_proj().to_cols_array_2d(),
+    });
+}
+
 struct Key {
     t: f64,
     eye: DVec3,
@@ -1516,6 +1527,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             if let Some(sample) = &mut tracked {
                 record["tracked_models"] = sample.report(io, &cam)?;
             }
+            record_camera_projection(&mut record, &cam);
             record["city_bin_draw"] = city_bin_draw;
             record["sun_cutout_shadows"] = io.renderer.look.sun_cutout_status();
             record["virtual_shadow_maps"] = clip_shadow_interval(
@@ -1531,7 +1543,6 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 {
                     c["bank_sources"] = sources;
                     c["clip_planes"] = json!(eo_render::camera::frustum_planes(cam.view_proj()).map(|p| p.to_array()));
-                    record["near"] = json!(cam.near);
                 }
                 if let Some(views) = io.renderer.secondary_clip_views(first_bound) {
                     c["secondary_views"] = views;
@@ -1724,6 +1735,32 @@ mod tests {
             },
         ).unwrap();
         assert_eq!((submitted.get(), completed.get(), peak), (64, 64, 2));
+    }
+
+    #[test]
+    fn ordinary_clip_saves_the_lens_for_each_camera_without_geometry_feedback() {
+        let mut cam = Camera::new(glam::Vec3::new(1., 2., -3.), 0.3, 0.1, 1.6);
+        let mut frame = json!({});
+        record_camera_projection(&mut frame, &cam);
+        let initial = frame["camera_projection"]["view_projection_columns"].clone();
+        cam.near = 0.075;
+        cam.far = 600.;
+        cam.fov_y_deg = 68.;
+        cam.jitter = [0.01, -0.02];
+        cam.roll = 0.1;
+        record_camera_projection(&mut frame, &cam);
+        let lens = &frame["camera_projection"];
+        assert_eq!(frame["near"], json!(cam.near));
+        assert_eq!(frame["near"], lens["near"]);
+        assert_eq!(lens["far"], json!(cam.far));
+        assert_eq!(lens["jitter"], json!(cam.jitter));
+        assert_eq!(lens["roll"], json!(cam.roll));
+        assert_eq!(lens["fov_y_deg"], json!(cam.fov_y_deg));
+        assert_eq!(lens["aspect"], json!(cam.aspect));
+        assert_ne!(lens["view_projection_columns"], initial);
+        let matrix: [[f32; 4]; 4] =
+            serde_json::from_value(lens["view_projection_columns"].clone()).unwrap();
+        assert_eq!(glam::Mat4::from_cols_array_2d(&matrix), cam.view_proj());
     }
 
     #[test]
