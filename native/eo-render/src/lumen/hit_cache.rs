@@ -429,6 +429,30 @@ impl EditorHistory {
     }
 }
 
+/// Each screen pass observes the sources present on its own last draw.
+/// An edit must veto both color and sampling history, even with a still
+/// camera. Consume both revisions together so a simultaneous room switch
+/// and lamp edit retire only one frame.
+#[derive(Default)]
+pub(crate) struct ViewLightHistory {
+    editor: EditorHistory,
+    room: u64,
+}
+
+impl ViewLightHistory {
+    pub(crate) fn previous<T>(
+        &mut self, sources: LocalSources, previous: Option<T>, continuous: impl FnOnce(&T) -> bool,
+    ) -> Result<T, &'static str> {
+        let edited = self.editor.change(sources.editor);
+        let switched = std::mem::replace(&mut self.room, sources.room) != sources.room;
+        let prior = previous.ok_or("dropped")?;
+        if edited { return Err("editor lights changed"); }
+        if switched { return Err("room lights changed"); }
+        if !continuous(&prior) { return Err("camera jump"); }
+        Ok(prior)
+    }
+}
+
 #[derive(Default)]
 struct World {
     owner: Option<u64>,

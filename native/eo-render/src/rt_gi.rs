@@ -427,8 +427,7 @@ struct State {
     frame: u32,
     /// The camera and secondary lights the history in these targets was made with.
     made: Option<Cam>,
-    editor_lights: lumen::hit_cache::EditorHistory,
-    room_revision: u64,
+    lighting: lumen::hit_cache::ViewLightHistory,
     temporal_resp: TemporalResponsiveness,
     targets: Option<Targets>,
     /// Cached per-parity frame bind groups (two slots so ping-ponging `prev_hdr` creates zero bind groups after warm-up).
@@ -445,11 +444,10 @@ impl State {
     // Only an actual GI draw consumes the snapshot. An editor or room edit
     // invalidates reprojection and the probe guide together, without
     // resetting the frame index shared with the world-space hit cells.
-    fn prior_gather(&mut self, cur: Cam, sources: lumen::hit_cache::LocalSources) -> Option<Cam> {
-        let edited = self.editor_lights.change(sources.editor);
-        let switched = std::mem::replace(&mut self.room_revision, sources.room) != sources.room;
-        self.made.filter(|p| !edited && !switched
-            && crate::camera::history_continues(p.vp, p.eye, cur.vp, cur.eye))
+    fn prior_gather(&mut self, cur: Cam, sources: lumen::hit_cache::LocalSources) -> Result<Cam, &'static str> {
+        self.lighting.previous(sources, self.made, |p| {
+            crate::camera::history_continues(p.vp, p.eye, cur.vp, cur.eye)
+        })
     }
 
     fn invalidate(&mut self) {
@@ -1211,10 +1209,13 @@ impl RtGi {
             st.frame_bg[bg_slot] = Some((key, bg));
         }
         st.frame = st.frame.wrapping_add(1);
-        let prev = st.prior_gather(cur, sources);
-        if prev.is_none() {
-            crate::cache_log::history("gi_history", st.made.is_some(), u64::from(size.0) * u64::from(size.1));
-        }
+        let prev = match st.prior_gather(cur, sources) {
+            Ok(old) => Some(old),
+            Err(reason) => {
+                crate::cache_log::note("gi_history", reason, u64::from(size.0) * u64::from(size.1));
+                None
+            }
+        };
         let max_frames = st.temporal_resp.step(cfg.max_frames, LightingSnapshot::from_frame(&look.frame()));
         // Decide from the real list and this target allocation. An ignored
         // adaptive request must not suppress the uniform grid's filter.
@@ -1482,7 +1483,7 @@ mod tests {
         let mut state = State { frame: 73, ..Default::default() };
         let mut draw = |lights, room| {
             let sources = LocalSources { editor: GpuLight::editor_sources(lights), room };
-            let continuous = state.prior_gather(camera, sources).is_some();
+            let continuous = state.prior_gather(camera, sources).is_ok();
             state.made = Some(camera);
             continuous
         };
@@ -1501,7 +1502,7 @@ mod tests {
         assert!(draw(vec![], 2));
         assert_eq!(state.frame, 73);
         assert!(state.prior_gather(Cam { eye: Vec3::X * 100., ..camera },
-            LocalSources { editor: None, room: 2 }).is_none(), "camera cut");
+            LocalSources { editor: None, room: 2 }).err() == Some("camera jump"), "camera cut");
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub const LUMEN_REFLECTION_SWITCH: &str = "--lumen-reflections";
 pub const NO_LUMEN_REFLECTION_SWITCH: &str = "--no-lumen-reflections";
 pub const LUMEN_REFLECTION_SWITCHES: [&str; 2] = [LUMEN_REFLECTION_SWITCH, NO_LUMEN_REFLECTION_SWITCH];
 use crate::lighting;
-use crate::rt_gi::lumen::hit_cache::{EditorHistory, LocalSources, local_sources};
+use crate::rt_gi::lumen::hit_cache::{ViewLightHistory, LocalSources, local_sources};
 use crate::rt_gi::lumen::screen;
 use crate::rt_gi::lumen::waves::Shared;
 use crate::rt_scene::RtScene;
@@ -229,8 +229,7 @@ struct FrameBgKey {
 struct State {
     frame: u32,
     made: Option<Cam>,
-    editor_lights: EditorHistory,
-    room_revision: u64,
+    lighting: ViewLightHistory,
     glass_ready: bool,
     skipped: Option<&'static str>,
     previous_camera_available: bool,
@@ -467,13 +466,9 @@ impl State {
     // targets must agree on lighting. Only consume edits on a live trace,
     // without rewinding the sample sequence or the glass submission count.
     fn prior_reflection(&mut self, cur: Cam, sources: LocalSources) -> Result<Cam, &'static str> {
-        let edited = self.editor_lights.change(sources.editor);
-        let switched = std::mem::replace(&mut self.room_revision, sources.room) != sources.room;
-        let prior = self.made.ok_or("dropped")?;
-        if edited { return Err("editor lights changed"); }
-        if switched { return Err("room lights changed"); }
-        if !crate::camera::history_continues(prior.vp, prior.eye, cur.vp, cur.eye) { return Err("camera jump"); }
-        Ok(prior)
+        self.lighting.previous(sources, self.made, |p| {
+            crate::camera::history_continues(p.vp, p.eye, cur.vp, cur.eye)
+        })
     }
 
     /// Drop camera-dependent data only. Light-change counters and allocations
