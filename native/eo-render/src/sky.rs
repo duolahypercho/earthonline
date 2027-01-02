@@ -422,11 +422,6 @@ pub const BLOOM_LEVELS: usize = 5;
 /// to 1/128 of the frame, for the lens's long tail.
 pub const CAM_BLOOM_LEVELS: usize = 7;
 
-/// Whether the camera model draws with these options (its code compiled in, the look on).
-pub(crate) fn camera_on(o: &SkyOptions) -> bool {
-    o.cine_camera && o.cinematic && crate::look::shader_features().camera
-}
-
 /// The bloom's level count: the camera model's when its code is compiled in
 /// (chosen at start, as the pipelines are), else `BLOOM_LEVELS`.
 fn bloom_level_count() -> usize {
@@ -1253,6 +1248,13 @@ pub(crate) struct LabSkyPipes {
 }
 
 impl SkyGpu {
+    // Construction can be scoped to a different feature set than the thread
+    // that later updates or resizes this renderer. The camera pipeline owns
+    // the two additional levels for the lifetime of its uniforms.
+    pub(crate) fn camera_on(&self, o: &SkyOptions) -> bool {
+        o.cine_camera && o.cinematic && self.bloom_levels.len() == CAM_BLOOM_LEVELS
+    }
+
     /// (the resident lab) The sky's pipelines built again from the shader sources in force,
     /// under the features it was made with, over its own layouts. None outside the lab.
     pub(crate) fn lab_pipes_build(&self) -> Option<LabSkyPipes> {
@@ -3206,7 +3208,7 @@ impl SkyGpu {
             "frame": s.frame, "history_valid": s.history_valid, "history_frames": s.hist_n,
             "district_pools": s.pools.as_ref().map(lamp_pools::PoolMap::stats),
             "exterior_prior": outdoor, "drawn_exposure": s.exposure,
-            "cpu_meter_read": s.cpu_meter_read, "camera": camera_on(&s.opts),
+            "cpu_meter_read": s.cpu_meter_read, "camera": self.camera_on(&s.opts),
             "bore_depth_m": s.bore_depth, "threshold_prior": zone,
             "bore_lamp_units": units, "bore_lamp_pool": units / crate::structures::TUNNEL_POOL_OVERLAP,
             "portal_sky": crate::structures::portal_sky_enabled(),
@@ -4229,7 +4231,7 @@ impl SkyGpu {
             let sky_meter = {
                 use crate::one_exposure_meter as one;
                 let own = one::own_rule(cam.eye, room_dirs.is_some(), s.interior_meter.as_ref().filter(|_| !regional && !one_meter), s.exterior_camera.as_ref().filter(|_| !regional && !one_meter));
-                one::estimate(sky_meter, camera_on(&o), own)
+                one::estimate(sky_meter, self.camera_on(&o), own)
             };
             // the playable house's interior meter (eo-app `--house-photo`): the light the
             // view takes in through the house's glazing, while the eye is inside it.
@@ -4876,7 +4878,7 @@ impl SkyGpu {
             }
         }
         if bore_open_loop.is_some() || s.portal_meter.lift_ev > 0.0 {
-            if camera_on(&o) && crate::structures::portal_exposure_enabled() {
+            if self.camera_on(&o) && crate::structures::portal_exposure_enabled() {
                 s.portal_meter.update(&mut u, bore_open_loop.is_some(), exposure, terms.exposure_target, target, alt);
             } else {
                 s.portal_meter = PortalMeter::default();
@@ -5029,13 +5031,13 @@ impl SkyGpu {
             interior_reach: p.interior[1],
         }, &s.lamp_records);
         s.tube_frames = if tubes { s.tube_frames.saturating_add(1) } else { 0 };
-        let mut bw: Vec<[f32; 4]> = if bloom_level_count() == CAM_BLOOM_LEVELS && camera_on(&o) {
+        let mut bw: Vec<[f32; 4]> = if self.camera_on(&o) {
             // (`--cine-camera`) the camera's levels (cine_post.rs `bloom_level_weights`, summing to 1:
             // the prefilter takes the shares), and the exposure the prefilter meters by (level 0's z).
             let w = crate::cine_post::bloom_level_weights();
             let n = CAM_BLOOM_LEVELS;
             (0..n).map(|i| if i + 1 == n { [0.0; 4] } else { [w[i], if i + 2 == n { w[i + 1] } else { 1.0 }, if i == 0 { exposure as f32 } else { 0.0 }, 0.0] }).collect()
-        } else if bloom_level_count() == CAM_BLOOM_LEVELS {
+        } else if self.bloom_levels.len() == CAM_BLOOM_LEVELS {
             // the camera's levels made but the model off: the five levels' weights, the two
             // widest levels empty (the old prefilter: level 0's z is 0).
             vec![[mw[0], 1.0, 0.0, 0.0], [mw[1], 1.0, 0.0, 0.0], [mw[2], 1.0, 0.0, 0.0], [mw[3], 1.0, 0.0, 0.0], [mw[4], 1.0, 0.0, 0.0], [0.0; 4], [0.0; 4]]
@@ -5360,7 +5362,7 @@ impl SkyGpu {
             + if tsr_conf.is_some() { out_size.0 as u64 * out_size.1 as u64 * 4 } else { 0 }
             + if post_hdr.is_some() { out_size.0 as u64 * out_size.1 as u64 * 8 } else { 0 };
         // (`--cine-camera`: `CAM_BLOOM_LEVELS`, else `BLOOM_LEVELS`)
-        let levels = bloom_level_count();
+        let levels = self.bloom_levels.len();
         for i in 0..levels {
             let s = ((out_size.0 >> (i + 1)).max(1), (out_size.1 >> (i + 1)).max(1));
             mips.push(tex(d, "sky-bloom-down", s, wgpu::TextureFormat::Rgba16Float, su));
@@ -5642,7 +5644,7 @@ impl SkyGpu {
                 }
                 // (`--look cinematic`) the brightest lights' glare (the same list; 6 of the 12 vertices).
                 // (`--cine-camera`: none; the camera's bloom and the sun's glare stand in for it)
-                if let (Some(p), true) = (&self.glare_pipe, o.cinematic && frame_bloom && !camera_on(&o)) {
+                if let (Some(p), true) = (&self.glare_pipe, o.cinematic && frame_bloom && !self.camera_on(&o)) {
                     pass.set_pipeline(p);
                     pass.draw_indirect(&self.counter, 16);
                 }

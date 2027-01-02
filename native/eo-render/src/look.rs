@@ -8780,7 +8780,7 @@ impl LookGpu {
     /// and binding `--cine-camera`'s `cam_state` buffer at binding 6 for synchronized bloom threshold.
     pub(crate) fn active_meter_buffer(&self) -> Option<&wgpu::Buffer> {
         self.cine.as_ref()
-            .filter(|_| self.options.look.is_cinematic() && crate::sky::camera_on(&self.sky.options()))
+            .filter(|_| self.options.look.is_cinematic() && self.sky.camera_on(&self.sky.options()))
             .and_then(|c| c.camera_state_buffer())
     }
 
@@ -9199,7 +9199,7 @@ impl LookGpu {
     /// disabled whenever the GPU camera meter (`--cine-camera`) is active to prevent
     /// double metering and eliminate `SceneMeter`'s blocking CPU readback stall.
     pub fn scene_meter_active(&self) -> bool {
-        self.cam_switches.meter && self.sky.options().meter && !crate::sky::camera_on(&self.sky.options())
+        self.cam_switches.meter && self.sky.options().meter && !self.sky.camera_on(&self.sky.options())
     }
 
     /// the display transform's shoulder as a scene value (eo-sky `night::display_shoulder`), per transform.
@@ -9826,7 +9826,7 @@ impl LookGpu {
                 m.sun.altitude_deg,
                 f.hour,
                 overcast,
-                crate::sky::camera_on(&sky_o),
+                self.sky.camera_on(&sky_o),
                 bore_depth_m,
                 sky_o.auto_exposure_v2,
                 allow_legacy_dof,
@@ -10388,7 +10388,7 @@ impl LookGpu {
         let cine = self.cine.is_some() && self.options.look.is_cinematic();
         let cine_share = if !cine {
             0.0
-        } else if crate::sky::camera_on(&self.sky.options()) {
+        } else if self.sky.camera_on(&self.sky.options()) {
             -1.0
         } else {
             eo_look::cinematic::grade::CINE_BLOOM_SHARE as f32
