@@ -94,7 +94,7 @@ struct Data {
     submitted: Option<Arc<Published>>,
     origin: &'static str,
     selection: Selection,
-    pending: Option<Sample>,
+    pending: Option<(Sample, Arc<Published>)>,
     completed: Option<(Stamp, Value)>,
     rejected: Option<Stamp>,
 }
@@ -120,11 +120,16 @@ impl Data {
             && self.submitted.as_ref().is_none_or(|r| r.frame == s.rt_frame)
     }
 
+    fn owns_publication(&self, published: &Arc<Published>) -> bool {
+        self.submitted.as_ref().is_some_and(|p| Arc::ptr_eq(p, published))
+            && published.offer.stamp == self.current && published.offer.subject == self.body
+    }
+
     fn report(&self) -> Value {
         let mut out = self.completed.as_ref().filter(|(stamp, _)| *stamp == self.current)
             .map(|(_, value)| value.clone()).unwrap_or_else(|| json!({}));
         let source = self.completed.as_ref().map(|(s, _)| *s)
-            .or_else(|| self.pending.as_ref().map(|p| p.stamp)).or(self.rejected);
+            .or_else(|| self.pending.as_ref().map(|(s, _)| s.stamp)).or(self.rejected);
         out["subject_origin"] = json!(self.origin);
         out["flagged_upload"] = json!({
             "records":self.selection.flagged, "people":self.selection.people,
@@ -233,10 +238,12 @@ impl Probe {
     fn harvest(&self, data: &mut Data) {
         let status = self.done.load(Ordering::Acquire);
         if status == 0 { return; }
-        let Some(s) = data.pending.take() else { return };
+        let Some((s, published)) = data.pending.take() else { return };
         data.rejected = Some(s.stamp);
         if status == 1 {
-            if data.accept(&s) && let Ok(raw) = self.staging.slice(..).get_mapped_range() {
+            if data.accept(&s)
+                && data.owns_publication(&published)
+                && let Ok(raw) = self.staging.slice(..).get_mapped_range() {
                 let (record, rest) = raw.split_at(RECORD as usize);
                 let (visible, commands) = rest.split_at(VISIBLE as usize);
                 let mut words = [0u32; 11];
@@ -251,9 +258,7 @@ impl Probe {
                     .and_then(|i| self.catalog.source(mesh, &words[1 + i * 5..][..5], &data.frame));
                 let stamp = s.stamp;
                 let mut decoded = s.decode_source(words, visible, canonical);
-                if let Some(published) = &data.submitted {
-                    decoded["skeletal"] = self.catalog.report(&data.frame, published, commands, visible);
-                }
+                self.catalog.report(&data.frame, &published, words[0], commands, visible).attach(&mut decoded);
                 data.completed = Some((stamp, decoded));
             }
             self.staging.unmap();
@@ -274,7 +279,9 @@ impl Probe {
         if submitted.offer.stamp != data.current || submitted.offer.subject != data.body { return; }
         // Keep current CPU evidence available even while the camera
         // staging buffer belongs to a previous, still pending sample.
-        if data.submitted.as_ref().is_some_and(|p| p.frame != submitted.frame) {
+        // A replacement dispatch may share the scene frame. Keep the camera
+        // result only for the immutable publication copied at submission.
+        if !data.owns_publication(&submitted) {
             data.completed = None;
         }
         data.submitted = Some(submitted.clone());
@@ -282,8 +289,8 @@ impl Probe {
         if data.pending.is_some() || data.origin == "hero_claimed" { return; }
         let Some(&Role::Person(Some(meshes))) = self.models.get(body.model as usize) else { return };
         let source = submitted.offer.source;
-        data.pending = Some(Sample { stamp: data.current, rt_frame: submitted.frame, meshes,
-            source, body, trace: submitted.subject_pick() });
+        data.pending = Some((Sample { stamp: data.current, rt_frame: submitted.frame, meshes,
+            source, body, trace: submitted.subject_pick() }, submitted));
         enc.copy_buffer_to_buffer(&self.records, u64::from(body.agent) * crate::agents::VIEWS * 4, &self.staging, 0, 4);
         data.frame.pages = camera.and_then(CameraCull::page_map);
         enc.copy_buffer_to_buffer(&self.visible, 0, &self.staging, RECORD, VISIBLE);
@@ -407,10 +414,16 @@ fn rt_player_lod_admission_reports_actual_ownership_and_budget() {
     denied.offer.offered = false;
     denied.offer.pair = None;
     assert_eq!(denied.json()["decision"], "rollback");
-    let mut data = Data { current: stamp, body: Some(cands[1]), submitted: Some(Arc::new(accepted)), ..Default::default() };
+    let held = Arc::new(accepted);
+    let mut data = Data { current: stamp, body: Some(cands[1]), submitted: Some(held.clone()), ..Default::default() };
+    assert!(data.owns_publication(&held));
+    let replacement = Arc::new(fixture(288_332));
+    assert_eq!(replacement.frame, held.frame);
+    assert!(!data.owns_publication(&replacement));
     assert_eq!(data.report()["skin_admission"]["rt_scene_frame"], 23);
     assert!(data.report()["same_indexed_mesh"].is_null());
     data.current.upload += 1;
+    assert!(!data.owns_publication(&held));
     assert!(data.report()["skin_admission"].is_null());
 }
 

@@ -680,6 +680,28 @@ fn run_player(switch: &str, enabled: bool) {
     });
 }
 
+// This compares a mapped GPU command and its packed owner with the joined
+// actor report. The readback contains no shaded pixels or ray intersections.
+fn submitted_player(report: &serde_json::Value) -> &serde_json::Value {
+    let skin = &report["skeletal"];
+    assert_eq!(skin["source"], report["current"], "{report}");
+    assert_eq!(skin["invalid_commands"], 0, "{report}");
+    assert_eq!(skin["invalid_ray_picks"], 0, "{report}");
+    let mut players = skin["actors"].as_array().unwrap().iter().filter(|a| a["player"] == true);
+    let actor = players.next().expect("player in the camera scatter");
+    assert!(players.next().is_none(), "{report}");
+    assert_eq!(actor["agent_index"], report["agent_index"]);
+    assert_eq!(actor["model"], report["model"]);
+    for field in ["mesh", "lod", "instance", "indices", "first_index", "source_first_index", "base_vertex"] {
+        assert_eq!(actor[field], report["camera"][field], "{field}: {report}");
+    }
+    if !actor["velocity"].is_null() {
+        assert_eq!(actor["velocity"]["shared_camera_command"], true);
+        assert!(actor["velocity"]["pixel_vectors"].is_null());
+    }
+    actor
+}
+
 fn draw_player(ctx: &GpuContext, opts: LookOptions, enabled: bool) {
     let lib = library();
     let verts = [[-12., 0., -12.], [-12., 0., 12.], [12., 0., 12.], [12., 0., -12.]]
@@ -736,6 +758,9 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions, enabled: bool) {
         assert_eq!(report["state"], "current", "{report}");
         assert_eq!(report["requested"], false, "{report}");
         assert_eq!(report["camera"]["scatter_entry"], 1, "{report}");
+        assert_eq!(report["skin_admission"]["decision"], "rollback");
+        let actor = submitted_player(&report);
+        assert_ne!(actor["ray"]["same_pose_input"], true, "{report}");
         let mid = lib.models[1].meshes[2] as usize;
         assert_eq!(c0_entries(cmds[2 * lib.meshes.len() + mid]), [1 | (2 << 28)]);
         return;
@@ -779,6 +804,11 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions, enabled: bool) {
         assert_eq!(report["subject_origin"], "live_palette");
         assert_eq!(report["camera"]["scatter_entry"], 1 | (lod << 28), "{report}");
         assert_eq!(report["same_indexed_mesh"], true, "{report}");
+        let actor = submitted_player(&report);
+        assert_eq!(actor["agent_index"], 1);
+        assert_eq!(actor["ray"]["slot"], p.slot);
+        assert_eq!(actor["ray"]["same_pose_input"], true);
+        assert!(actor["ray"]["intersection_pixels"].is_null());
         // Read the actual indirect list shared by cascade zero and its virtual pages.
         assert_ne!(r.look.encoded_shadow_mask() & 1, 0);
         let cmds = gpu.commands_readback(ctx).unwrap();
@@ -838,6 +868,7 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions, enabled: bool) {
     assert_eq!(cut["state"], "unavailable", "{cut}");
     assert!(cut["source_age_frames"].is_null() && cut["camera"].is_null());
     assert!(cut["skin_admission"].is_null());
+    assert!(cut["skeletal"].is_null());
     draw(0.15, 2., 0);
     let fresh = gpu.player_trace_sample().unwrap();
     assert_eq!(fresh["current"]["epoch"], cut["current"]["epoch"]);
@@ -850,6 +881,7 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions, enabled: bool) {
     assert_eq!(ambiguous["subject_origin"], "multiple_flags");
     assert_eq!(ambiguous["state"], "absent");
     assert!(ambiguous["camera"].is_null());
+    assert!(ambiguous["skeletal"].is_null());
     gpu.retire_simulation(&ctx.queue);
     let cam = Camera::new(Vec3::new(0., 1., 2.), 0., 0., 16. / 9.);
     r.update(&ctx.queue, &cam);
@@ -864,6 +896,7 @@ fn draw_player(ctx: &GpuContext, opts: LookOptions, enabled: bool) {
     let report = gpu.player_trace_sample().unwrap();
     assert_eq!(report["state"], "absent");
     assert!(report["camera"].is_null());
+    assert!(report["skeletal"].is_null());
 
     // Reuse the rows after retirement. Neither a nearby crowd copy of
     // the live model nor a player flag on the wrong rig can promote C0.

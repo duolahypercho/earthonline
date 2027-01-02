@@ -183,7 +183,37 @@ impl Mesh {
     }
 }
 
+/// The packed camera record is indexed by actor. Its slot is relative to
+/// the command's own visible run, not the start of the whole buffer.
+#[derive(Clone, Copy)]
+struct PlayerRecord {
+    agent: u32,
+    word: u32,
+}
+
+pub(super) struct Report {
+    payload: Value,
+    commands_valid: bool,
+    rays_valid: bool,
+}
+
+impl Report {
+    pub(super) fn attach(self, sample: &mut Value) {
+        if !self.commands_valid {
+            sample["camera"] = Value::Null;
+        }
+        if !self.rays_valid {
+            sample["trace"] = Value::Null;
+        }
+        if !self.commands_valid || !self.rays_valid {
+            sample["same_indexed_mesh"] = Value::Null;
+        }
+        sample["skeletal"] = self.payload;
+    }
+}
+
 pub(super) struct Catalog {
+    mesh_count: usize,
     meshes: BTreeMap<u32, Mesh>,
     models: Vec<[u32; 2]>,
 }
@@ -206,7 +236,11 @@ impl Catalog {
             .into_iter()
             .filter_map(|id| Some((id, Mesh::new(lib, id as usize)?)))
             .collect();
-        Self { meshes, models }
+        Self {
+            mesh_count: lib.meshes.len(),
+            meshes,
+            models,
+        }
     }
 
     pub(super) fn source(&self, mesh: u32, cmd: &[u32], frame: &Frame) -> Option<u32> {
@@ -232,13 +266,17 @@ impl Catalog {
         &self,
         frame: &Frame,
         submitted: &Published,
+        record: u32,
         commands: &[u8],
         visible: &[u8],
-    ) -> Value {
+    ) -> Report {
         self.rows(
             frame,
             submitted.offer.stamp,
-            submitted.offer.subject.map(|b| b.agent),
+            submitted.offer.subject.map(|b| PlayerRecord {
+                agent: b.agent,
+                word: record,
+            }),
             &submitted.picks,
             commands,
             visible,
@@ -249,22 +287,38 @@ impl Catalog {
         &self,
         frame: &Frame,
         stamp: Stamp,
-        player: Option<u32>,
+        record: Option<PlayerRecord>,
         rays: &[SkinPick],
         commands: &[u8],
         visible: &[u8],
-    ) -> Value {
+    ) -> Report {
+        let player = record.map(|r| r.agent);
+        let mut ray_slots = BTreeSet::new();
+        let mut picks = BTreeMap::new();
+        let mut invalid_rays = 0usize;
+        for p in rays {
+            if p.slot as usize >= crate::rt_match::SKIN_SLOTS
+                || !ray_slots.insert(p.slot)
+                || picks.insert(p.agent, p).is_some()
+            {
+                invalid_rays += 1;
+            }
+        }
+        if invalid_rays != 0 {
+            picks.clear();
+        }
         let mut rows = Vec::new();
-        let mut invalid = 0;
+        let mut seen = BTreeSet::new();
+        let stride = crate::DRAW_ARGS_BYTES as usize;
+        let mut invalid = usize::from(commands.len() != self.mesh_count * stride);
         let mut unsupported = 0;
         let mut shared = 0;
         let mut total = 0;
-        for (&mesh, source) in &self.meshes {
-            let at = mesh as usize * crate::DRAW_ARGS_BYTES as usize;
-            let Some(raw) = commands.get(at..at + 20) else {
-                invalid += 1;
-                continue;
-            };
+        // A camera upload can emit at most one opaque command per actor.
+        // Include ordinary/unregistered meshes in the uniqueness check.
+        for (mesh, raw) in commands.chunks_exact(stride).enumerate() {
+            let mesh = mesh as u32;
+            let source = self.meshes.get(&mesh);
             let cmd: [u32; 5] = bytemuck::pod_read_unaligned(raw);
             let [count, instances, first, _, start] = cmd;
             if count == 0 || instances == 0 {
@@ -281,16 +335,21 @@ impl Catalog {
                 invalid += 1;
                 continue;
             };
-            let Some(canonical) = self.source(mesh, &cmd, frame) else {
-                invalid += 1;
-                continue;
-            };
             let mut actors = BTreeMap::new();
-            let mut duplicate = false;
+            let mut conflict = false;
             for (i, word) in entries.chunks_exact(4).enumerate() {
                 let entry = u32::from_le_bytes(word.try_into().unwrap());
                 let id = entry & 0x0fff_ffff;
                 let lod = entry >> 28;
+                conflict |= lod >= 4 || id >= crate::agents::AGENT_CAPACITY || !seen.insert(id);
+                if let Some(r) = record {
+                    let points_here = r.word >> 23 == mesh && (r.word & 0x1f_ffff) == i as u32;
+                    conflict |= points_here != (id == r.agent)
+                        || (points_here && (r.word >> 21) & 3 != lod);
+                }
+                if source.is_none() {
+                    continue;
+                }
                 let Some((a, _)) = frame.actors.get(&id) else {
                     unsupported += 1;
                     continue;
@@ -305,12 +364,17 @@ impl Catalog {
                     unsupported += 1;
                     continue;
                 }
-                duplicate |= actors.insert(id, (a, lod, start + i as u32)).is_some();
+                actors.insert(id, (a, lod, start + i as u32));
             }
-            if duplicate {
+            if conflict {
                 invalid += 1;
                 continue;
             }
+            let Some(source) = source else { continue };
+            let Some(canonical) = self.source(mesh, &cmd, frame) else {
+                invalid += 1;
+                continue;
+            };
             if actors.is_empty() {
                 continue;
             }
@@ -320,12 +384,11 @@ impl Catalog {
             let m = source.geometry;
             let materials = source.materials(canonical, count);
             let mut ordered: Vec<_> = actors.into_iter().collect();
-            ordered
-                .sort_by_key(|(id, _)| (player != Some(*id), !rays.iter().any(|p| p.agent == *id)));
+            ordered.sort_by_key(|(id, _)| (player != Some(*id), !picks.contains_key(id)));
             for (id, (a, lod, instance)) in ordered.into_iter().take(MAX_ACTORS) {
-                let traced = rays
-                    .iter()
-                    .find(|p| p.agent == id && p.model == a.model && p.pos == a.pos);
+                let traced = picks
+                    .get(&id)
+                    .filter(|p| p.model == a.model && p.pos == a.pos);
                 let is_player = player == Some(id);
                 let ray = traced.map(|p| {
                     let same = p.lod == lod && p.live.is_none()
@@ -345,14 +408,27 @@ impl Catalog {
                 rows.push(((!is_player, !multiple, mesh, traced.is_none(), id), item));
             }
         }
+        // A later command can reuse an earlier actor. Never publish the
+        // first row of a contradictory list as a verified submission.
+        if invalid != 0 {
+            rows.clear();
+            total = 0;
+            shared = 0;
+        }
         rows.sort_by_key(|(key, _)| *key);
         let evidence: Vec<_> = rows.into_iter().take(MAX_ACTORS).map(|(_, v)| v).collect();
-        json!({
+        let payload = json!({
+            "invalid_ray_picks":invalid_rays,
             "source":stamp.json(),"generation":frame.pages.as_ref().map(|p|p.generation),
             "shared_mesh_commands":shared,"matched_instances":total,"invalid_commands":invalid,
             "unverified_instances":unsupported,"actors":evidence,
             "scope":"Opaque LOD0/1 person skin submissions with a registered trace source. Actor indices belong to this upload. No pixel, ray-hit, or garment color measurements."
-        })
+        });
+        Report {
+            payload,
+            commands_valid: invalid == 0,
+            rays_valid: invalid_rays == 0,
+        }
     }
 }
 
@@ -441,14 +517,16 @@ mod tests {
         let (catalog, frame, stamp, ray) = fixture();
         let command = [6u32, 2, 0, (-1i32) as u32, 1];
         let visible = [0u32, 1, 0];
-        let report = catalog.rows(
-            &frame,
-            stamp,
-            Some(0),
-            &[ray],
-            bytemuck::cast_slice(&command),
-            bytemuck::cast_slice(&visible),
-        );
+        let report = catalog
+            .rows(
+                &frame,
+                stamp,
+                Some(PlayerRecord { agent: 0, word: 1 }),
+                &[ray],
+                bytemuck::cast_slice(&command),
+                bytemuck::cast_slice(&visible),
+            )
+            .payload;
         assert_eq!(report["shared_mesh_commands"], 1);
         assert_eq!(report["matched_instances"], 2);
         let player = &report["actors"][0];
@@ -469,14 +547,16 @@ mod tests {
         let (mut catalog, frame, stamp, _) = fixture();
         catalog.meshes.get_mut(&0).unwrap().runs = vec![(6, None)];
         let command = [6u32, 1, 0, u32::MAX, 0];
-        let rows = catalog.rows(
-            &frame,
-            stamp,
-            Some(0),
-            &[],
-            bytemuck::cast_slice(&command),
-            bytemuck::cast_slice(&[0u32]),
-        );
+        let rows = catalog
+            .rows(
+                &frame,
+                stamp,
+                Some(PlayerRecord { agent: 0, word: 0 }),
+                &[],
+                bytemuck::cast_slice(&command),
+                bytemuck::cast_slice(&[0u32]),
+            )
+            .payload;
         let materials = &rows["actors"][0]["materials"];
         assert_eq!(materials["unclassified_triangles"], 2);
         assert!(materials["weighted_skin_triangles"].is_null());
@@ -492,14 +572,16 @@ mod tests {
         };
         ray.key.index_shift = 1;
         let rows = |cmd: &[u32], visible: &[u32]| {
-            catalog.rows(
-                &frame,
-                changed,
-                Some(0),
-                &[ray],
-                bytemuck::cast_slice(cmd),
-                bytemuck::cast_slice(visible),
-            )
+            catalog
+                .rows(
+                    &frame,
+                    changed,
+                    Some(PlayerRecord { agent: 0, word: 0 }),
+                    &[ray],
+                    bytemuck::cast_slice(cmd),
+                    bytemuck::cast_slice(visible),
+                )
+                .payload
         };
         let cloth = [3, 1, 3, u32::MAX, 0];
         let shortened = rows(&cloth, &[0]);
@@ -520,5 +602,137 @@ mod tests {
             assert_eq!(bad["matched_instances"], 0);
         }
         assert_eq!(rows(&cloth, &[7])["unverified_instances"], 1);
+    }
+
+    #[test]
+    fn skeletal_clip_requires_the_packed_player_slot_for_all_camera_claims() {
+        let (catalog, frame, stamp, ray) = fixture();
+        let cmd = [6u32, 2, 0, u32::MAX, 1];
+        // The first_instance offset is 1. Player 0 is slot 1 within this draw.
+        let visible = [0u32, 1, 0];
+        for word in [u32::MAX, 0, 2, (1 << 21) | 1, (1 << 23) | 1] {
+            let result = catalog.rows(
+                &frame,
+                stamp,
+                Some(PlayerRecord { agent: 0, word }),
+                &[ray],
+                bytemuck::cast_slice(&cmd),
+                bytemuck::cast_slice(&visible),
+            );
+            let mut sample = json!({"camera":{"instance":2},"same_indexed_mesh":true});
+            result.attach(&mut sample);
+            assert!(sample["camera"].is_null() && sample["same_indexed_mesh"].is_null());
+            let report = &sample["skeletal"];
+            assert_eq!(report["invalid_commands"], 1, "{sample}");
+            assert_eq!(report["shared_mesh_commands"], 0);
+            assert_eq!(report["matched_instances"], 0);
+            assert!(report["actors"].as_array().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn skeletal_clip_rejects_duplicate_owners_across_lods_and_ordinary_draws() {
+        let (mut catalog, frame, stamp, ray) = fixture();
+        let first = &catalog.meshes[&0];
+        let other = Mesh {
+            geometry: first.geometry,
+            runs: first.runs.clone(),
+        };
+        catalog.mesh_count = 2;
+        catalog.models[0][1] = 1;
+        catalog.meshes.insert(1, other);
+        // No player record in this direct decoder test. Both commands
+        // independently describe valid geometry for actor 0.
+        for registered in [true, false] {
+            if !registered {
+                catalog.meshes.remove(&1);
+            }
+            for (instance, visible) in [(1u32, [0u32, 1 << 28]), (0, [0, 0])] {
+                let commands = [[6u32, 1, 0, u32::MAX, 0], [6, 1, 0, u32::MAX, instance]];
+                let report = catalog
+                    .rows(
+                        &frame,
+                        stamp,
+                        None,
+                        &[ray],
+                        bytemuck::cast_slice(&commands),
+                        bytemuck::cast_slice(&visible),
+                    )
+                    .payload;
+                assert_eq!(report["invalid_commands"], 1, "{report}");
+                assert_eq!(report["matched_instances"], 0);
+                assert!(report["actors"].as_array().unwrap().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn skeletal_clip_disallows_shared_ray_slots_and_repeated_actor_picks() {
+        let (catalog, frame, stamp, ray) = fixture();
+        let cmd = [6u32, 2, 0, u32::MAX, 0];
+        let visible = [0u32, 1];
+        for other in [
+            SkinPick {
+                slot: ray.slot + 1,
+                ..ray
+            },
+            SkinPick {
+                agent: 1,
+                pos: frame.actors[&1].0.pos,
+                ..ray
+            },
+            SkinPick {
+                agent: 1,
+                slot: crate::rt_match::SKIN_SLOTS as u32,
+                ..ray
+            },
+        ] {
+            let result = catalog.rows(
+                &frame,
+                stamp,
+                Some(PlayerRecord { agent: 0, word: 0 }),
+                &[ray, other],
+                bytemuck::cast_slice(&cmd),
+                bytemuck::cast_slice(&visible),
+            );
+            let mut sample =
+                json!({"camera":{"instance":0},"trace":{"slot":ray.slot},"same_indexed_mesh":true});
+            result.attach(&mut sample);
+            assert!(sample["trace"].is_null() && sample["same_indexed_mesh"].is_null());
+            assert_eq!(sample["camera"]["instance"], 0);
+            let report = &sample["skeletal"];
+            assert_eq!(report["invalid_ray_picks"], 1, "{report}");
+            assert_eq!(report["matched_instances"], 2);
+            assert!(
+                report["actors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r["ray"].is_null())
+            );
+        }
+    }
+
+    #[test]
+    fn skeletal_clip_unchanged_upload_cannot_reuse_a_previous_velocity_pass() {
+        let (catalog, frame, stamp, ray) = fixture();
+        let cmd = [6u32, 1, 0, u32::MAX, 0];
+        let next = Stamp {
+            frame: stamp.frame + 1,
+            ..stamp
+        };
+        let report = catalog
+            .rows(
+                &frame,
+                next,
+                Some(PlayerRecord { agent: 0, word: 0 }),
+                &[ray],
+                bytemuck::cast_slice(&cmd),
+                bytemuck::cast_slice(&[0u32]),
+            )
+            .payload;
+        let actor = &report["actors"][0];
+        assert_eq!(actor["ray"]["same_pose_input"], true);
+        assert!(actor["velocity"].is_null());
     }
 }
