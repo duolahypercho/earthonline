@@ -274,6 +274,11 @@ fn amb_ground(world: vec3<f32>, ng: vec3<f32>) -> AmbGround {
             if (wn < 1.0) {
                 wf = amb_edge(r_far, q);
             }
+            // The shadow shift follows the deck clearance at p. The height
+            // layers and their fade, however, follow the terrain at q.
+            if ((wf > 0.0 || wn > 0.0) && any(q != p.xz)) {
+                pl = amb_plane(q);
+            }
         }
         let h = p.y - pl.z;
         let reach = max(pl.w, 1.0);

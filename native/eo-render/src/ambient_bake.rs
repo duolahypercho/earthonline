@@ -2368,8 +2368,14 @@ mod tests {
         read_baked_lighting(BakeCase::RimSky);
     }
 
+    #[test]
+    #[ignore = "requires a real GPU device without ray queries enabled"]
+    fn lumen_heightfield_gpu_shifts_bounce_to_the_destination_layer() {
+        read_baked_lighting(BakeCase::Soffit);
+    }
+
     #[derive(Clone, Copy, Debug, PartialEq)]
-    enum BakeCase { Wall, Terrain, Long, Close, Rim, RimSky }
+    enum BakeCase { Wall, Terrain, Long, Close, Rim, RimSky, Soffit }
 
     // Use the real cut's links with unit contrast in opposite directions
     // for sky and ground. Slab one moves the same boundary to the ring seam.
@@ -2396,11 +2402,12 @@ mod tests {
     fn read_baked_lighting(case: BakeCase) {
         let snorm = case != BakeCase::Wall;
         let rim = matches!(case, BakeCase::Rim | BakeCase::RimSky);
+        let soffit = case == BakeCase::Soffit;
         use wgpu::BufferUsages as B;
         let opts = crate::GpuOptions::default();
         let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
             Ok(ctx) => ctx,
-            Err(e) if !rim && e.to_string().contains("no GPU adapter") => {
+            Err(e) if !rim && !soffit && e.to_string().contains("no GPU adapter") => {
                 eprintln!("SKIP: {e}");
                 return;
             }
@@ -2433,7 +2440,8 @@ mod tests {
         // a small one-block texture. Only its dimensions are specialized.
         let ambient = crate::ambient::wgsl(crate::ambient::ShaderLevels::Full);
         let mut src = String::new();
-        for line in ambient.lines().filter(|l| l.starts_with("const AMB_") && !l.contains("AMB_VOLUME_TEXELS")) {
+        for line in ambient.lines().filter(|l| l.starts_with("const AMB_")
+            && !l.contains("AMB_VOLUME_TEXELS") && !l.contains("AMB_PLANE_TEXELS")) {
             src.push_str(line);
             src.push('\n');
         }
@@ -2446,6 +2454,17 @@ mod tests {
             src.push_str(&start[..start.find("\n}").unwrap()+2]);
             src.push('\n');
         }
+        if soffit {
+            for name in ["amb_rect", "amb_edge", "amb_plane", "amb_ground"] {
+                let start = &ambient[ambient.find(&format!("fn {name}(")).unwrap()..];
+                src.push_str(&start[..start.find("\n}").unwrap()+2]);
+                src.push('\n');
+            }
+            let start = &ambient[ambient.find("struct AmbGround {").unwrap()..];
+            src.push_str(&start[..start.find("};").unwrap()+2]);
+            src += &format!("\nconst LO: f32 = {:.1}; const HI: f32 = {:.1};\n",
+                crate::ambient::pack((-1,-1)), crate::ambient::pack((1,1)));
+        }
         src += match case {
             BakeCase::Long => "const WALL_N = vec3f(0.70710678, 0., -0.70710678);\n",
             BakeCase::Close => "const WALL_N = vec3f(0., -1., 0.);\n",
@@ -2453,13 +2472,43 @@ mod tests {
         };
         src += r#"
 const AMB_VOLUME_TEXELS = 8u;
-struct Params { lx: array<vec4f,12> }
+struct Params { lx: array<vec4f,12>, key_dir: vec4f }
 var<private> look: Params;
 @group(0) @binding(0) var lx_ambient_volume:texture_3d<f32>;
 @group(0) @binding(1) var sky_rep:sampler;
 @group(0) @binding(2) var<storage,read_write> samples:array<vec4f>;
 "#;
-        src += if rim { r#"
+        src += if soffit { r#"
+const AMB_PLANE_TEXELS = 4u;
+@group(0) @binding(3) var lx_ambient_plane:texture_2d<f32>;
+@group(0) @binding(4) var lk_ao_samp:sampler;
+var<private> amb_cached_valid: bool;
+var<private> amb_cached_pl: vec4f;
+var<private> amb_cached_wf: f32;
+var<private> amb_cached_wn: f32;
+@compute @workgroup_size(2)
+fn read_wall(@builtin(local_invocation_index) side:u32) {
+    look.lx[10] = vec4f(LO, HI, 0., 0.);
+    look.lx[11].w = 1.0 / f32(textureDimensions(lx_ambient_volume, 0).z);
+    // After normal offset both receivers sit at y=9. Their shifted
+    // lookups cross the same 8 m rise in opposite directions.
+    let p = vec3f(select(12., 20., side == 1u), 10.5, 4.);
+    let n = vec3f(0., -1., 0.);
+    let origin = amb_plane(p.xz);
+    let dir = vec3f(select(8., -8., side == 1u), p.y - origin.z, 0.);
+    look.key_dir = vec4f(normalize(dir), 0.);
+    let cold = amb_ground(p, n);
+    amb_cached_pl = origin;
+    amb_cached_valid = true;
+    let cached = amb_ground(p, n);
+    look.key_dir = vec4f(0., 1., 0., 0.);
+    let overhead = amb_ground(p, n);
+    look.lx[10] = vec4f(0.);
+    let absent = amb_ground(p, n);
+    samples[side] = vec4f(amb_vis(cold.g, n), amb_vis(cached.g, n),
+                          amb_vis(overhead.g, n), absent.w);
+}
+"# } else if rim { r#"
 @compute @workgroup_size(4)
 fn read_wall(@builtin(local_invocation_index) side:u32) {
     look.lx[11].w = 1.0 / f32(textureDimensions(lx_ambient_volume, 0).z);
@@ -2492,18 +2541,41 @@ fn read_wall(@builtin(local_invocation_index) side:u32) {
             label: None, size: if rim { 64 } else { 32 }, usage: B::STORAGE | B::COPY_SRC, mapped_at_creation: false,
         });
         let view = volume.create_view(&Default::default());
+        let plane = soffit.then(|| d.create_texture(&wgpu::TextureDescriptor {
+            label: None, size: wgpu::Extent3d { width: 4, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        }));
+        let plane_view = plane.as_ref().map(|p| p.create_view(&Default::default()));
+        let mut entries = vec![
+            wgpu::BindGroupEntry {binding:0, resource:wgpu::BindingResource::TextureView(&view)},
+            wgpu::BindGroupEntry {binding:1, resource:wgpu::BindingResource::Sampler(&sampler)},
+            wgpu::BindGroupEntry {binding:2, resource:output.as_entire_binding()},
+        ];
+        if let Some(v) = &plane_view {
+            entries.push(wgpu::BindGroupEntry {binding:3, resource:wgpu::BindingResource::TextureView(v)});
+            entries.push(wgpu::BindGroupEntry {binding:4, resource:wgpu::BindingResource::Sampler(&sampler)});
+        }
         let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None, layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {binding:0, resource:wgpu::BindingResource::TextureView(&view)},
-                wgpu::BindGroupEntry {binding:1, resource:wgpu::BindingResource::Sampler(&sampler)},
-                wgpu::BindGroupEntry {binding:2, resource:output.as_entire_binding()},
-            ],
+            label: None, layout: &pipeline.get_bind_group_layout(0), entries: &entries,
         });
         let mut cliff = Vec::new();
         for opened in [false,true] {
             let x = if opened {300.25} else {15.25};
-            let bytes = if rim {
+            let bytes = if let Some(plane) = &plane {
+                // Flat control keeps every texel at zero elevation. The
+                // stepped plane raises the two right columns by 8 metres.
+                let rise = if opened { 0. } else { 8. };
+                let columns = [0., 0., rise, rise].map(|y| [0.5, 0.5, y, 90.].map(f16_bits));
+                q.write_texture(plane.as_image_copy(), bytemuck::cast_slice(&columns),
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: None, rows_per_image: None },
+                    plane.size());
+                let mut block = Block::open(spec.cells, LAYERS, true);
+                block.g[..3 * spec.cells * spec.cells].fill([0.; 4]);
+                volume_tile(&block)
+            } else if rim {
                 rim_payload(&spec, opened)
             } else {
                 let city = match case {
@@ -2512,7 +2584,7 @@ fn read_wall(@builtin(local_invocation_index) side:u32) {
                     BakeCase::Long | BakeCase::Close if opened => scene(vec![], vec![]),
                     BakeCase::Long => scene(vec![long_diagonal()], vec![]),
                     BakeCase::Close => scene(close_walls(), vec![]),
-                    BakeCase::Rim | BakeCase::RimSky => unreachable!(),
+                    BakeCase::Rim | BakeCase::RimSky | BakeCase::Soffit => unreachable!(),
                 };
                 let block = bake(&city, &spec, 0., 0.);
                 // The original f16 fixture also covers the legacy layout.
@@ -2535,6 +2607,21 @@ fn read_wall(@builtin(local_invocation_index) side:u32) {
             q.submit([enc.finish()]);
             let got = crate::rt_gi::lumen::speed::gpu::waves::read_buffer(&ctx,&output);
             let rows = bytemuck::pod_collect_to_vec::<u8,[f32;4]>(&got);
+            if soffit {
+                assert_eq!(rows.len(), 2);
+                let expected = if opened {
+                    [[1., 1., 1., 0.], [1., 1., 1., 0.]]
+                } else {
+                    [[0., 0., 1., 0.], [1., 1., 0., 0.]]
+                };
+                for (row, want) in rows.iter().zip(expected) {
+                    for (&got, value) in row.iter().zip(want) {
+                        assert!((got - value).abs() <= 1. / 127.,
+                            "shifted ground flat={opened}: {row:?}, expected {want:?}");
+                    }
+                }
+                continue;
+            }
             if rim {
                 assert_eq!(rows.len(), 4);
                 for (index, row) in rows.iter().enumerate() {
