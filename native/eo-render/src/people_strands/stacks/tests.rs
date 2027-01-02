@@ -10,6 +10,7 @@ use glam::Vec3;
 pub(in crate::people_strands) const CURVES: usize = 111_789;
 
 mod curve_tiles;
+mod replay;
 
 struct Random(u64);
 
@@ -255,6 +256,7 @@ fn nanite_tiled_curve_gameplay_tracks_motion_and_overflow_gpu() {
             if pixels != 0 {
                 eprintln!("scalp distance={distance}m expected_fallback={fallback} frame={frame} tiles={tiles}/{capacity} fragments={used}/{found} ordered_pixels={covered} different_pixels={pixels}");
                 scalp_mismatch(&under, &reference, &actual, worst);
+                replay::first_pixel(&rig, stacks, used, &under, &reference, &actual);
             }
             assert_eq!(pixels, 0);
             assert_eq!(frame, rig.strands.state.lock().unwrap().frame_index);
@@ -634,7 +636,7 @@ fn the_compute_blend_is_the_blend_units() {
 
 #[test]
 fn stack_shaders_validate_and_the_switch_is_registered() {
-    for source in [stacks_draw_source(HeroPeopleFeatures::ALL, LIST), stacks_order_source(LIST)] {
+    for source in [stacks_draw_source(HeroPeopleFeatures::ALL, LIST), stacks_order_source(LIST), replay::source(LIST)] {
         let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
             .validate(&module)
