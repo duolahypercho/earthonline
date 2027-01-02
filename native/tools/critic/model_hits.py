@@ -209,6 +209,54 @@ def selections(doc, row, owners, history):
     return pages, draws
 
 
+def opaque_commands(row, models, ordinary):
+    """Only commands in the copied, actually submitted prefix can name a part."""
+    receipt = (row.get("tracked_models") or {}).get("opaque_draws")
+    if receipt is None:
+        return "missing", {}
+    status = receipt["status"]
+    if status in ("ambiguous", "not_issued"):
+        require(not receipt.get("commands") and not receipt.get("lists"), "unissued opaque commands")
+        return status, {}
+    lanes = {}
+    complete = True
+    for lane in receipt["lists"]:
+        word, bound, n, copied = (lane[k] for k in ("word", "bound", "count", "copied"))
+        require(all(count(v) and v < 2**32 for v in (word, bound, n, copied))
+                and (word in (0, 10) or 20 <= word <= 31) and word not in lanes
+                and copied <= bound, "invalid or duplicate opaque draw list")
+        lanes[word] = min(bound, n, copied)
+        complete &= min(bound, n) <= copied
+    require(lanes and status == ("measured" if complete else "copy_budget"),
+            "opaque command coverage disagrees with its copied prefix")
+    registered = {p["scene_id"]: (m["upload"], p) for m in models.values()
+                  if m.get("upload") for p in m["upload"]["parts"]}
+    slots, commands = set(), {}
+    for command in receipt["commands"]:
+        word, slot, obj, n, instances, first, vertex = (
+            command[k] for k in ("word", "slot", "scene_id", "index_count",
+                                 "instance_count", "first_index", "base_vertex"))
+        require(all(count(v) and v < 2**32 for v in (word, slot, obj, n, instances, first, vertex))
+                and word in lanes and slot < lanes[word] and (word, slot) not in slots
+                and instances == 1 and n % 3 == 0 and first + n < 2**32 and vertex < 2**31
+                and obj not in commands, "invalid, duplicate or unsubmitted opaque model command")
+        slots.add((word, slot))
+        if obj not in registered:
+            # The observer can still see an issued command when the corresponding
+            # placement lacks a valid upload signature. It cannot be credited.
+            require(any(m.get("upload") is None and m["state"] == "Resident" and m["ready"]
+                        for m in models.values()), "opaque command outside tracked uploads")
+            continue
+        u, p = registered[obj]
+        require(p["exclusion"] is None and (not n or vertex == u["base_vertex"]),
+                "opaque command for excluded or relocated model part")
+        if ordinary:
+            require(n == p["index_count"] and first == p["first_index"],
+                    "ordinary command differs from resident model part")
+        commands[obj] = command
+    return status, commands if complete else {}
+
+
 class TrackedParts:
     """Join placement records, ordinary selection and the current camera banks."""
 
@@ -225,6 +273,11 @@ class TrackedParts:
         self.missing = Counter()
         self.no_upload = {n: Counter() for n in names}
         self.matched_uploads = {}
+        self.ordinary_parts = {n: set() for n in names}
+        self.empty_cuts = {n: set() for n in names}
+        self.needs_command = {n: set() for n in names}
+        self.command_frames = {side: Counter() for side in ("enabled", "ordinary")}
+        self.submissions = {n: {} for n in names}
 
     def upload(self, key, model):
         u = model["upload"]
@@ -369,6 +422,14 @@ class TrackedParts:
         ordinary = self.read(other, "ordinary")
         paired = self.pair_uploads(row, other, current, ordinary)
         self.check_banks(current, owners, hit)
+        active_status, active_draws = opaque_commands(row, current, False)
+        off_status, off_draws = opaque_commands(other, ordinary, True)
+        self.command_frames["enabled"][active_status] += 1
+        self.command_frames["ordinary"][off_status] += 1
+        for key in paired:
+            model = ordinary[key]
+            self.ordinary_parts[model["id"]].update(
+                p["part"] for p in model["upload"]["parts"] if p["scene_id"] in off_draws)
         tiles, placements, ranges, targets = {}, {}, {}, {}
         for a in owners.values():
             b = a.get("binding")
@@ -395,9 +456,32 @@ class TrackedParts:
                     and self.catalog.setdefault(material, part) == part,
                     "tracked part or material binding changed")
             sample = draws.get(a["bank"])
+            submitted = False
+            if sample and key in paired:
+                active = active_draws.get(b["scene_id"])
+                off = off_draws.get(ordinary[key]["upload"]["parts"][part]["scene_id"])
+                if active and not active["index_count"]:
+                    # The visibility pass can empty a selected command.
+                    # A zero-length cut establishes no submitted triangles.
+                    self.empty_cuts[target["id"]].add(part)
+                else:
+                    self.needs_command[target["id"]].add(part)
+                if active and active["index_count"]:
+                    # assemble_shared writes selected indices in a separate
+                    # arena range. A retained original command is fallback.
+                    first, length = active["first_index"], active["index_count"]
+                    require(length <= b["index_count"] and all(
+                                first >= p["first_index"] + p["index_count"] or first + length <= p["first_index"]
+                                for m in current.values() if m.get("upload") for p in m["upload"]["parts"]),
+                            "camera selection still uses ordinary geometry")
+                    if off:
+                        submitted = True
+                        self.submissions[target["id"]].setdefault(part, dict(
+                            tick=row["sim_frame"], serial=row["cluster_geometry"]["submitted_serial"],
+                            bank=a["bank"], cluster=sample["id"], enabled=active, ordinary=off))
             if (sample and key in current and target["state"] == "Resident"
                     and target["ready"] and target["near_selected"]):
-                targets[a["bank"]] = (target["id"], key in paired)
+                targets[a["bank"]] = (target["id"], submitted)
             if key not in paired:
                 continue
             evidence = self.parts[target["id"]].setdefault(part, dict(
@@ -465,12 +549,20 @@ class TrackedParts:
             visible = sorted(self.visible[name])
             if not visible:
                 gaps.append("no submitted part on matched selections")
+            matched = self.submissions[name]
+            zero_only = self.empty_cuts[name].difference(self.needs_command[name])
+            unmatched = sorted(self.visible[name].difference(matched, zero_only))
+            if not matched or unmatched:
+                gaps.append("no same-frame opaque camera and ordinary command for submitted parts")
             if name in self.incomplete:
                 gaps.append("incomplete camera decisions or missing visible part binding")
             result[name] = dict(identity=self.catalog.get(name), paired_frames=self.paired[name],
                                 missing_receipts=dict(self.missing), visible_parts=visible,
                                 missing_uploads=dict(self.no_upload[name]),
                                 paired_upload_parts=self.matched_uploads.get(name, []),
+                                ordinary_parts=sorted(self.ordinary_parts[name]), unmatched_parts=unmatched,
+                                zero_length_only=sorted(zero_only),
+                                paired_commands=[dict(part=i, **matched[i]) for i in sorted(matched)],
                                 parts=[dict(part=i, **parts[i]) for i in sorted(parts)], gaps=gaps)
         return result
 
@@ -607,7 +699,8 @@ def compare(doc, control, tracks=None, catalog=None):
                     examples.append(dict(before=before, after=state, base=w["base"], scene_id=obj,
                                          bank=bank, first_serial=a["first_serial"], local_page=page,
                                          ray_triangles=a["ray_model_triangles"], asset=asset))
-    return dict(counts=dict(stats), examples=examples, tracked_models=tracked.report())
+    return dict(counts=dict(stats), examples=examples, tracked_models=tracked.report(),
+                command_frames=tracked.command_frames if tracked.names else {})
 
 
 def verify(enabled, disabled):
@@ -632,7 +725,8 @@ def verify(enabled, disabled):
                 registration_state=("incomplete" if gaps else "observed") if tracked else "unrequested",
                 registration_scope="Registered active parts and non-split camera submissions on paired near selections. "
                 "Both resident upload rosters must match. Ordered vertex and index digests exclude blended parts. "
-                "The ordinary control establishes no per-part draw. Hidden parts need no draw. "
+                "Every submitted registered part needs both positive opaque commands on a matched frame. "
+                "The ordinary command must use the resident range. Hidden parts need no draw. "
                 "This does not establish the complete authored asset or final pixel visibility.",
                 clips=results, scope="One selected streamed model lookup per draw, including cache updates. "
                 "Requires a registered part and the same camera page observed missing and resident, "

@@ -37,6 +37,17 @@ def upload(key, group, active, offset=0):
     return u
 
 
+def issued(u, active):
+    p = u["parts"][2]
+    # Both cameras submit the same source part, even when the control
+    # rediscovers it in the late opaque list under a different scene ID.
+    word = 0 if active else 10
+    command = dict(word=word, slot=1, scene_id=p["scene_id"], instance_count=1,
+                   index_count=3 if active else p["index_count"],
+                   first_index=7000 if active else p["first_index"], base_vertex=u["base_vertex"])
+    return dict(status="measured", lists=[dict(word=word, count=2, bound=3, copied=3)], commands=[command])
+
+
 def clip(folder, enabled):
     motion(folder, True)
     (folder / "result.log").write_text("capture complete\n")
@@ -111,8 +122,10 @@ class ModelHits(unittest.TestCase):
                 matrix = [[float(i == j) for i in range(4)] for j in range(4)]
                 row["near"] = 0.1
                 row["camera_projection"] = dict(near=0.1, view_projection_columns=matrix)
+                u = upload(key, 2, folder == self.on)
                 row["tracked_models"] = dict(camera_view_proj=deepcopy(matrix),
-                                             models=[dict(track, upload=upload(key, 2, folder == self.on))])
+                                             opaque_draws=issued(u, folder == self.on),
+                                             models=[dict(track, upload=u)])
                 if folder == self.off:
                     ray = dict(resident_models=0, resident_triangles=0, published=0, retired=0,
                                pending=0, unsupported=0, disabled=1, cancelled=0)
@@ -142,6 +155,13 @@ class ModelHits(unittest.TestCase):
         self.assertEqual(result["state"], "observed")
         house = result["clips"]["road"]["tracked_models"]["house"]
         self.assertEqual(house["visible_parts"], [2])
+        self.assertEqual(house["ordinary_parts"], [2])
+        self.assertEqual(house["unmatched_parts"], [])
+        paired, = house["paired_commands"]
+        self.assertEqual(paired["part"], 2)
+        self.assertEqual(paired["enabled"]["scene_id"], 22)
+        self.assertEqual(paired["ordinary"]["scene_id"], 52)
+        self.assertEqual(paired["ordinary"]["first_index"], 1299)
         self.assertEqual(house["paired_frames"], 3)
         uploaded = house["paired_upload_parts"]
         self.assertEqual([p["part"] for p in uploaded], list(range(5)))
@@ -153,6 +173,124 @@ class ModelHits(unittest.TestCase):
         self.assertEqual((second["original_material"], second["resolved_material"]), (18, 102))
         self.assertEqual(first["camera_sample"]["scene_id"], 22)
         self.assertIsNone(second["camera_sample"])
+
+    def test_selection_and_upload_without_actual_commands_are_incomplete(self):
+        self.tracked_pair()
+        for change in ("no_receipt", "not_issued", "empty", "copy_budget", "no_active", "zero_cut"):
+            doc, control = deepcopy(self.doc), deepcopy(self.control)
+            target = doc if change in ("no_active", "zero_cut") else control
+            for row in target["frames"]:
+                tracked = row["tracked_models"]
+                issued = tracked["opaque_draws"]
+                if change == "no_receipt":
+                    del tracked["opaque_draws"]
+                elif change == "not_issued":
+                    tracked["opaque_draws"] = dict(status="not_issued")
+                elif change == "copy_budget":
+                    issued["status"] = "copy_budget"
+                    issued["lists"][0].update(count=3, copied=2)
+                elif change == "zero_cut":
+                    issued["commands"][0].update(index_count=0, base_vertex=0)
+                else:
+                    issued["commands"].clear()
+            save(self.on / "road.json", doc)
+            save(self.off / "road.json", control)
+            with self.subTest(change=change):
+                result = check.verify(self.on, self.off)
+                house = result["clips"]["road"]["tracked_models"]["house"]
+                self.assertEqual(house["paired_frames"], 3)
+                self.assertEqual(house["paired_commands"], [])
+                self.assertEqual(house["unmatched_parts"], [] if change == "zero_cut" else [2])
+                self.assertEqual(house["zero_length_only"], [2] if change == "zero_cut" else [])
+                self.assertEqual(result["registration_state"], "incomplete")
+                self.assertFalse(result["paired_ray_transition"])
+                self.assertEqual(result["state"], "incomplete")
+
+    def test_ordinary_draw_must_be_issued_for_this_part_under_the_real_bound(self):
+        self.tracked_pair()
+        for change in (dict(word=28), dict(slot=2), dict(slot=True), dict(instance_count=2),
+                       dict(first_index=999), dict(base_vertex=1), dict(index_count=3),
+                       dict(index_count=0), dict(scene_id=51), dict(scene_id=52+40)):
+            other = deepcopy(self.control)
+            other["frames"][0]["tracked_models"]["opaque_draws"]["commands"][0].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check.compare(self.doc, other, ["house"])
+        for change in ("duplicate_object", "duplicate_list", "transparent", "outside_bound",
+                       "overclaimed", "stale", "copy_overrun"):
+            other = deepcopy(self.control)
+            frame = other["frames"][1]["tracked_models"]["opaque_draws"]
+            lane, cmd = frame["lists"][0], frame["commands"][0]
+            if change == "duplicate_object":
+                frame["commands"].append(dict(cmd, slot=0))
+            elif change == "duplicate_list":
+                frame["lists"].append(dict(lane))
+            elif change == "transparent":
+                lane["word"] = cmd["word"] = 1
+            elif change == "outside_bound":
+                lane.update(bound=1, copied=1)
+            elif change == "overclaimed":
+                lane.update(count=3, copied=2)
+            elif change == "stale":
+                frame["status"] = "not_issued"
+            else:
+                lane.update(copied=4)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check.compare(self.doc, other, ["house"])
+
+    def test_an_ordinary_draw_of_a_sibling_cannot_stand_in_for_the_requested_part(self):
+        self.tracked_pair()
+        for row in self.control["frames"]:
+            t = row["tracked_models"]
+            p = t["models"][0]["upload"]["parts"][3]
+            t["opaque_draws"]["commands"][0].update(scene_id=p["scene_id"], first_index=p["first_index"])
+        house = check.compare(self.doc, self.control, ["house"])["tracked_models"]["house"]
+        self.assertEqual(house["ordinary_parts"], [3])
+        self.assertEqual(house["unmatched_parts"], [2])
+        self.assertTrue(house["gaps"])
+
+    def test_a_later_command_cannot_certify_the_previous_transition(self):
+        self.tracked_pair()
+        self.control["frames"][0]["tracked_models"]["opaque_draws"]["commands"].clear()
+        save(self.off / "road.json", self.control)
+        result = check.verify(self.on, self.off)
+        self.assertEqual(result["registration_state"], "observed")
+        self.assertFalse(result["paired_ray_transition"])
+        self.assertEqual(result["state"], "incomplete")
+        paired, = result["clips"]["road"]["tracked_models"]["house"]["paired_commands"]
+        self.assertEqual(paired["tick"], self.doc["frames"][1]["sim_frame"])
+
+    def test_positive_second_camera_command_needs_its_own_ordinary_submission(self):
+        self.tracked_pair()
+        for row in self.doc["frames"]:
+            c = row["cluster_geometry"]
+            c["rejected_samples"].clear()
+            sample = c["visible_samples"][0]
+            c["visible_samples"].append(dict(sample, id=128, object=23))
+            c["visible"] += 1
+            c[sample["level"]] += 1
+            commands = row["tracked_models"]["opaque_draws"]["commands"]
+            commands.append(dict(commands[0], scene_id=23, first_index=7400, slot=0, index_count=0))
+        house = check.compare(self.doc, self.control, ["house"])["tracked_models"]["house"]
+        self.assertEqual(house["zero_length_only"], [3])
+        self.assertEqual([r["part"] for r in house["paired_commands"]], [2])
+        self.assertFalse(house["gaps"])
+        self.doc["frames"][1]["tracked_models"]["opaque_draws"]["commands"][1]["index_count"] = 3
+        house = check.compare(self.doc, self.control, ["house"])["tracked_models"]["house"]
+        self.assertEqual(house["unmatched_parts"], [3])
+        self.assertTrue(house["gaps"])
+        commands = self.control["frames"][1]["tracked_models"]["opaque_draws"]["commands"]
+        commands.append(dict(commands[0], scene_id=53, slot=0, first_index=1305))
+        house = check.compare(self.doc, self.control, ["house"])["tracked_models"]["house"]
+        self.assertEqual([r["part"] for r in house["paired_commands"]], [2, 3])
+        self.assertFalse(house["gaps"])
+
+    def test_selected_camera_cannot_use_the_original_model_range(self):
+        self.tracked_pair()
+        for edit in (dict(first_index=999), dict(first_index=1002), dict(first_index=1005), dict(index_count=9)):
+            doc = deepcopy(self.doc)
+            doc["frames"][1]["tracked_models"]["opaque_draws"]["commands"][0].update(edit)
+            with self.subTest(edit=edit), self.assertRaisesRegex(ValueError, "ordinary geometry"):
+                check.compare(doc, self.control, ["house"])
 
     def test_ordinary_upload_must_match_drawn_rejected_glass_and_unregistered_siblings(self):
         self.tracked_pair()
@@ -321,6 +459,7 @@ class ModelHits(unittest.TestCase):
                     row.pop("tracked_models")
                 elif reason == "requested":
                     m.update(state="Requested", ready=False, near_selected=False, upload=None)
+                    row["tracked_models"]["opaque_draws"]["commands"].clear()
                 elif reason == "far":
                     m.update(detailed=False, near_selected=False)
                 else:
