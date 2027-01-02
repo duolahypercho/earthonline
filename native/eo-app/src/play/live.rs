@@ -132,6 +132,9 @@ struct LampEdit {
     changes: Patch,
 }
 
+// The shared scene can admit fewer lights when the city fills the buffer.
+const EDITOR_LIGHT_LIMIT: usize = 64;
+
 impl LampEdit {
     fn apply(&self, revision: Option<&str>, isolated: bool, seen: &Receipts) -> Result<Command> {
         ensure!(isolated, "first lamp frame requires an isolated native lamp series");
@@ -139,10 +142,10 @@ impl LampEdit {
         ensure!(!seen.iter().any(|(a, r, _, _)| a == &self.actor && r == &self.request),
             "cannot recapture an already submitted lamp edit");
         let target = self.changes.get("object.receiver").context("missing lamp receiver")?;
-        ensure!(self.changes.len() <= 2
+        ensure!(self.changes.len() <= 1 + EDITOR_LIGHT_LIMIT
             && self.changes.keys().all(|k| k == "object.receiver" || k.starts_with("light."))
             && (target.is_null() || (target["asset"].as_str().is_some_and(|s| s.starts_with("person/"))
-                && target["clip"] == "walk")), "expected one walking receiver and optional point light");
+                && target["clip"] == "walk")), "expected a walking receiver and at most {EDITOR_LIGHT_LIMIT} point lights");
         Ok(Command::Edit {
             actor: self.actor.clone(),
             action: Action::Apply,
@@ -171,7 +174,13 @@ fn lamp_first_frame_requires_pinned_isolated_unreplayed_staging() {
     assert!(matches!(cmd, Command::Edit {
         actor, action: Action::Apply, revision, request, changes: Some(fields), id: None
     } if actor == "only" && request == "edit" && revision == "scene-1" && fields == edit.changes));
-    edit.changes.remove("light.study");
+    for i in 1..EDITOR_LIGHT_LIMIT {
+        edit.changes.insert(format!("light.study{i}"), Value::Null);
+    }
+    assert!(edit.apply(Some("scene-1"), true, &seen).is_ok());
+    edit.changes.insert("light.extra".into(), Value::Null);
+    assert!(edit.apply(Some("scene-1"), true, &seen).is_err());
+    edit.changes.retain(|key, _| key == "object.receiver");
     edit.changes.insert("hour".into(), json!(7));
     assert!(edit.apply(Some("scene-1"), true, &seen).is_err());
     edit.changes.remove("hour");
@@ -1047,7 +1056,7 @@ impl Session {
             .get_or_insert_with(|| renderer.look.sky.lamp_count());
         self.scene.light_limit = eo_render::sky::LAMP_CAP
             .saturating_sub(city + eo_render::sky::SIGNAL_LIGHT_CAP)
-            .min(64) as usize;
+            .min(EDITOR_LIGHT_LIMIT as u32) as usize;
         if frozen {
             self.control = None;
             self.drawer.cancel_input();

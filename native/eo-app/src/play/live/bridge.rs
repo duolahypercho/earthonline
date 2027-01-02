@@ -119,7 +119,9 @@ fn matches_frame(command: &Command, data: &serde_json::Value) -> bool {
     let Command::Frame { revision, native_frame, lamp_edit: None } = command else {
         return false;
     };
-    *native_frame == (data["native_frame"] == true)
+    // Private lamp sequences compare independent submissions at the same revision.
+    data["rendering"].get("lamp_series").is_none()
+        && *native_frame == (data["native_frame"] == true)
         && revision.as_ref().is_none_or(|r| data["revision"] == *r)
 }
 
@@ -139,6 +141,9 @@ fn shared_frame_cache_separates_native_and_ordinary_requests() {
         let cmd: Command = serde_json::from_value(args).unwrap();
         assert_eq!(matches_frame(&cmd, &ordinary), standard);
         assert_eq!(matches_frame(&cmd, &native), full);
+        let mut sampled = native.clone();
+        sampled["rendering"]["lamp_series"] = json!({"frame":23});
+        assert!(!matches_frame(&cmd, &sampled));
     }
     assert!(serde_json::from_value::<Command>(json!({
         "op":"reload", "actor":"alice", "action":"preview_frame", "native_frame":true
