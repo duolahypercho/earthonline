@@ -6,6 +6,8 @@ radians on both launches. Stage the sedan at X,Z and aim at the resident
 plate nearest 26 m ahead. Zero yaw preserves the original proof route.
 Use --require-crossing to demand that the original post reaches another
 128 m street tile in the saved drive and remains there in the last image.
+With both flags, camera and sun commands must share the same pose on or
+after the observed crossing. Delayed reads of older commands do not count.
 
 The sign and sedan are ordinary city assets. Position the player only while
 staging the run. From boarding to braking every action goes through earth_play.
@@ -399,6 +401,36 @@ def inspect(live, report):
     release.save_json(report / "breakaway.json", outcome)
 
 
+def crossing_pages(rows, crossing, pairs):
+    # Pages::latest reports the preceding draw serial and its age in active
+    # prop submissions. Their sum is the current page clock. During a drive
+    # with a resident body the prepass ticks once per presentation, including
+    # missed ring reads. The two clocks need not have the same origin.
+    offset = first_clock = None
+    previous_serial = 0
+    for row in rows:
+        record = (row.get("pages") or {}).get("sample")
+        if not record:
+            continue
+        serial = record["serial"]
+        now = serial + record["age"]
+        if offset is None:
+            offset = row["frame"] - now
+        require(serial >= previous_serial and row["frame"] - now == offset,
+                "No new paired feedback can be verified after a detached page clock discontinuity")
+        previous_serial = serial
+        if first_clock is None and row["frame"] >= crossing["frame"]:
+            # If feedback was unavailable at the crossing, use the first
+            # observable clock on the new tile. Never infer a missing draw.
+            first_clock = now
+    match = next((p for p in pairs if first_clock is not None and p["serial"] >= first_clock
+                  and p["reported_at"] >= crossing["frame"]
+                  and p["body"] == crossing["body"] and p["instance"] == crossing["slot"]), None)
+    require(match, "No new paired feedback drawn since the crossing")
+    return {"first_observed_clock": first_clock, "paired_serial": match["serial"],
+            "reported_at": match["reported_at"]}
+
+
 def compare(active, inactive, *, strict_pages=False, require_crossing=False):
     """Pair only matching launches and actual physical anchors across modes."""
     from .proof import renderer_error
@@ -448,9 +480,7 @@ def compare(active, inactive, *, strict_pages=False, require_crossing=False):
                     require(crossing and tile(final["body_position"]) == crossing["to"],
                             "Registered body did not remain across a street tile boundary")
                     if strict_pages:
-                        require(any(pair["reported_at"] >= crossing["frame"]
-                                    for pair in result["index_pages"]["paired"]),
-                                "No new paired feedback reported since the crossing")
+                        crossing["pages"] = crossing_pages(rows, crossing, result["index_pages"]["paired"])
             require((directory / f"{name}.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"),
                     "Missing game PNG")
         results.append(result)

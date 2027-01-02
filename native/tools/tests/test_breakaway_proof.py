@@ -207,6 +207,68 @@ class TestBreakawayProof(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No new paired feedback"):
             drive.compare(on, off, strict_pages=True, require_crossing=True)
 
+    def test_crossing_rejects_old_draw_first_reported_on_the_new_tile(self):
+        on, off = self.report(True, True), self.report(False, True)
+        steps = release.load_json(on / "drive.json", [])
+        for row in steps[1:3]:
+            for part in row["loose"]["sample"]:
+                part["body_position"][0] = -0.25
+        crossing = steps[3]["frame"]
+        for row in steps[1:]:
+            # The page clock starts six presentations later. The last pair
+            # arrives at the crossing but belongs to the previous tile.
+            now = row["frame"] - 6
+            draw = min(row["frame"], crossing) - 8
+            row["pages"] = feedback(draw)
+            row["pages"]["sample"]["age"] = now - draw
+        release.save_json(on / "drive.json", steps)
+        self.assertTrue(drive.compare(on, off, strict_pages=True)["active"]["index_pages"]["paired"])
+        with self.assertRaisesRegex(ValueError, "No new paired feedback drawn"):
+            drive.compare(on, off, strict_pages=True, require_crossing=True)
+
+        # The very first draw on the new tile is eligible even if read late.
+        for row in steps[4:]:
+            row["pages"]["sample"].update(serial=crossing - 6, age=row["frame"] - crossing)
+        release.save_json(on / "drive.json", steps)
+        moved = drive.compare(on, off, strict_pages=True, require_crossing=True)["active"]["crossing"]
+        self.assertEqual(moved["pages"], dict(first_observed_clock=crossing - 6,
+                                              paired_serial=crossing - 6, reported_at=steps[4]["frame"]))
+
+    def test_crossing_waits_for_observed_page_clock_across_skipped_samples(self):
+        on, off = self.report(True, True), self.report(False, True)
+        steps = release.load_json(on / "drive.json", [])
+        steps[1]["pages"] = None
+        steps[2]["pages"]["sample"] = None
+        first = steps[3]["frame"]
+        # Repeated old reads and absent samples cannot establish a matched draw.
+        for row in steps[3:]:
+            row["pages"]["sample"].update(serial=first - 1, age=row["frame"] - first + 1)
+        steps[4]["pages"] = None
+        release.save_json(on / "drive.json", steps)
+        with self.assertRaisesRegex(ValueError, "No new paired feedback drawn"):
+            drive.compare(on, off, strict_pages=True, require_crossing=True)
+
+        # A later observation may skip serials and still report a current pair.
+        for row in steps[5:]:
+            row["pages"]["sample"].update(serial=first + 2, age=row["frame"] - first - 2)
+        release.save_json(on / "drive.json", steps)
+        active = drive.compare(on, off, strict_pages=True, require_crossing=True)["active"]
+        self.assertEqual(active["crossing"]["pages"]["paired_serial"], first + 2)
+
+    def test_crossing_refuses_discontinuous_clocks_even_with_newer_draws(self):
+        on, off = self.report(True, True), self.report(False, True)
+        steps = release.load_json(on / "drive.json", [])
+        for shift in (-1, 1, 30):
+            rows = copy.deepcopy(steps)
+            for row in rows[1:]:
+                row["pages"]["sample"]["age"] = 3
+            rows[4]["pages"] = None
+            for row in rows[5:]:
+                row["pages"]["sample"]["age"] += shift
+            release.save_json(on / "drive.json", rows)
+            with self.subTest(shift=shift), self.assertRaisesRegex(ValueError, "detached page clock discontinuity"):
+                drive.compare(on, off, strict_pages=True, require_crossing=True)
+
     def test_strict_pages_rejects_independent_serials_invalid_flags_and_unrelated_poses(self):
         on, off = self.report(True, True), self.report(False, True)
         steps = release.load_json(on / "drive.json", [])
