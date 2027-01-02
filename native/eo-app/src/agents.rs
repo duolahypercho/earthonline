@@ -840,6 +840,11 @@ pub(crate) enum AgentView<'a> {
     Parked,
 }
 
+enum RiderFrame {
+    Warmup,
+    Draw(f64),
+}
+
 /// A capture seeds the crowd before its first draw. A parked city must
 /// never bind a new portrait, even if the last eye was near the player.
 fn portrait_camera(view: AgentView<'_>, drawn: Option<(glam::Mat4, Vec3, Vec3, f32)>, focus: [f64; 3]) -> Option<(glam::Mat4, Vec3)> {
@@ -5299,6 +5304,9 @@ impl AgentRuntime {
         self.cut_rx = None;
         self.cut_post = None;
         self.last_focus = None;
+        // The new world's warm steps read the shared activity catalog before
+        // its first frame reaches us. Publish that frame's riders first.
+        let _ = self.rail_frame(focus, RiderFrame::Warmup);
         let crowd = self.opts.crowd.then_some(self.start_hour);
         let traffic_density = car_density_on().then_some(self.traffic_hour); // (`--car-density`; None without it)
         let life_ctx = self.life_context();
@@ -6111,6 +6119,39 @@ impl AgentRuntime {
         })
     }
 
+    fn rider_time(&self, frame: RiderFrame) -> Option<f64> {
+        let locked = self.capture_feed_timeout.is_some();
+        let time = match frame {
+            RiderFrame::Warmup if !locked => return None,
+            RiderFrame::Warmup => WARMUP_STEPS as f64 * eo_sim::consts::FIXED_STEP_S,
+            // Loading pumps still have the previous world's clock.
+            RiderFrame::Draw(_) if locked && self.sim_rx.is_some() => return None,
+            RiderFrame::Draw(time) => time,
+        };
+        Some(self.rail_view_time.unwrap_or(time))
+    }
+
+    // The train supplies transforms and the resident feed owns the riders.
+    fn rail_frame(&mut self, focus: [f64; 3], frame: RiderFrame) -> Vec<GpuAgent> {
+        let mut rail = Vec::new();
+        let Some(map) = &self.walk_map else { return rail };
+        let Some(time) = self.rider_time(frame) else { return rail };
+        let anchors = std::cell::RefCell::new(Vec::new());
+        if let Some(network) = &mut self.trains {
+            network.append_with_riders(focus, time, &mut rail,
+                self.lib.as_deref().filter(|_| !self.hide_people), Some(&anchors));
+        } else if self.capture_feed_timeout.is_none() {
+            return rail;
+        }
+        let mut anchors = anchors.into_inner();
+        if !anchors.is_empty() || !self.rail_anchors.is_empty() {
+            anchors.sort_unstable_by_key(|a| a.key);
+            self.rail_anchors = Arc::new(anchors);
+            map.activities.attachments(self.rail_anchors.clone());
+        }
+        rail
+    }
+
     /// Once a frame on the render thread, before `Renderer::update`.
     pub fn pump(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], dt: f64) -> AgentFrameStats {
         self.pump_for_view(ctx, renderer, focus, dt, None)
@@ -6454,20 +6495,7 @@ impl AgentRuntime {
         let pose_time = if drawn_interp { self.interp.clock().unwrap_or(self.sim_time) } else { self.sim_time };
         if let Some(g) = gpu {
             if self.opts.on {
-                // Keep riders on the rendered car between simulation frames. The train
-                // supplies transforms, the resident feed owns identities and animation.
-                let mut rail = Vec::new();
-                if let (Some(network),Some(map)) = (self.trains.as_mut(), &self.walk_map) {
-                    let anchors = std::cell::RefCell::new(Vec::new());
-                    network.append_with_riders(focus, self.rail_view_time.unwrap_or(pose_time), &mut rail,
-                        self.lib.as_deref().filter(|_| !self.hide_people), Some(&anchors));
-                    let mut anchors = anchors.into_inner();
-                    if !anchors.is_empty() || !self.rail_anchors.is_empty() {
-                        anchors.sort_unstable_by_key(|a|a.key);
-                        self.rail_anchors = Arc::new(anchors);
-                        map.activities.attachments(self.rail_anchors.clone());
-                    }
-                }
+                let mut rail = self.rail_frame(focus, RiderFrame::Draw(pose_time));
                 let lens_clear_on = self.hide_near.is_empty()
                     && self.on_foot_player.is_none()
                     && self.driver_eye.is_none()
@@ -10107,6 +10135,48 @@ mod tests {
         rt.walker_slots.pop();
         rt.retire_publication();
         assert_eq!(rt.published_walker_id(58, 1, placement, current), None);
+    }
+
+    #[test]
+    fn locked_riders_ignore_the_previous_world_until_the_replacement_arrives() {
+        use eo_sim::activities::{Attachment, Pose};
+        let mut rt = make_rt(true, false);
+        let map = Arc::new(eo_sim::navigation::WalkMap::default());
+        rt.walk_map = Some(map.clone());
+        rt.sim_time = 17.5;
+        rt.rail_anchors = Arc::new(vec![Attachment {
+            key: 37, feet: [1., 0., 2.], rotation: [0., 0., 0., 1.],
+            speed: 0., pose: Pose::Wait, lighting: 1.,
+        }]);
+        map.activities.attachments(rt.rail_anchors.clone());
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let riders = || {
+            let mut visits = RemoteVisits::new(&paths, map.clone()).unwrap();
+            let mut frame = eo_sim::world::Frame::default();
+            frame.regions.push(Default::default());
+            visits.append(&mut frame, [0., 0.], 12.);
+            frame.regions[0].activities.iter().filter(|(_, action)| action.moving == Some(37)).count()
+        };
+        let _ = rt.rail_frame([0.; 3], RiderFrame::Warmup);
+        assert_eq!(riders(), 1, "unlocked warm-up left the live rider in place");
+        rt.lock_capture_feed(Some(std::time::Duration::from_secs(5)));
+        assert_eq!(rt.rider_time(RiderFrame::Warmup), Some(WARMUP_STEPS as f64 * eo_sim::consts::FIXED_STEP_S));
+        // A replacement with no train must also retire the old catalog entry.
+        let _ = rt.rail_frame([0.; 3], RiderFrame::Warmup);
+        assert!(rt.rail_anchors.is_empty());
+        assert_eq!(riders(), 0);
+        rt.sim_rx = Some(std::sync::mpsc::channel().1);
+        assert_eq!(rt.rider_time(RiderFrame::Draw(rt.sim_time)), None);
+        rt.rail_view_time = Some(22.);
+        assert_eq!(rt.rider_time(RiderFrame::Warmup), Some(22.));
+        assert_eq!(rt.rider_time(RiderFrame::Draw(rt.sim_time)), None);
+        rt.sim_rx = None;
+        assert_eq!(rt.rider_time(RiderFrame::Draw(11.)), Some(22.));
+        rt.rail_view_time = None;
+        assert_eq!(rt.rider_time(RiderFrame::Draw(11.)), Some(11.));
+        rt.lock_capture_feed(None);
+        rt.sim_rx = Some(std::sync::mpsc::channel().1);
+        assert_eq!(rt.rider_time(RiderFrame::Draw(17.5)), Some(17.5));
     }
 
     #[test]
