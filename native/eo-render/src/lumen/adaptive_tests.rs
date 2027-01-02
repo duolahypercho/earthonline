@@ -26,7 +26,8 @@ fn run(p: &Play, gi: &RtGi, inputs: &Inputs, frame: u32) -> (Vec<u8>, Option<([u
     let list = gi.fallback_list.as_ref().expect("fallback list");
     let observe = || {
         let mut enc = p.ctx.device.create_command_encoder(&Default::default());
-        let seen = (list.observe_adaptive(&mut enc, &sets.listed), list.observe(&mut enc, &sets.listed, view.half));
+        let window = lumen::adaptive::PlacementWindow::at(frame.into(), None);
+        let seen = (list.observe_adaptive(&mut enc, &sets.listed, window), list.observe(&mut enc, &sets.listed, view.half));
         p.ctx.queue.submit([enc.finish()]);
         seen
     };

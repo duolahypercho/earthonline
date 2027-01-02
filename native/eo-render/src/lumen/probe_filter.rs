@@ -111,21 +111,25 @@ pub(crate) fn for_list(adaptive: bool) -> f32 {
 pub(crate) struct Submission {
     pub waves: bool,
     pub guided_since: Option<u64>,
-    pub adaptive: bool,
+    pub adaptive: Option<super::adaptive::PlacementWindow>,
     pub filtered: u32,
     pub split: bool,
 }
 
 pub fn lumen_probe_sampling_status(gi: Option<&super::super::RtGi>, current_view: bool) -> serde_json::Value {
     use serde_json::json;
-    let (last, plan, placements) = gi.filter(|_| current_view).and_then(|g| {
+    let (last, plan, placements, frame) = gi.filter(|_| current_view).and_then(|g| {
         let state = g.state.lock().unwrap();
         let last = state.last_probes?;
         let plan = last.guided_since.and_then(|first| {
             let atlas = state.targets.as_ref()?.probes.as_ref()?;
             atlas.aim.get()?.as_ref()?.recent.since(first)
         });
-        Some((Some(last), plan, state.stats.adaptive.filter(|_| last.adaptive)))
+        let placements = last.adaptive.and_then(|window| {
+            let list = state.targets.as_ref()?.fallback_list.as_ref()?;
+            list.adaptive.get()?.seen.report(window)
+        });
+        Some((Some(last), plan, placements, Some(state.stats.frames)))
     }).unwrap_or_default();
     let unavailable = if gi.is_some_and(|g| g.lumen_lite_active()) {
         Some("Lumen Lite owns diffuse GI")
@@ -143,7 +147,7 @@ pub fn lumen_probe_sampling_status(gi: Option<&super::super::RtGi>, current_view
     });
     let guided = last.is_some_and(|s| s.guided_since.is_some());
     let waves = last.is_some_and(|s| s.waves);
-    let adaptive = last.is_some_and(|s| s.adaptive);
+    let adaptive = last.is_some_and(|s| s.adaptive.is_some());
     let mode = last.map_or(0, |s| s.filtered);
     let adaptive_reason = if gi.is_some_and(|g| g.lumen_restir_gather_active()) {
         "ReSTIR owns the guarded gather"
@@ -153,13 +157,14 @@ pub fn lumen_probe_sampling_status(gi: Option<&super::super::RtGi>, current_view
         "child probes unavailable"
     };
     json!({
-        "scope":"Latest encoded trace and gather. Ray and placement counts are asynchronous GPU samples.",
+        "scope":"Latest encoded trace and gather. Asynchronous counts identify their source GI frame.",
+        "gi_frame":frame,
         "waves":waves,
         "guided":route(super::aim::requested(), guided,
             if waves { "guided atlas unavailable" } else { "requires ray waves" }),
         "guided_plan":plan,
         "adaptive":route(super::speed::Experiment::adaptive_probes().active(), adaptive, adaptive_reason),
-        "placements":placements.map(|[refused, children]| json!({"refused":refused,"children":children})),
+        "placements":placements,
         "filter":route(requested_mode()>0, mode>0,
             if adaptive { "child probes require the raw atlas" } else { "filter pipeline unavailable" }),
         "filter_mode":mode

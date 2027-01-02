@@ -444,6 +444,7 @@ impl State {
         self.temporal_resp = TemporalResponsiveness::default();
         self.last_history = None;
         self.last_probes = None;
+        self.stats.adaptive = None;
         self.stats.gi_contact_last = false;
     }
 }
@@ -811,8 +812,9 @@ impl RtGi {
     pub fn set_active_size(&self, active: Option<(u32, u32)>) {
         let mut st = self.state.lock().unwrap();
         if st.active_size != active {
-            // Even unguarded guided plans address one active viewport.
+            // Guided plans and child placements address one active viewport.
             st.last_probes = None;
+            st.stats.adaptive = None;
             st.stats.gi_contact_last = false;
             if self.probe_visibility {
                 // Packed donor rows are only comparable within one extent.
@@ -1098,6 +1100,7 @@ impl RtGi {
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
         st.stats.frames += 1;
+        st.stats.adaptive = None;
         st.stats.gi_contact_last = false;
         st.last_history = None;
         let last_probes = st.last_probes.take();
@@ -1355,9 +1358,17 @@ impl RtGi {
                 }
             }
             st.stats.fallback_receivers = split.and_then(|(f, targets)| f.observe(enc, targets, size));
-            st.stats.adaptive = split.and_then(|(f, targets)| f.observe_adaptive(enc, targets));
             st.stats.lit_rays[1] = split.and_then(|(f, targets)| f.observe_hits(enc, targets));
             if trace_probes && integrate {
+                let adaptive = adaptive.then(|| {
+                    let previous = prev.and(last_probes)
+                        .filter(|s| s.waves == waves.is_some() && s.guided_since.is_some() == aimed.is_some())
+                        .and_then(|s| s.adaptive);
+                    lumen::adaptive::PlacementWindow::at(st.stats.frames, previous)
+                });
+                if let (Some((f, targets)), Some(window)) = (split, adaptive) {
+                    st.stats.adaptive = f.observe_adaptive(enc, targets, window);
+                }
                 let filtered = if lp.filtered.is_some() { filter_mode as u32 } else { 0 };
                 let guided_since = aimed.map(|_| {
                     prev.and(last_probes).and_then(|s| s.guided_since).unwrap_or(st.stats.frames)

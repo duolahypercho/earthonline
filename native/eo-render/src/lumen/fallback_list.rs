@@ -175,8 +175,13 @@ impl FallbackList {
 
     /// (`--lumen-adaptive-probes`) a recent frame's refused receivers before
     /// them, and their count. Encode after the pass of `dispatch`.
-    pub fn observe_adaptive(&self, enc: &mut wgpu::CommandEncoder, t: &Targets) -> Option<[u32; 2]> {
-        self.adaptive(t).and_then(|(a, targets, _)| a.observe(enc, targets))
+    pub fn observe_adaptive(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        t: &Targets,
+        window: adaptive::PlacementWindow,
+    ) -> Option<[u32; 2]> {
+        self.adaptive(t).and_then(|(a, targets, _)| a.observe(enc, targets, window))
     }
 
     /// Empty the list. Encode before the pass of `dispatch`.

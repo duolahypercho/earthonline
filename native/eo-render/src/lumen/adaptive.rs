@@ -12,7 +12,7 @@ use super::speed::{self, Experiment};
 use super::waves::{self, ProbeTargets, Shared, pipeline_of};
 use super::wide;
 use crate::rt_scene::RtScene;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use wgpu::util::DeviceExt;
 
@@ -108,13 +108,47 @@ fn buffer_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// What a recent frame did: refused by the uniform grid, adaptive probes.
+/// GI submission numbers for one uninterrupted run on this view.
+#[derive(Clone, Copy)]
+pub(crate) struct PlacementWindow {
+    first: u64,
+    frame: u64,
+}
+
+impl PlacementWindow {
+    pub(crate) fn at(frame: u64, previous: Option<Self>) -> Self {
+        let first = previous.filter(|old| old.frame.checked_add(1) == Some(frame))
+            .map_or(frame, |old| old.first);
+        Self { first, frame }
+    }
+}
+
+/// A mapped result belongs to its atlas. Publish the stamp and both counts
+/// together so a reader cannot combine two callbacks.
 #[derive(Default)]
-struct Seen {
+pub(super) struct Seen {
     pending: AtomicBool,
-    /// Plus one each; zero until the first arrives.
-    counts: [AtomicU64; 2],
+    sample: Mutex<Option<(u64, [u32; 2])>>,
     reads: AtomicU64,
+}
+
+impl Seen {
+    fn publish(&self, frame: u64, bytes: &[u8]) {
+        let counts = std::array::from_fn(|i| {
+            u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().expect("four bytes"))
+        });
+        *self.sample.lock().unwrap_or_else(|e| e.into_inner()) = Some((frame, counts));
+    }
+
+    fn latest(&self, window: PlacementWindow) -> Option<(u64, [u32; 2])> {
+        let sample = *self.sample.lock().unwrap_or_else(|e| e.into_inner());
+        sample.filter(|(frame, _)| (window.first..=window.frame).contains(frame))
+    }
+
+    pub(super) fn report(&self, window: PlacementWindow) -> Option<serde_json::Value> {
+        let (frame, [refused, children]) = self.latest(window)?;
+        Some(serde_json::json!({"gi_frame":frame, "refused":refused, "children":children}))
+    }
 }
 
 pub(crate) struct Adaptive {
@@ -132,7 +166,6 @@ pub(crate) struct Adaptive {
     /// The waves' form of both for more than one row of groups (wide.rs).
     wide: OnceLock<[wgpu::ComputePipeline; 2]>,
     probes: super::Pass,
-    seen: Arc<Seen>,
 }
 
 pub(crate) struct Targets {
@@ -148,6 +181,7 @@ pub(crate) struct Targets {
     place: wgpu::BindGroup,
     count: wgpu::BindGroup,
     readback: wgpu::Buffer,
+    pub(super) seen: Arc<Seen>,
 }
 
 /// A fallback's side of the pass for one of its two forms: where the usual pass
@@ -198,7 +232,7 @@ impl Adaptive {
             &trace, &hit_cache::ADAPTIVE_PROBES, probe_window);
         let pipeline_layouts = [&layouts[0], &layouts[2]].map(|l| shared.pipeline_layout(d, l, "lumen-adaptive-wide"));
         Self { experiment, device: d.clone(), layouts, place, count, resolve, pipeline_layouts,
-            integrate: integrate.to_owned(), wide: OnceLock::new(), probes, seen: Default::default() }
+            integrate: integrate.to_owned(), wide: OnceLock::new(), probes }
     }
 
     /// Make the waves' kernels of two dimensions, once.
@@ -248,7 +282,7 @@ impl Adaptive {
         };
         let place = bind(&self.layouts[0], &[(MARKS, &marks), (FIRST, &first)]);
         let count = bind(&self.layouts[1], &[(MARKS, &marks), (COUNTS, &counts)]);
-        Targets { atlas, waves, marks, first, groups, reset, counts, place, count, readback }
+        Targets { atlas, waves, marks, first, groups, reset, counts, place, count, readback, seen: Default::default() }
     }
 
     /// The fallback's bind groups: `outputs` are the usual pass's per parity,
@@ -337,8 +371,8 @@ impl Adaptive {
 
     /// Read a recent frame's two counts back without waiting: the receivers the
     /// uniform grid refused, and the adaptive probes placed.
-    pub(crate) fn observe(&self, enc: &mut wgpu::CommandEncoder, t: &Targets) -> Option<[u32; 2]> {
-        let seen = &self.seen;
+    pub(crate) fn observe(&self, enc: &mut wgpu::CommandEncoder, t: &Targets, window: PlacementWindow) -> Option<[u32; 2]> {
+        let seen = &t.seen;
         if !seen.pending.swap(true, Ordering::AcqRel) {
             enc.copy_buffer_to_buffer(&t.first, 0, &t.readback, 0, 4);
             enc.copy_buffer_to_buffer(&t.counts, 0, &t.readback, 4, 4);
@@ -346,23 +380,19 @@ impl Adaptive {
             enc.map_buffer_on_submit(&t.readback, wgpu::MapMode::Read, .., move |result| {
                 if result.is_ok() {
                     if let Ok(bytes) = buffer.slice(..).get_mapped_range() {
-                        for (i, c) in bytes.chunks_exact(4).enumerate() {
-                            let value = u32::from_le_bytes(c.try_into().expect("four bytes"));
-                            seen.counts[i].store(u64::from(value) + 1, Ordering::Release);
-                        }
+                        seen.publish(window.frame, &bytes);
                     }
                     buffer.unmap();
                 }
                 seen.pending.store(false, Ordering::Release);
             });
         }
-        let [a, b] = [0, 1].map(|i| seen.counts[i].load(Ordering::Acquire).checked_sub(1).map(|n| n as u32));
+        let (_, counts) = seen.latest(window)?;
         if seen.reads.fetch_add(1, Ordering::Relaxed) % 128 == 1 {
-            if let (Some(a), Some(b)) = (a, b) {
-                eprintln!("lumen adaptive probes: {b} probes for {a} receivers the uniform grid refused");
-            }
+            let [a, b] = counts;
+            eprintln!("lumen adaptive probes: {b} probes for {a} receivers the uniform grid refused");
         }
-        a.zip(b).map(|(a, b)| [a, b])
+        Some(counts)
     }
 
     #[cfg(test)]
@@ -407,6 +437,31 @@ pub(crate) fn pixel(tile: (u32, u32), word: u32, size: (u32, u32)) -> (u32, u32)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lumen_adaptive_placements_stay_on_their_target_and_gi_frame() {
+        let old = Seen::default();
+        let first = PlacementWindow::at(8, None);
+        let next = PlacementWindow::at(9, Some(first));
+        let cut = PlacementWindow::at(10, None);
+        assert!(old.report(first).is_none());
+
+        // A callback may arrive a frame late. Its own frame identifies the counts.
+        old.publish(8, &[0, 1, 0, 0, 7, 0, 0, 0]);
+        assert_eq!(old.report(next), Some(serde_json::json!({
+            "gi_frame": 8, "refused": 256, "children": 7
+        })));
+        assert!(old.report(PlacementWindow::at(9, None)).is_none());
+        assert!(old.report(PlacementWindow::at(10, Some(first))).is_none());
+
+        // The last callback from the old view must not label a post-cut submission.
+        old.publish(9, &[25, 0, 0, 0, 3, 0, 0, 0]);
+        assert!(old.report(cut).is_none());
+        assert!(old.report(first).is_none());
+        old.publish(10, &[0; 8]);
+        assert_eq!(old.latest(cut), Some((10, [0, 0])));
+        assert!(Seen::default().report(cut).is_none(), "a resized atlas starts empty");
+    }
 
     #[test]
     fn lumen_adaptive_probes_are_off_until_named() {
