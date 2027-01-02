@@ -60,6 +60,7 @@ fn rdi_fresh_draw(s: RdiSurface, count: u32) -> DiReservoir {
     let n = select(count, rdi_light_count(), overflow);
     var free = vec3<f32>(0.0);
     // rdi:support var changed = false;
+    // rdi:support var contributors = 0u;
     var lead = 0u;
     var peak = 0.0;
     var second = RDI_NO_RANK;
@@ -73,6 +74,7 @@ fn rdi_fresh_draw(s: RdiSurface, count: u32) -> DiReservoir {
         let y = lk_luma(e);
         // The visibility fraction includes every emitter in free, even
         // when this frame's residual ray happens to pick a different lamp.
+        // rdi:support contributors += u32(y > 0.);
         // rdi:support if (y > 0. && !rdi_rank_history_matches(rank)) { changed = true; }
         free += e;
         sum += y;
@@ -91,7 +93,10 @@ fn rdi_fresh_draw(s: RdiSurface, count: u32) -> DiReservoir {
         if (!overflow) { rdi_each[k] = y; }
     }
     if (peak <= 0.0) { return rdi_empty_reservoir(); }
-    // rdi:support rdi_frame_support = vec4f(rdi_stored_free(free), select(0., 1., changed));
+    // The leading rays and one residual cover two lamps, or four in top mode.
+    // A weighted pick beyond that limit represents several colours.
+    // rdi:support let sampled = contributors > select(2u, 4u, rdi_top());
+    // rdi:support rdi_frame_support = vec4f(rdi_stored_free(free), f32(u32(changed) | (u32(sampled) << 1u)));
     let rest = max(sum - peak - second_y - third_y, 0.0);
     let at = rdi_pick_u * rest;
     var pick = RDI_INVALID_LIGHT;
@@ -227,7 +232,12 @@ fn restir_shade_ratio(@builtin(global_invocation_id) gid: vec3<u32>) {
             // Free RGB remains the support key for the next frame. Preserve
             // the actual visible mixture after carry has consumed the old bank.
             if (rdi_multiple(r)) {
-                textureStore(rdi_history_out, hp, vec4f(rdi_stored_free(got), share));
+                let sampled = textureLoad(rdi_support, hp, 0).a >= 2.;
+                // A residual drawn from several lamps estimates brightness.
+                // Its colour cannot stand in for the untraced contributors.
+                let visible = select(vec4f(rdi_stored_free(got), share),
+                                     vec4f(out.rgb, 1.), sampled || share >= 1.);
+                textureStore(rdi_history_out, hp, visible);
             }
         }
     }
@@ -269,9 +279,9 @@ fn restir_history_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
     var left = 0.0;
     var previous_uv = vec2<f32>(0.0);
     // Initial used this frame's not-yet-blended history bank as scratch.
-    // A nonzero alpha flags a changed contributor, including equal-power replacements.
+    // The low bit flags a changed contributor, including equal-power replacements.
     let support = textureLoad(rdi_support, hp, 0);
-    if (rdi.cam_pos_valid.w >= 0.5 && rdi.params.w != 0u && support.a == 0.) {
+    if (rdi.cam_pos_valid.w >= 0.5 && rdi.params.w != 0u && (u32(support.a) & 1u) == 0u) {
         let surf = rdi_load_surface(hp);
         let clip = rdi.prev_vp * vec4<f32>(surf.world, 1.0);
         if (surf.valid && clip.w > 1e-4) {
@@ -420,7 +430,9 @@ fn restir_history_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         // that reached this receiver. A blocked red light must not turn
         // a visible blue light purple. Never exceed local channel support.
         let lit = textureLoad(rdi_support, hp, 0);
-        if (lit.a > 0.) {
+        if (lit.a == 0.) {
+            rgb = vec3f(0.);
+        } else if (lit.a < 1.) {
             rgb = min(free, lit.rgb * (filtered / lit.a));
         }
     }

@@ -168,6 +168,7 @@ fn check_support(with_history: bool, three_lamps: bool) {
         ("blue clear", &only_blue, [0.; 2], 1, [2.; 2]),
         ("red clear", &only_red, [0.; 2], 1, [1.; 2]),
         ("red clear", &only_red, [0.; 2], 1, [2.; 2]),
+        ("blocked pair edge", &overlaps, [0., 3.], 1, [1.; 2]),
     ]);
     if !with_history {
         // In the fresh control use the same lamp, surface depth and normals.
@@ -303,7 +304,7 @@ fn check_support(with_history: bool, three_lamps: bool) {
             );
         }
         let mut shade = vec![be(1, picks.as_entire_binding()), be(7, T(&raw))];
-        if with_history { shade.push(be(9, T(&kept[prev]))); }
+        if with_history { shade.extend([be(9, T(&kept[prev])), be(11, T(&kept[cur]))]); }
         run(2, &shade);
         if with_history {
             run(4, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(8, T(&carried)), be(9, T(&kept[cur]))]);
@@ -395,6 +396,20 @@ fn check_support(with_history: bool, three_lamps: bool) {
                 continue;
             }
             let age = expected[x % 2];
+            if name == "blocked pair edge" {
+                let tap = &audit["samples"][x % 2];
+                let lamps = tap["sources"].as_array().unwrap();
+                assert_eq!(lamps.len(), 2);
+                assert!(lamps.iter().all(|s| s["centre_visible"] == (x % 2 == 1)));
+                assert_eq!(history[2], age, "{name} x={x}");
+                assert!(free[0] > 0. && free[2] > 0.);
+                if x % 2 == 0 {
+                    assert_eq!(resolved, [0., 0., 0., 1.], "{name} x={x}");
+                } else {
+                    assert!(resolved[0] > 0. && resolved[2] > 0., "{name} x={x}");
+                }
+                continue;
+            }
             if matches!(name, "blue clear" | "red clear") {
                 let lit = if name == "blue clear" { 2 } else { 0 };
                 let sample = &audit["samples"][x % 2];

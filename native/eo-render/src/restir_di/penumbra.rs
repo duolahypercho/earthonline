@@ -225,7 +225,7 @@ impl Penumbra {
         let bgl_initial_history = layout_of("lamp-history-initial", &[write_picks, surface, write(9)]);
         let bgl_carry = layout_of("lamp-history-carry", &[picks, read(3), read(4), read(6), read(8), write(9), read(11)]);
         let bgl_blend = layout_of("lamp-history-blend", &[read(3), read(6), read(8), write(9)]);
-        let bgl_shade = layout_of("lamp-history-visible", &[picks, write(7), write(9)]);
+        let bgl_shade = layout_of("lamp-history-visible", &[picks, write(7), write(9), read(11)]);
         let bgl_resolve = layout_of("lamp-history-resolve", &[read(3), read(6), write(7), read(8), read(11)]);
         let module = |mode: Mode| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -325,7 +325,7 @@ impl Penumbra {
             // After carry the prior bank is dead until next frame's initial
             // pass. Preserve the visible spectrum there without another target.
             shade: [0, 1].map(|p: usize| group(&self.bgl_shade, &[
-                (7, &targets._rad_raw), (9, &kept[1 - p]),
+                (7, &targets._rad_raw), (9, &kept[1 - p]), (11, &kept[p]),
             ], Some(1))),
             resolve: [0, 1].map(|p: usize| group(&self.bgl_resolve, &[
                 (3, &targets._surf[p]), (6, &targets._rad_raw), (7, &targets.rad_out),
