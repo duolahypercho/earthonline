@@ -111,7 +111,7 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
     ("GPU passes", &[]),
     ("Sessions", &[]),
     ("History", &["Undo", "Redo"]),
-    ("Logs", &[]),
+    ("Logs", crate::devlog::CONTROLS),
     ("Technology", &[]),
     ("Renderer", launch::PAGE),
     ("Lumen coverage", &[]),
@@ -125,6 +125,7 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
 struct RowIntent {
     revision: u64,
     staged_generation: u64,
+    log_generation: Option<u64>,
     selection: Option<String>,
     library: Option<(usize, i32, std::path::PathBuf)>,
     prefix: usize,
@@ -155,6 +156,7 @@ pub(super) struct Drawer {
     check_step: usize,
     look: LookReturn,
     pub(super) launch: launch::Launch,
+    pub(super) logs: crate::devlog::LogView,
     /// The `.glb` chosen for "Import car".
     pub car_file: Option<std::path::PathBuf>,
 }
@@ -249,6 +251,7 @@ impl Drawer {
 
     fn after_edit(&mut self, target: &str, field: String, closed: bool) {
         if field == "panel" {
+            self.logs.dismiss();
             self.row = 0;
             // A pending pointer belongs to the page that was actually drawn.
             self.pointer.clear();
@@ -285,6 +288,7 @@ impl Drawer {
     }
 
     pub(super) fn cancel_input(&mut self) {
+        self.logs.dismiss();
         self.look = LookReturn::None;
         self.keys.clear();
         self.pointer.clear();
@@ -305,6 +309,7 @@ impl Drawer {
         RowIntent {
             revision: scene.edit_revision,
             staged_generation: self.launch.generation,
+            log_generation: (name == "Logs").then(|| self.logs.generation()),
             selection,
             library: (name == "Create").then(|| (self.category, self.distance, self.car_file.clone().unwrap_or_default())),
             prefix: self.prefix,
@@ -397,7 +402,10 @@ fn live_pose_label(obj: &editor::Object, status: &Value) -> &'static str {
 fn is_button(target: &str) -> bool {
     matches!(
         target,
-        "Place light"
+        "Logging"
+            | "Log view"
+            | "Clear buffer"
+            | "Place light"
             | "Delete light"
             | "Spawn"
             | "Duplicate"
@@ -545,6 +553,7 @@ impl Session {
                         self.drawer.message = Some(reason.into());
                         continue;
                     }
+                    if index != self.drawer.row { self.drawer.logs.dismiss(); }
                     if index >= self.page_len(page) {
                         if index < self.rows(page).len() { self.drawer.row = index; }
                         continue;
@@ -608,6 +617,9 @@ impl Session {
     ) -> Result<()> {
         use KeyCode::*;
         let page = self.drawer.page(&self.scene);
+        if key != Enter {
+            self.drawer.logs.dismiss();
+        }
         let idx = page.unwrap_or_default();
         let diff = if matches!(key, PageUp | ArrowLeft | ArrowUp) {
             -1
@@ -642,6 +654,10 @@ impl Session {
                 )?;
                 editor::send(look, &patch);
                 return Ok(());
+            }
+            _ if PAGES[idx].0 == "Logs" => {
+                let displayed = d.displayed.as_ref().and_then(|intent| intent.log_generation);
+                return self.drawer.logs.edit(target, diff, displayed);
             }
             _ if PAGES[idx].0 == "Renderer" => {
                 return self.drawer.launch.edit(&self.dir, self.drawer.row, diff, key == Enter);
@@ -887,6 +903,7 @@ impl Session {
                 .unwrap_or_else(|| "—".into())
         };
         let mut rows = match PAGES[idx].0 {
+            "Logs" => return d.logs.rows(),
             "Technology" => self.diagnostics.features(),
             "Renderer" => return self.drawer.launch.rows(),
             "Lumen coverage" => return self.coverage.rows(),
@@ -1024,14 +1041,6 @@ impl Session {
                     ).note(&format!("{} · {}", self.work.assignments(actor), actor)));
                 }
             }
-            "Logs" => {
-                for e in eo_render::devlog::recent(30).1.iter().rev() {
-                    rows.push(
-                        PhotoRow::new(e.level.as_str(), e.tag.to_string(), None)
-                            .note(&e.message.chars().take(240).collect::<String>()),
-                    );
-                }
-            }
             _ => {}
         }
         if rows.is_empty() {
@@ -1073,15 +1082,16 @@ impl eo_ui::photo::EditorProject for Session {
         }
         self.drawer.displayed = Some(self.drawer.intent(&self.scene, &self.properties, idx));
         let rows = self.rows(idx);
-        if PAGES[idx].0 == "Objects" && self.drawer.row >= rows.len() {
+        if matches!(PAGES[idx].0, "Objects" | "Logs") && self.drawer.row >= rows.len() {
             self.drawer.row = 0;
         }
         let d = &self.drawer;
         PhotoPanel::editor(
-            PAGES.iter().map(|(title, _)| *title),
+            editor_tabs(),
             idx, rows, d.row,
             self.diagnostics.summary(&self.stats, self.scene.version),
             d.message.clone().or_else(|| match PAGES[idx].0 {
+                "Logs" => d.logs.notice.map(str::to_owned),
                 "Tasks" | "Activity" | "Sessions" => self.work.warning(),
                 _ => None,
             }),
@@ -1201,6 +1211,34 @@ mod tests {
         close(&mut drawer);
         assert!(!drawer.take_look_return(true));
         assert!(!drawer.take_look_return(false));
+    }
+
+    #[test]
+    fn editor_logs_only_confirm_a_displayed_action_and_cancel_on_focus_loss() {
+        let mut drawer = Drawer::new();
+        let scene = Scene::new("view".into());
+        let fields = properties::Properties::default();
+        let logs = page("Logs");
+        assert!(!drawer.key(false, KeyCode::F9, false));
+        assert!(!drawer.key(true, KeyCode::F9, false));
+        assert!(!drawer.key(false, KeyCode::Enter, false));
+        assert!(drawer.key(true, KeyCode::Enter, true));
+        assert!(!drawer.has_input());
+        for button in ["Logging", "Log view", "Clear buffer"] {
+            assert!(is_button(button));
+            assert!(confirms(button, KeyCode::Enter));
+            assert!(!confirms(button, KeyCode::ArrowLeft));
+            assert!(!confirms(button, KeyCode::ArrowRight));
+        }
+        let shown = drawer.intent(&scene, &fields, logs);
+        drawer.logs.edit("Clear buffer", 1, shown.log_generation).unwrap();
+        let armed = drawer.intent(&scene, &fields, logs);
+        assert_ne!(shown, armed);
+        assert!(drawer.logs.edit("Clear buffer", 1, shown.log_generation).is_err());
+        drawer.cancel_input();
+        assert_ne!(armed, drawer.intent(&scene, &fields, logs));
+        assert!(drawer.logs.edit("Clear buffer", 1, armed.log_generation).is_err());
+        assert!(drawer.logs.notice.is_none());
     }
 
     #[test]

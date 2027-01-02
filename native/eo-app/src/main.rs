@@ -82,7 +82,7 @@ mod models;
 mod net; // net
 mod photo; // photo mode (--play, --connect; `--no-photo-mode`, `--no-dof`)
 mod diagnostics;
-mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F9 / UI toggle)
+mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F2 Logs)
 mod perf_log; // structured, tagged perf debugging logs (`--perf-log` / `EO_PERF_LOG`)
 mod planet;
 mod fly; // fly mode (--play, O; `--no-fly-mode`)
@@ -2593,10 +2593,10 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-lamps          Dynamic vehicle lamp lights (Metal shader compiler caution with --tunnels)\n\
     --car-wet            Wet street car reflection cuts (Metal shader compiler caution with --tunnels)\n\
   Diagnostics & DevLogs:\n\
-    --devlogs [PATH]     Enable DevLogs mode (all debug channels + [PERF:*] + live F9 HUD drawer; optional log file)\n\
+    --devlogs [PATH]     Enable DevLogs (stderr, F2 Logs and optional file)\n\
     --no-devlogs         Disable DevLogs mode (overrides EO_DEVLOGS and saved settings)\n\
-    --devlogs-hud        Show the DevLogs drawer when logging is enabled (default)\n\
-    --no-devlogs-hud     Hide the DevLogs drawer while retaining logging and live log access\n\
+    --devlogs-hud        Show events in F2 Logs and its UI capture (default)\n\
+    --no-devlogs-hud     Hide events in F2 Logs while retaining logging and live log access\n\
     --devlogs-filter CSV Filter DevLogs channels (all, perf, gpu, stream, assets, world, sim, ui, audio, net, app; -name excludes)\n\
     --perf-log [PATH]    Enable tagged [PERF:*] performance logs only (optional log file)\n\
     --perf-tags CSV      Filter [PERF:*] tags (config, shader, window, gpu, cpu, draws, hitch, sync)\n\

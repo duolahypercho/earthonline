@@ -137,7 +137,7 @@ pub struct FrameGuard {
 
 /// Live per-window performance logger (GPU timestamp ring + CPU phases + hitches + draws).
 /// Zero-cost when `--perf-log` / `EO_PERF_LOG` / `--devlogs` and Dynamic Resolution are disabled,
-/// automatically activates/deactivates when DevLogs Mode or DRS is toggled live (`F9` / Settings).
+/// automatically activates/deactivates when DevLogs or DRS is toggled live.
 pub struct LivePerfTracker {
     device: wgpu::Device,
     queue: wgpu::Queue,

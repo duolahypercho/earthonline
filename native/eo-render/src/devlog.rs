@@ -1,13 +1,13 @@
-//! Unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS=1` / in-game `F9` / UI toggle).
+//! Unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS=1` / F2 Logs).
 //!
 //! Zero-overhead when disabled (one relaxed atomic load; no string formatting
 //! or allocations). When enabled, captures all engine debug messages across
-//! subsystems into a live ring buffer (for the in-game DevLogs HUD drawer),
+//! subsystems into a live ring buffer for the editor and live readers,
 //! mirrors them to `stderr`, and optionally appends/flushes them to a log file.
 //!
 //! Turning DevLogs mode on also activates [`crate::perf_log`] (all 8 `[PERF:*]`
 //! tags, 10 ms hitch threshold by default) and mirrors every `[PERF:*]` line
-//! into the same chronological stream and HUD drawer.
+//! into the same chronological stream.
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -20,7 +20,7 @@ use std::time::Instant;
 use crate::perf_log;
 
 /// Maximum number of recent entries retained in the in-memory ring buffer for
-/// the live HUD drawer.
+/// the live editor.
 pub const RING_CAPACITY: usize = 256;
 
 /// Severity level for a DevLog entry.
@@ -278,7 +278,7 @@ fn open_file(path: &Path) {
     }
 }
 
-/// Enable or disable DevLogs mode live (used by CLI startup, `F9`, and UI Settings).
+/// Enable or disable DevLogs mode live from the editor or launch settings.
 pub fn set_enabled(on: bool) {
     let _ = start_time();
     let was = ENABLED.swap(on, Ordering::SeqCst);
@@ -292,7 +292,7 @@ pub fn set_enabled(on: bool) {
         }
         if !was {
             let filter = filter_summary();
-            let dst = log_path().map(|p| p.display().to_string()).unwrap_or_else(|| "stderr+hud".into());
+            let dst = log_path().map(|p| p.display().to_string()).unwrap_or_else(|| "stderr+ring".into());
             emit(Channel::App, Level::Info, &format!("devlogs ON filter={filter} out={dst}"));
         }
     } else {
@@ -323,7 +323,7 @@ pub fn toggle() -> bool {
     next
 }
 
-/// Clear all entries from the in-memory HUD ring buffer.
+/// Clear all entries from the shared in-memory ring buffer.
 pub fn clear() {
     if let Ok(mut s) = state().lock() {
         s.ring.clear();
@@ -335,8 +335,8 @@ pub fn clear() {
 ///
 /// `EO_DEVLOGS` values:
 /// - unset / `0` / `false` / `off` / `no`: disabled
-/// - `1` / `true` / `on` / `yes` / `stderr`: enabled (stderr + HUD drawer)
-/// - any other non-empty string: enabled and appended to that file path (plus stderr + HUD)
+/// - `1` / `true` / `on` / `yes` / `stderr`: enabled (stderr + ring)
+/// - any other non-empty string: enabled and appended to that file path (plus stderr + ring)
 pub fn init_from_env() {
     let output = crate::perf_log::LogOutput::from_env("EO_DEVLOGS");
     if !output.enabled {

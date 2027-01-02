@@ -3019,7 +3019,7 @@
     "owner": "eo-render",
     "decision": "optional",
     "condition": "",
-    "reason": "The player can open the diagnostic drawer and route selected events to its log.",
+    "reason": "The engine editor can enable shared diagnostics and display selected events.",
     "test": "native/eo-render/src/devlog.rs#ring_buffer_mirror_and_live_toggle"
   },
   {
@@ -3039,8 +3039,8 @@
     "owner": "eo-app",
     "decision": "optional",
     "condition": "",
-    "reason": "The log drawer can be hidden while diagnostics continue.",
-    "test": "native/eo-app/src/devlog.rs#drawer_switches_are_independent_and_last_wins"
+    "reason": "The editor can hide log entries while diagnostics continue.",
+    "test": "native/eo-app/src/devlog.rs#editor_log_visibility_is_independent_and_last_switch_wins"
   },
   {
     "features": [

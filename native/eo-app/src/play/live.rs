@@ -39,6 +39,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc;
 use std::time::{Instant, SystemTime};
 
+pub(super) fn editor_tabs() -> impl Iterator<Item = &'static str> {
+    PAGES.iter().map(|(name, _)| *name)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
@@ -919,6 +923,7 @@ impl Session {
                     }
                 };
                 if patch.contains_key("panel") {
+                    self.drawer.logs.dismiss();
                     self.drawer.row = 0;
                 }
                 editor::send(&mut renderer.look, &patch);

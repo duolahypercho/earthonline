@@ -115,7 +115,7 @@ pub mod city_solid; // (`--city-depth-first`)
 pub mod rest_order; // (`--rest-far-last`)
 pub mod prop_kinds; // (measuring only) one kind of plant left out of the picture or of the shadow maps
 pub mod cc0_decals; // street wear decals
-pub mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F9 / UI toggle)
+pub mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F2 Logs)
 pub mod drs; // (`--dynamic-res`) zero-allocation closed-loop dynamic resolution controller
 pub mod facade; // facade
 pub mod far_box; // the far box's facade

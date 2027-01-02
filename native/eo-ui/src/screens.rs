@@ -7,7 +7,7 @@ use crate::map::{MapView, StreetIndex};
 use crate::settings::{self, PlayerSettingsTab, Settings, StartupSnapshot};
 use crate::text::{Stack, TextStyle};
 use crate::theme::{self, Bezier, Color, Len, Viewport, ds, hud, pause, rgba, title};
-use crate::{Action, DevLogLevel, DevLogsHud, Hit, HudMemory, HudMode, HudState, Loading, NameTag, PauseTab, Screen, TitleView, WeaponKind};
+use crate::{Action, Hit, HudMemory, HudMode, HudState, Loading, NameTag, PauseTab, Screen, TitleView, WeaponKind};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt::Write as _;
 
@@ -82,7 +82,6 @@ pub(crate) struct Ctx<'a> {
     pub tags: &'a [NameTag],
     pub avoid: &'a [[f32; 4]],
     pub chrome: bool,
-    pub devlogs: &'a DevLogsHud,
 }
 
 impl Ctx<'_> {
@@ -1318,16 +1317,6 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 desc: "Overlays a quiet real-time frame rate counter in the corner of the viewport.",
                 live: true,
             },
-            SettingRow {
-                label: "DevLogs Mode",
-                value: if pl.devlogs { "ON".into() } else { "OFF".into() },
-                kind: RowKind::Toggle,
-                action: Action::PlayerToggle("devlogs"),
-                frac: None,
-                toggle_on: pl.devlogs,
-                desc: "Streams all engine debug logs (perf, GPU, streaming, assets, sim, UI) and displays a live log drawer [F9].",
-                live: true,
-            },
         ],
     }
 }
@@ -1707,16 +1696,15 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
             p.text(ix, hb2, "Active HUD Modules", sec_hdr, ds::ACCENT);
             iy += 20.0;
             let pl = &c.settings.player;
-            let modules: [(&str, &str, bool); 6] = [
+            let modules: [(&str, &str, bool); 5] = [
                 (if c.context_hud { "Walking map" } else { "Minimap" }, if !pl.show_minimap { "Hidden" } else if c.context_hud { "On route" } else { "Visible" }, pl.show_minimap),
                 if c.context_hud { ("Clock", "Pause", true) } else { ("Compass", if pl.show_compass { "Visible" } else { "Hidden" }, pl.show_compass) },
                 ("Speedometer", if pl.speed_mph { "MPH" } else { "KM/H" }, true),
                 ("Key Prompts", if pl.show_prompts { "Enabled" } else { "Hidden" }, pl.show_prompts),
                 ("Perf Readout", pl.perf_readout_label(), pl.perf_readout != "off"),
-                ("DevLogs Mode", if pl.devlogs { "Active" } else { "Off" }, pl.devlogs),
             ];
             let half_w = (iw - 14.0) * 0.5;
-            let show_rows = if lower_limit - iy >= 104.0 { 6 } else { 4 };
+            let show_rows = if lower_limit - iy >= 104.0 { modules.len() } else { 4 };
             let step = if lower_limit - iy > 116.0 { 32.0 } else { 29.0 };
             let l_st = st(Stack::Pause, 400, 11.5);
             let v_st = st(Stack::Pause, 500, 11.5);
@@ -3439,154 +3427,6 @@ fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
     p.text(left + (kw - kt) * 0.5, kb, key, ks, ink);
     let pb = p.text.baseline(ps, top + (h - ps.size * 1.1) * 0.5, 1.1);
     p.text_shadowed(keycap.right() + gap, pb, text, ps, white, 0.95);
-}
-
-// ---------------------------------------------------------------------------
-// 5. Live DevLogs Drawer Overlay (`--devlogs` / `EO_DEVLOGS=1` / `F9`)
-// ---------------------------------------------------------------------------
-
-fn devlog_tag_color(tag: &str, level: DevLogLevel) -> Color {
-    match level {
-        DevLogLevel::Error => theme::hex(0xf26c5c),
-        DevLogLevel::Warn => ds::ACCENT_BRIGHT,
-        _ => {
-            if tag.starts_with("PERF:GPU") || tag.starts_with("PERF:CPU") || tag.starts_with("PERF:DRAWS") {
-                theme::hex(0x6ad6ad)
-            } else if tag.starts_with("PERF:SHADER") || tag.starts_with("PERF:CONFIG") || tag.starts_with("PERF:WINDOW") {
-                theme::hex(0x7bb4f0)
-            } else if tag.starts_with("DEV:STREAM") || tag.starts_with("DEV:ASSETS") {
-                theme::hex(0xe6c36c)
-            } else if tag.starts_with("DEV:GPU") {
-                theme::hex(0x88c8f5)
-            } else if tag.starts_with("DEV:SIM") || tag.starts_with("DEV:WORLD") {
-                theme::hex(0xb8e0a4)
-            } else {
-                theme::hex(0xc8d4e3)
-            }
-        }
-    }
-}
-
-/// Top-left translucent developer log drawer rendered when DevLogs mode is active.
-pub(crate) fn devlogs_overlay(p: &mut Painter, c: &mut Ctx) {
-    let dl = c.devlogs;
-    if !dl.visible {
-        return;
-    }
-    let vp = c.vp;
-    let ex = c.len(Len::Clamp(theme::px(14.0), theme::vw(1.4), theme::px(24.0)));
-    let ey = c.len(Len::Clamp(theme::px(14.0), theme::vh(1.8), theme::px(24.0)));
-    // Sit cleanly beneath the top-center compass ribbon when HUD chrome is shown so long lines stay wide and never collide.
-    let top_y = if c.screen == Screen::Hud && c.chrome && !c.context_hud && c.settings.player.show_compass {
-        ey + 78.0
-    } else {
-        ey
-    };
-    let panel_w = c.len(Len::Clamp(theme::px(420.0), theme::vw(46.0), theme::px(820.0))).min((vp.w - 2.0 * ex).max(260.0));
-    let pad = 10.0f32;
-    let hdr_h = 26.0f32;
-    let has_out = !dl.output.is_empty();
-    let sub_h = if has_out { 15.0 } else { 0.0 };
-    let line_h = 15.0f32;
-
-    // Leave room at the bottom for the minimap when in HUD mode.
-    let map_h = if eo_data::drive_next::on("car-hud") { car_gauge::size(vp) } else { hud_map_size(vp).1 };
-    let bottom_guard = if c.screen == Screen::Hud && c.chrome && c.minimap {
-        map_h + ey + 34.0
-    } else {
-        ey + 18.0
-    };
-    let max_panel_h = (vp.h - top_y - bottom_guard).max(120.0);
-    let max_lines = (((max_panel_h - hdr_h - sub_h - pad * 2.0) / line_h).floor() as usize).clamp(4, 22);
-    let shown = dl.lines.len().min(max_lines);
-    let body_rows = shown.max(1);
-    let panel_h = (hdr_h + sub_h + pad * 2.0 + body_rows as f32 * line_h).min(max_panel_h);
-
-    let panel = Rect::new(ex, top_y, panel_w, panel_h);
-    p.shadow(panel, 10.0, 6.0, 18.0, rgba(2, 4, 8, 0.52));
-    p.rrect(panel, 10.0, rgba(9, 13, 20, 0.84));
-    p.rrect_stroke(panel, 10.0, 1.0, rgba(255, 255, 255, 0.16));
-
-    // Header bar
-    let hdr_y = panel.y + pad * 0.6;
-    p.ellipse(panel.x + pad + 4.0, hdr_y + 9.0, 3.8, 3.8, 0.0, ds::LIVE);
-    let title_st = st(Stack::HudMono, 700, 11.5).tracking(0.06);
-    let meta_st = st(Stack::HudMono, 400, 10.5);
-    let hint_st = st(Stack::HudMono, 500, 10.0);
-    let tb = p.text.baseline(title_st, hdr_y + 2.0, 1.15);
-    let mut hx = panel.x + pad + 13.0;
-    hx += p.text(hx, tb, "DEVLOGS", title_st, theme::hex(0xf6f4ef)) + 10.0;
-
-    c.fmt.clear();
-    let filter = if dl.filter.is_empty() { "ALL" } else { dl.filter.as_str() };
-    let _ = write!(c.fmt, "filter={filter}  msgs={}", dl.total);
-    let meta = std::mem::take(c.fmt);
-    let mb = p.text.baseline(meta_st, hdr_y + 2.5, 1.15);
-    p.text(hx, mb, &meta, meta_st, rgba(176, 190, 208, 0.85));
-    *c.fmt = meta;
-
-    let hint = "[F9] Hide  [Shift+F9] Clear";
-    let hw = p.text_width(hint, hint_st);
-    let hb = p.text.baseline(hint_st, hdr_y + 3.0, 1.15);
-    p.text(panel.right() - pad - hw, hb, hint, hint_st, rgba(162, 176, 194, 0.72));
-
-    let mut sep_y = panel.y + hdr_h;
-    if has_out {
-        let out_st = st(Stack::HudMono, 400, 9.5);
-        let ob = p.text.baseline(out_st, sep_y, 1.15);
-        p.set_scissor(Some(Rect::new(panel.x + pad, sep_y - 1.0, panel_w - pad * 2.0, sub_h + 2.0)), [vp.w, vp.h]);
-        p.text(panel.x + pad, ob, &dl.output, out_st, rgba(154, 170, 190, 0.72));
-        p.set_scissor(None, [vp.w, vp.h]);
-        sep_y += sub_h;
-    }
-    p.rect(Rect::new(panel.x + pad, sep_y + 1.0, panel_w - pad * 2.0, 1.0), rgba(255, 255, 255, 0.10));
-
-    // Clipped log body
-    let body_top = sep_y + 6.0;
-    let body_rect = Rect::new(panel.x + pad, body_top, panel_w - pad * 2.0, (panel.bottom() - pad - body_top).max(line_h));
-    p.set_scissor(Some(body_rect), [vp.w, vp.h]);
-
-    let ts_st = st(Stack::HudMono, 400, 10.5);
-    let tag_st = st(Stack::HudMono, 600, 10.5);
-    let msg_st = st(Stack::HudMono, 400, 10.5);
-
-    if dl.lines.is_empty() {
-        let b = p.text.baseline(msg_st, body_top, 1.18);
-        p.text(body_rect.x, b, "DevLogs active \u{2014} waiting for debug events...", msg_st, rgba(164, 178, 196, 0.72));
-    } else {
-        let skip = dl.lines.len().saturating_sub(max_lines);
-        for (i, line) in dl.lines.iter().skip(skip).enumerate() {
-            let y = body_top + i as f32 * line_h;
-            if y + line_h > body_rect.bottom() + 2.0 {
-                break;
-            }
-            let b = p.text.baseline(msg_st, y, 1.18);
-            let mut lx = body_rect.x;
-
-            c.fmt.clear();
-            let _ = write!(c.fmt, "+{:6.1}s ", line.time_s);
-            let ts_str = std::mem::take(c.fmt);
-            lx += p.text(lx, b, &ts_str, ts_st, rgba(132, 146, 166, 0.78));
-            *c.fmt = ts_str;
-
-            c.fmt.clear();
-            let _ = write!(c.fmt, "[{}] ", line.tag);
-            let tag_str = std::mem::take(c.fmt);
-            let tag_col = devlog_tag_color(&line.tag, line.level);
-            lx += p.text(lx, b, &tag_str, tag_st, tag_col);
-            *c.fmt = tag_str;
-
-            let msg_col = match line.level {
-                DevLogLevel::Error => theme::hex(0xffa094),
-                DevLogLevel::Warn => theme::hex(0xf4d394),
-                DevLogLevel::Debug => rgba(176, 190, 206, 0.84),
-                DevLogLevel::Info => rgba(232, 238, 245, 0.92),
-            };
-            p.text(lx, b, &line.message, msg_st, msg_col);
-        }
-    }
-
-    p.set_scissor(None, [vp.w, vp.h]);
 }
 
 #[cfg(test)]

@@ -51,6 +51,7 @@ impl Options {
     fn from_env() -> Self {
         Self {
             dev: LogOutput::from_env("EO_DEVLOGS"),
+            override_dev: std::env::var_os("EO_DEVLOGS").is_some(),
             filter: std::env::var("EO_DEVLOGS_FILTER").ok(),
             perf: LogOutput::from_env("EO_PERF_LOG"),
             tags: std::env::var("EO_PERF_TAGS").ok(),
@@ -91,8 +92,8 @@ impl Options {
                 _ => {}
             }
         }
-        // The drawer can also start the performance logger. An explicit
-        // disable applies to that channel even if the drawer opens later.
+        // DevLogs can also start the performance logger. An explicit
+        // disable applies to that channel even if the editor enables logging later.
         if self.perf_off || self.tags.as_deref().is_some_and(|s| Tag::parse_mask(s) == 0) {
             self.perf.enabled = false;
             self.filter.get_or_insert_with(String::new).push_str(",-perf");
@@ -120,7 +121,7 @@ impl Options {
         }
         devlog::start(raw, &self.dev, self.filter.as_deref(), self.override_dev);
         if !self.perf.enabled && self.mirrors_perf() && (self.hitch_ms.is_some() || self.interval_ms.is_some()) {
-            // Retain the drawer's ownership of this logger on a live toggle.
+            // Retain DevLogs' ownership of this logger on a live toggle.
             perf_log::configure(true, None, None, self.hitch_ms, self.interval_ms);
         }
         if let Some(rule) = eo_render::slow_spots::rule_from_args(raw) {
@@ -141,7 +142,7 @@ pub(crate) fn choices(raw: &[String]) -> impl Iterator<Item = (String, bool)> {
     let perf = opts.perf.enabled || opts.mirrors_perf();
     [
         ("devlogs", opts.dev.enabled),
-        ("devlogs-hud", opts.dev.enabled && devlog::drawer_requested(raw)),
+        ("devlogs-hud", opts.dev.enabled && devlog::editor_entries_requested(raw)),
         (
             "devlogs-filter",
             opts.dev.enabled && raw.iter().any(|s| s == "--devlogs-filter"),

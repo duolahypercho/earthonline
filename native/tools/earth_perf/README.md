@@ -589,7 +589,22 @@ editing.
 | Animation, Audio, Simulation | Play and scrub people clips, change master and music volume, freeze the world while editing |
 | Camera | Field of view and reset |
 | Performance, GPU passes | Frame costs from the running game and the last GPU sample |
-| Sessions, History, Logs | Recent editors and observers, changes, undo, redo and DevLogs |
+| Sessions, History | Recent editors and observers, changes, undo and redo |
+| Logs | Toggle logging, pause the view, filter by severity or clear the shared buffer |
+
+In an edit session, click **Logging** or press Enter to change collection for the
+running engine. **Log view** freezes or resumes the visible events. Use Left or
+Right on **Severity** to show, for example, only warnings and errors. These view
+controls leave file output, channel filters and `earth_logs` unchanged.
+**Clear buffer** needs a second confirmation after the prompt appears. It clears
+the shared in-memory events. Changing selection or leaving Logs cancels the prompt.
+Log controls leave the player's settings file unchanged. A saved legacy logging
+preference still applies at startup unless the environment or CLI overrides it.
+
+Use `--devlogs [PATH]` or `EO_DEVLOGS` for collection, `--devlogs-filter` for
+channels and `--no-devlogs-hud` to hide event details in the editor. Ordinary play,
+pause, photo mode and menus never show the log. `--capture-ui editor-logs`
+(also `hud-devlogs`) renders the editor page with the capture process's own buffer.
 
 A placed model is a visual instance until transferred. For a stock-scale
 `sedan`, `compactHatch`, `deliveryVan` or `sedanLuxe`, select **Make drivable**

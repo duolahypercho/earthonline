@@ -5,7 +5,7 @@
 //!   eo-app --capture-ui SCREEN       offscreen 1920x1080 PNG, no window:
 //!                                    title | loading | pause | settings | hud | map | all,
 //!                                    and (not in all) settings-hyper | settings-world | pause-settings
-//!                                    | photo | photo-look
+//!                                    | photo | photo-look | editor-logs (formerly hud-devlogs)
 //!                                    (photo: photo mode's panel over a frame through its
 //!                                    pipeline, the Camera page with focus peaking on; photo-look:
 //!                                    its Look page, monochrome through its contrast filter; with
@@ -2346,6 +2346,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
             || s.starts_with("settings")
             || (s.starts_with("hud") && !(matches!(s.as_str(), "hud-play" | "hud-district") && backdrop_given))
             || s.starts_with("photo")
+            || s == "editor-logs"
             || (s.starts_with("pause") && !(s == "pause" && backdrop_given))
             || s.starts_with("map")
             || s.starts_with("clipper")
@@ -2582,7 +2583,13 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 }
                 ui.set_screen_age(1.0);
             }
-            "hud" | "hud-drive" | "hud-prompt" | "hud-devlogs" | "hud-clipper" => {
+            "editor-logs" | "hud-devlogs" => {
+                ui.capture_startup();
+                ui.set_screen(Screen::Hud);
+                cam_kind = Some("street");
+                ui.set_screen_age(0.0);
+            }
+            "hud" | "hud-drive" | "hud-prompt" | "hud-clipper" => {
                 ui.capture_startup();
                 ui.set_screen(Screen::Hud);
                 if name == "hud-drive" {
@@ -2610,12 +2617,6 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                     ui.hud.mode = HudMode::OnFoot;
                     ui.hud.clipper_badge = Some("CLIPPER  $17.60".into());
                     ui.hud.prompt = Some((ui.settings.player.interaction_key().into(), "Use Clipper Ticket Machine".into()));
-                    cam_kind = Some("street");
-                } else if name == "hud-devlogs" {
-                    ui.hud.mode = HudMode::OnFoot;
-                    ui.settings.player.devlogs = true;
-                    eo_render::devlog::set_enabled(true);
-                    crate::devlog::seed_capture_preview_if_empty();
                     cam_kind = Some("street");
                 } else {
                     ui.hud.mode = HudMode::OnFoot;
@@ -2669,15 +2670,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 ui.set_screen_age(0.0);
                 cam_kind = Some("street");
             }
-            other => anyhow::bail!("--capture-ui: unknown screen {other} (title, title-exit, loading, pause, pause-quit, settings, settings-graphics, settings-display, settings-audio, settings-controls, settings-interface, settings-low, settings-hyper, pause-settings, pause-settings-display, pause-settings-audio, pause-settings-controls, pause-settings-interface, hud, hud-drive, hud-prompt, hud-clipper, hud-devlogs, hud-play, hud-district, clipper, clipper-tap, clipper-ready, map, map-pin, map-places, map-place, map-lines, map-no-stations, map-no-landmarks, map-no-parking, map-fuel, photo, photo-look, all)"),
-        }
-        let mut capture_devlogs_seq = 0u64;
-        if eo_render::devlog::enabled() {
-            crate::devlog::seed_capture_preview_if_empty();
-            crate::devlog::sync_ui(&mut ui, &mut capture_devlogs_seq);
-        } else {
-            ui.devlogs.visible = false;
-            ui.devlogs.lines.clear();
+            other => anyhow::bail!("--capture-ui: unknown screen {other} (title, title-exit, loading, pause, pause-quit, settings, settings-graphics, settings-display, settings-audio, settings-controls, settings-interface, settings-low, settings-hyper, pause-settings, pause-settings-display, pause-settings-audio, pause-settings-controls, pause-settings-interface, hud, hud-drive, hud-prompt, hud-clipper, editor-logs, hud-devlogs, hud-play, hud-district, clipper, clipper-tap, clipper-ready, map, map-pin, map-places, map-place, map-lines, map-no-stations, map-no-landmarks, map-no-parking, map-fuel, photo, photo-look, all)"),
         }
         if name == "hud-district" {
             // Start at the pause map's reference pose, then cross into the capture pose.
@@ -2758,6 +2751,10 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 ctx.queue.submit([e.finish()]);
             }
             s.renderer.photo_mode.set(None);
+            if let Some(logs) = crate::play::capture_logs_panel(name) {
+                // Use the same editor rows and real events as F2, after scene submission.
+                ui.photo = Some(logs);
+            }
             // As in hud-play, let the driver's instruments finish coming in. One jump
             // in time cannot do that because the HUD limits the fade per frame.
             let driving = name == "hud-drive" && ui.hud.drive.is_some();
@@ -3174,7 +3171,6 @@ mod window {
         props: crate::props::PropsRuntime,
         audio: crate::audio::AudioRuntime, // the menus' sounds and the city under the HUD
         perf: crate::perf_log::LivePerfTracker,
-        devlogs_seq: u64,
     }
 
     struct App {
@@ -3291,13 +3287,13 @@ mod window {
             snap.metalfx_compiled = sf.metalfx || sf.tsr || sf.taa_polish;
             snap.metalfx_supported = eo_render::metalfx::supports_device(&ctx.device);
             ui.set_startup_snapshot(snap);
-            crate::devlog::apply_stored_setting(&mut ui);
+            crate::devlog::apply_stored_bool(ui.settings.player.devlogs);
             self.last_time_pref = (ui.settings.features.time_of_day, ui.settings.features.live_sf_time);
             self.last_weather_pref = ui.settings.features.weather.clone();
             let props = crate::props::PropsRuntime::start(&self.world, &self.args);
             let mut audio = crate::audio::AudioRuntime::start(&self.world, eo_audio::Output::Device, &self.args); // audio
             audio.set_volume(&ui.settings);
-            self.gfx = Some(Gfx { window, surface, config, display, ctx, renderer, targets, models, ui, props, audio, perf, devlogs_seq: 0 });
+            self.gfx = Some(Gfx { window, surface, config, display, ctx, renderer, targets, models, ui, props, audio, perf });
             eo_render::devlog_msg!(eo_render::devlog::Channel::Ui, eo_render::devlog::Level::Info, "ui window ready screen=Title");
             Ok(())
         }
@@ -3419,7 +3415,6 @@ mod window {
                 g.perf.gpu_ts_resolve(&mut enc, &g.renderer);
             }
             g.ui.set_time(self.clock.elapsed().as_secs_f64());
-            crate::devlog::sync_ui(&mut g.ui, &mut g.devlogs_seq);
             let input = std::mem::take(&mut self.input);
             let event = g.ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &input);
             if g.ui.needs_backdrop_blur() && !(g.ui.screen == Screen::Pause && g.ui.pause_tab == PauseTab::Map) {
@@ -3427,8 +3422,7 @@ mod window {
             }
             g.ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
             if event == Some(Event::SettingsChanged) {
-                crate::devlog::sync_from_ui_setting(g.ui.settings.player.devlogs);
-                eo_render::devlog_msg!(eo_render::devlog::Channel::Ui, eo_render::devlog::Level::Info, "settings changed devlogs={}", g.ui.settings.player.devlogs);
+                eo_render::devlog_msg!(eo_render::devlog::Channel::Ui, eo_render::devlog::Level::Info, "settings changed");
                 g.audio.set_volume(&g.ui.settings); // audio
                 if self.settings_apply {
                     apply_settings(
@@ -3532,9 +3526,6 @@ mod window {
                     }
                     self.keys.insert(code);
                     let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
-                    if !event.repeat && crate::devlog::handle_hotkey(code, shift, self.gfx.as_mut().map(|g| &mut g.ui)) {
-                        return;
-                    }
                     let screen = self.gfx.as_ref().map(|g| g.ui.screen);
                     if code == KeyCode::Escape && screen == Some(Screen::Hud) {
                         if let Some(g) = self.gfx.as_mut() {

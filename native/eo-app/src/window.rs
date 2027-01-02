@@ -365,9 +365,6 @@ impl ApplicationHandler for App {
                     match event.state {
                         ElementState::Pressed => {
                             let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
-                            if !event.repeat && crate::devlog::handle_hotkey(code, shift, None) {
-                                return;
-                            }
                             if !event.repeat && let (Some(lab), Some(g)) = (&mut self.lab, &self.gfx) {
                                 lab.key(&mut self.cam, code, shift, &g.renderer, &g.ctx.queue);
                                 g.window.set_title(&lab.title(&g.renderer.look));

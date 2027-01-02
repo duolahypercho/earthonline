@@ -82,6 +82,22 @@ mod drive_eye; // (F5 in a car) the driver's view
 pub(crate) mod drive_hands; // the driver's hands on the wheel
 #[cfg(unix)]
 mod live;
+
+/// Offscreen UI checks use the same Logs page, native dock and event ring as F2.
+pub(crate) fn capture_logs_panel(name: &str) -> Option<eo_ui::photo::PhotoPanel> {
+    if !matches!(name, "editor-logs" | "hud-devlogs") {
+        return None;
+    }
+    #[cfg(unix)]
+    let tabs = live::editor_tabs().collect::<Vec<_>>();
+    #[cfg(not(unix))]
+    let tabs = ["Logs"];
+    let tab = tabs.iter().position(|name| *name == "Logs").expect("Logs page");
+    eo_ui::photo::PhotoPanel::editor(
+        tabs, tab, crate::devlog::LogView::default().rows(), 0, "UI capture".into(), None,
+    )
+}
+
 mod train_view; // (--ride-train) on board, follow and nearest platform
 mod boarding_bench;
 mod bicycle_bench;
@@ -4983,7 +4999,6 @@ mod window {
         ui: Option<eo_ui::Ui>,
         fade: crate::fade::Fade, // the landmark lift's fade
         perf: crate::perf_log::LivePerfTracker,
-        devlogs_seq: u64,
         /// (`EO_LIVE_AB=1`) the shared live game's A/B jobs (bench/lab.rs).
         ab: Option<crate::bench::lab::Host>,
     }
@@ -5476,7 +5491,7 @@ mod window {
                 self.material_prefetch = Some(material_prefetch::State::new(&renderer, &self.world, title, self.process_start)?);
                 window.set_title("Earth Online - loading materials");
             }
-            self.gfx = Some(Gfx { window, surface, offscreen, covered: None, config, display, ctx, renderer, targets, models, agents, visual: crate::agents::PlayerVisual::interactive_paint(&self.args.game), audio, props, pacer, ui: None, fade, perf, devlogs_seq: 0, ab });
+            self.gfx = Some(Gfx { window, surface, offscreen, covered: None, config, display, ctx, renderer, targets, models, agents, visual: crate::agents::PlayerVisual::interactive_paint(&self.args.game), audio, props, pacer, ui: None, fade, perf, ab });
             if !self.prefetch_materials {
                 self.note_play_ready(p);
             }
@@ -5498,7 +5513,9 @@ mod window {
 
         fn ensure_ui(&mut self) {
             let Some(g) = self.gfx.as_mut() else { return };
-            if g.ui.is_some() {
+            // A dock opened before the HUD may have only a minimal viewport.
+            // Pause and ordinary HUDs also need the map and saved settings.
+            if g.ui.as_ref().is_some_and(|ui| ui.play_defaults) {
                 return;
             }
             let land = eo_data::LandCover::load(&self.world.paths).ok();
@@ -5543,7 +5560,6 @@ mod window {
             snap.metalfx_compiled = sf.metalfx || sf.tsr || sf.taa_polish;
             snap.metalfx_supported = eo_render::metalfx::supports_device(&g.ctx.device);
             u.set_startup_snapshot(snap);
-            crate::devlog::apply_stored_setting(&mut u);
             self.last_time_pref = (u.settings.features.time_of_day, u.settings.features.live_sf_time);
             self.last_weather_pref = u.settings.features.weather.clone();
             u.set_screen(eo_ui::Screen::Hud);
@@ -5638,9 +5654,6 @@ mod window {
             if self.paused || self.clipper_kiosk_open {
                 if state == ElementState::Pressed {
                     let shift = self.raw.held.contains("ShiftLeft") || self.raw.held.contains("ShiftRight");
-                    if !repeat && crate::devlog::handle_hotkey(code, shift, self.gfx.as_mut().and_then(|g| g.ui.as_mut())) {
-                        return;
-                    }
                     self.ui_input.keys |= match code {
                         KeyCode::ArrowUp => eo_ui::key::UP,
                         KeyCode::ArrowDown => eo_ui::key::DOWN,
@@ -5666,9 +5679,6 @@ mod window {
             match state {
                 ElementState::Pressed => {
                     let shift = self.raw.held.contains("ShiftLeft") || self.raw.held.contains("ShiftRight");
-                    if !repeat && crate::devlog::handle_hotkey(code, shift, self.gfx.as_mut().and_then(|g| g.ui.as_mut())) {
-                        return;
-                    }
                     let photo_on = self.photo.as_ref().is_some_and(|p| p.on);
                     if self.fly.as_ref().is_some_and(|f| f.on) {
                         // fly mode: O or Esc lands back on the player; the clock and weather keys
@@ -6176,7 +6186,7 @@ mod window {
                     || self.player.lift_choice(&self.cw).is_some()
                     || self.args.npc.behavior
                     || self.args.npc.stories);
-            if (crate::devlog::hud_visible() || want_hud) && self.gfx.as_ref().is_some_and(|g| g.ui.is_none()) {
+            if want_hud && self.gfx.as_ref().is_some_and(|g| g.ui.as_ref().is_none_or(|u| !u.play_defaults)) {
                 self.ensure_ui();
             }
             let now = Instant::now();
@@ -7340,7 +7350,6 @@ mod window {
                     selection.apply(&mut ui.hud);
                     ui.hud.clipper_badge = clipper_badge.clone();
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
-                    crate::devlog::sync_ui(ui, &mut g.devlogs_seq);
                     let input = std::mem::take(&mut self.ui_input);
                     ui.set_scene_preview(ui.pause_tab == eo_ui::PauseTab::Settings);
                     ui_event = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &input);
@@ -7349,8 +7358,7 @@ mod window {
                     ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
                     ui_cues |= ui.take_cues();
                     if ui_event == Some(eo_ui::Event::SettingsChanged) {
-                        crate::devlog::sync_from_ui_setting(ui.settings.player.devlogs);
-                        eo_render::devlog_msg!(eo_render::devlog::Channel::Ui, eo_render::devlog::Level::Info, "settings changed (pause) devlogs={}", ui.settings.player.devlogs);
+                        eo_render::devlog_msg!(eo_render::devlog::Channel::Ui, eo_render::devlog::Level::Info, "settings changed (pause)");
                         g.audio.set_volume(&ui.settings);
                         self.map.settings = eo_player::input::InputSettings {
                             look_x: ui.settings.input.look_x,
@@ -7450,11 +7458,6 @@ mod window {
                     selection.apply(&mut ui.hud);
                     ui.hud.clipper_badge = clipper_badge;
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
-                    if crate::devlog::hud_visible() {
-                        crate::devlog::sync_ui(ui, &mut g.devlogs_seq);
-                    } else {
-                        ui.devlogs.visible = false;
-                    }
                     let ui_view = if use_plain {
                         frame_texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain_format), ..Default::default() })
                     } else {
@@ -7463,23 +7466,6 @@ mod window {
                     let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
                     // (`--car-hud`) the frame under the instruments' glass; nothing without them
                     ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, frame_texture, None);
-                    ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
-                }
-            } else if crate::devlog::hud_visible() {
-                // Live DevLogs HUD drawer over gameplay (no other HUD chrome).
-                if let Some(ui) = g.ui.as_mut() {
-                    ui.set_screen(eo_ui::Screen::Hud);
-                    ui.hud_chrome = false;
-                    crate::interaction::Selection::default().apply(&mut ui.hud);
-                    ui.hud.clipper_badge = None;
-                    ui.set_time(self.process_start.elapsed().as_secs_f64());
-                    crate::devlog::sync_ui(ui, &mut g.devlogs_seq);
-                    let ui_view = if use_plain {
-                        frame_texture.create_view(&wgpu::TextureViewDescriptor { format: Some(plain_format), ..Default::default() })
-                    } else {
-                        frame_texture.create_view(&Default::default())
-                    };
-                    let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
                     ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
                 }
             }
@@ -7732,9 +7718,9 @@ mod window {
                 } else if self.coupe_panels && self.player.spawn_config.model == VehicleModel::LocalCoupe {
                     "When parked, H hood, B trunk, J passenger door. F enter or exit, V new car, P photo, Esc pause"
                 } else if self.fly.is_some() {
-                    "F: interact, V: new car, L: lounge, F5: 1st/3rd cam, P: photo, O: fly, F8: location, F9: devlogs, [/]: time, \\: live SF time, K: weather, Esc: pause/settings"
+                    "F: interact, V: new car, L: lounge, F5: 1st/3rd cam, P: photo, O: fly, F8: location, [/]: time, \\: live SF time, K: weather, Esc: pause/settings"
                 } else {
-                    "F: interact, V: new car, L: lounge, F5: 1st/3rd cam, P: photo, F8: location, F9: devlogs, [/]: time, \\: live SF time, K: weather, Esc: pause/settings"
+                    "F: interact, V: new car, L: lounge, F5: 1st/3rd cam, P: photo, F8: location, [/]: time, \\: live SF time, K: weather, Esc: pause/settings"
                 };
                 let hour = g.renderer.look.time_of_day().rem_euclid(24.0);
                 let hh = hour.floor() as u32;
@@ -7762,10 +7748,7 @@ mod window {
                     format!("{mode} {speed:.1} m/s")
                 };
                 g.window.set_title(&format!(
-                    "{saved}Earth Online - {hh:02}:{mm:02} {wx_label} - {:.0} fps - {travel} - player {:.2} ms avg / {:.2} max - {keys}{radio_hint}",
-                    self.fps_frames as f64 / el_s,
-                    self.player_ms_sum / self.fps_frames.max(1) as f64,
-                    self.player_ms_max
+                    "{saved}Earth Online - {hh:02}:{mm:02} {wx_label} - {travel} - {keys}{radio_hint}"
                 ));
                 if eo_render::devlog::channel_on(eo_render::devlog::Channel::Sim) {
                     eo_render::devlog::debug(
