@@ -54125,6 +54125,7 @@
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
     "native/eo-render/src/agents/people_receiver.rs",
+    "native/eo-render/src/light_samples/clustered.rs",
     "native/eo-render/src/rt_reflect.rs"
    ],
    "read": true,
@@ -72441,12 +72442,14 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/flags.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-render/src/light_samples/clustered.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -75683,6 +75686,7 @@
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/play.rs",
+    "native/eo-render/src/light_samples/clustered.rs",
     "native/eo-render/src/rt_scene/lumen_evidence.rs",
     "native/eo-render/src/scene_light.rs"
    ],
@@ -77799,6 +77803,7 @@
     "native/eo-app/src/bench/shots.rs",
     "native/eo-app/src/main.rs",
     "native/eo-render/src/groundcover.rs",
+    "native/eo-render/src/light_samples/clustered.rs",
     "native/eo-render/src/rt_scene/lumen_evidence.rs",
     "native/eo-render/src/transport.rs"
    ],
