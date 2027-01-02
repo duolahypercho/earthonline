@@ -1211,12 +1211,15 @@ pub(crate) struct KitRegistration {
 }
 
 enum Registration<'a> {
+    Model(u32),
     History(&'a crate::rt_gi::lumen::history::Index),
     Kit(moved::WideRanges),
 }
 
 struct Entry {
     geoms: Vec<RtGeom>,
+    // Lives and retires with this upload, including when the base is recycled.
+    model_group: Option<u32>,
     min: Vec3,
     max: Vec3,
     triangles: u64,
@@ -3849,7 +3852,11 @@ impl RtScene {
         let plan: Option<std::sync::Arc<CardPlan>> = plan.map(Into::into);
         let card_eligible = !self.regional && self.surface_cache.is_some()
             && plan.as_ref().is_none_or(|p| p.camera_eligible());
-        if let Some(old) = st.entries.insert(key, Entry { geoms, min, max, triangles, card_eligible, built: None }) {
+        let model_group = match &registration {
+            Some(Registration::Model(group)) => Some(*group),
+            _ => None,
+        };
+        if let Some(old) = st.entries.insert(key, Entry { geoms, model_group, min, max, triangles, card_eligible, built: None }) {
             Self::retire(&mut st, key, old);
             if let Some(cache) = &self.surface_cache {
                 cache.retire_multiview(key);
@@ -3867,7 +3874,7 @@ impl RtScene {
                     owners.register(key, &state.entries[&key].geoms, index);
                 }
             }
-            None => {}
+            Some(Registration::Model(_)) | None => {}
         }
         if !self.regional {
             st.spatial.insert(key, min, max);
@@ -4246,8 +4253,8 @@ impl RtScene {
             }
             return 0;
         }
-        // 0. Identify all 128 m tiles overlapped by built kit BLASes and authored model bounds
-        //    so FarBox / FarAuthored stand-ins never overlap or z-fight detailed geometry.
+        // 0. Identify the 128 m tiles overlapped by built kit BLASes.
+        // Authored models below use the exact group of the streamed upload.
         let mark_kit_cells = |mn: Vec3, mx: Vec3, out: &mut HashSet<(i32, i32)>| {
             let tx0 = (mn.x / KIT_TILE_M).floor() as i32;
             let tx1 = (mx.x / KIT_TILE_M).floor() as i32;
@@ -4260,19 +4267,11 @@ impl RtScene {
             }
         };
         let mut kit_covered: HashSet<(i32, i32)> = HashSet::new();
-        let mut model_boxes: Vec<(Vec3, Vec3)> = vec![];
         for k in &st.built_set {
-            let Some(e) = st.entries.get(k) else { continue };
-            match *k {
-                RtKey::Kit(_, _) => mark_kit_cells(e.min, e.max, &mut kit_covered),
-                RtKey::Model(_) => model_boxes.push((e.min, e.max)),
-                _ => {}
+            if let RtKey::Kit(..) = k && let Some(e) = st.entries.get(k) {
+                mark_kit_cells(e.min, e.max, &mut kit_covered);
             }
         }
-        let authored_covered = |boxes: &[(Vec3, Vec3)], mn: Vec3, mx: Vec3| -> bool {
-            let c = (mn + mx) * 0.5;
-            boxes.iter().any(|(bmin, bmax)| c.x >= bmin.x - 2.0 && c.x <= bmax.x + 2.0 && c.z >= bmin.z - 2.0 && c.z <= bmax.z + 2.0)
-        };
         // 1. All admitted regional geometry or the city's local grid cells.
         let city = (!self.regional).then_some((&st.spatial, cfg.scene_radius_m));
         let mut want = wanted_static(&st.entries, eye, city);
@@ -4361,6 +4360,8 @@ impl RtScene {
             }
         }
         // 2b. static builds: the nearest unbuilt first, within the remaining budget (one larger alone).
+        let mut models = nanite::ModelOwners::default();
+        models.select(want.iter().map(|w| w.1), &st.entries, |_, entry| entry.ready());
         let mut new_blas: Vec<(RtKey, wgpu::Blas, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>)> = vec![];
         for (i, (_, k)) in want.iter().chain(&far_want).enumerate() {
             let detailed = i < want.len();
@@ -4378,7 +4379,7 @@ impl RtScene {
                     }
                 }
                 RtKey::FarBox(tx, tz) if detailed && kit_covered.contains(&(tx, tz)) => continue,
-                RtKey::FarAuthored(_) if detailed && authored_covered(&model_boxes, e.min, e.max) => continue,
+                RtKey::FarAuthored(_) if detailed && models.covers(*k) => continue,
                 RtKey::StructureFar(g) if st.entries.get(&RtKey::StructureNear(g)).is_some_and(|n| n.built.is_some()) => continue,
                 _ => {}
             }
@@ -4547,30 +4548,24 @@ impl RtScene {
         // 4. static instances: what is wanted and built (or built this frame), suppressing superseded stand-ins.
         let built_keys: HashSet<RtKey> = new_blas.iter().zip(&tables).filter(|(_, t)| t.is_some()).map(|((k, _, _), _)| *k).collect();
         for k in &built_keys {
-            if let Some(e) = st.entries.get(k) {
-                match *k {
-                    RtKey::Kit(_, _) => mark_kit_cells(e.min, e.max, &mut kit_covered),
-                    RtKey::Model(_) => model_boxes.push((e.min, e.max)),
-                    _ => {}
-                }
+            if let RtKey::Kit(..) = k && let Some(e) = st.entries.get(k) {
+                mark_kit_cells(e.min, e.max, &mut kit_covered);
             }
         }
+        // A pending build without space in the hit table cannot replace its box.
+        models.select(want.iter().map(|w| w.1), &st.entries, |k, entry| entry.ready() || built_keys.contains(&k));
         let is_built = |st: &SceneState, k: &RtKey| st.entries.get(k).is_some_and(Entry::ready) || built_keys.contains(k);
         // Skin records are appended unconditionally. Reserve them with
         // the admitted grove records before truncating any static keys.
         let static_cap = (MAX_INSTANCES as usize).saturating_sub(skin_n + grove_n);
         let candidates = want
             .iter()
-            .map(|(_, k)| *k)
+            .filter_map(|(_, k)| models.take(*k, &st.entries))
             .filter(|k| is_built(&st, k))
             .filter(|k| match *k {
                 RtKey::Kit(t, r) if r == crate::kit::RUNG_MID => !(cfg.kit_near && is_built(&st, &RtKey::Kit(t, crate::kit::RUNG_NEAR))),
                 RtKey::Kit(_, r) if r == crate::kit::RUNG_NEAR => cfg.kit_near,
                 RtKey::FarBox(tx, tz) => !kit_covered.contains(&(tx, tz)),
-                RtKey::FarAuthored(_) => {
-                    let e = &st.entries[k];
-                    !authored_covered(&model_boxes, e.min, e.max)
-                }
                 // (`--rt-near-streets`) a tile's far strips only where its near pack is not built
                 // (they stay built, so an evicted pack falls back to them at once)
                 RtKey::StreetFar(g) => !is_built(&st, &RtKey::Street(g)),
@@ -4589,20 +4584,18 @@ impl RtScene {
         let mut far_inst: Vec<RtKey> = vec![];
         if !far_want.is_empty() {
             let mut near_cells = HashSet::new();
-            let mut near_models = vec![];
             for k in &inst {
-                let e = &st.entries[k];
-                match *k {
-                    RtKey::Kit(..) => mark_kit_cells(e.min, e.max, &mut near_cells),
-                    RtKey::Model(_) => near_models.push((e.min, e.max)),
-                    _ => {}
+                if let RtKey::Kit(..) = k {
+                    let e = &st.entries[k];
+                    mark_kit_cells(e.min, e.max, &mut near_cells);
                 }
             }
             far_inst = far_want.iter().map(|w| w.1)
                 .filter(|k| is_built(&st, k) && inst.binary_search(k).is_err())
                 .filter(|k| match *k {
                     RtKey::FarBox(tx, tz) => !near_cells.contains(&(tx, tz)),
-                    _ => !authored_covered(&near_models, st.entries[k].min, st.entries[k].max),
+                    RtKey::FarAuthored(group) => !models.admitted(group, &inst),
+                    _ => true,
                 })
                 .collect();
         }
@@ -5135,10 +5128,7 @@ impl RtScene {
                 RtKey::Kit(_, r) if r == crate::kit::RUNG_NEAR => cfg.kit_near,
                 RtKey::Kit(t, r) if r == crate::kit::RUNG_MID => !(cfg.kit_near && st.entries.get(&RtKey::Kit(t, crate::kit::RUNG_NEAR)).is_some_and(|n| n.built.is_some())),
                 RtKey::FarBox(tx, tz) => !kit_covered.contains(&(tx, tz)),
-                RtKey::FarAuthored(_) => {
-                    let e = &st.entries[k];
-                    !authored_covered(&model_boxes, e.min, e.max)
-                }
+                RtKey::FarAuthored(_) => !models.covers(*k),
                 RtKey::StructureFar(g) => !st.entries.get(&RtKey::StructureNear(g)).is_some_and(|n| n.built.is_some()),
                 _ => true,
             })

@@ -14,7 +14,7 @@ fn regional_selection_keeps_the_cut_while_city_selection_follows_the_eye() {
         (ridge, Vec3::new(crate::planet::LIGHTING_REACH_M, 0., 0.)),
     ] {
         grid.insert(key, p, p);
-        entries.insert(key, Entry { geoms: vec![], min: p, max: p, triangles: 1, card_eligible: false, built: None });
+        entries.insert(key, Entry { geoms: vec![], model_group: None, min: p, max: p, triangles: 1, card_eligible: false, built: None });
     }
     let selected = |eye, city| wanted_static(&entries, eye, city).into_iter().map(|(_, k)| k).collect::<HashSet<_>>();
     let local = Some((&grid, cfg.scene_radius_m));

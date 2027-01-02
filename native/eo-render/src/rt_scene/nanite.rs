@@ -1,7 +1,7 @@
 //! An exact static ray cut uses the original triangle stream, including
 //! faces in nonresident leaves. Keep its vertex bounds and object identity,
 //! never GPU pool addresses. The ray scene remains the sole BLAS owner.
-use super::{GpuObject, RtGeom};
+use super::{GpuObject, RtGeom, RtKey};
 use crate::cluster_geometry::shared::views::{Faces, Leaf};
 use std::collections::HashMap;
 
@@ -111,6 +111,7 @@ impl Sources {
 /// upload still owns its CPU arrays. No scene entry exists until the queue
 /// publishes the object and its ready word together.
 pub(crate) struct Model {
+    group: u32,
     pub(crate) geoms: Vec<RtGeom>,
     min: glam::Vec3,
     max: glam::Vec3,
@@ -183,6 +184,7 @@ impl Model {
             max = max.max(high);
         }
         (!geoms.is_empty()).then_some(Self {
+            group,
             geoms,
             min,
             max,
@@ -217,9 +219,73 @@ impl Model {
             self.min,
             self.max,
             self.cards,
-            None,
+            Some(super::Registration::Model(self.group)),
             self.views,
         );
+    }
+}
+
+struct ModelOwner {
+    key: RtKey,
+    emitted: bool,
+}
+
+/// One complete near model per authored building. Resolve against this
+/// frame's wanted entries and usable BLASes, never all cached allocations.
+/// A house item can use a Model key but carries no building registration.
+#[derive(Default)]
+pub(super) struct ModelOwners(HashMap<u32, ModelOwner>);
+
+impl ModelOwners {
+    pub(super) fn select(
+        &mut self,
+        keys: impl Iterator<Item = RtKey>,
+        entries: &HashMap<RtKey, super::Entry>,
+        ready: impl Fn(RtKey, &super::Entry) -> bool,
+    ) {
+        self.0.clear();
+        for k in keys {
+            if let RtKey::Model(_) = k
+                && let Some(entry) = entries.get(&k)
+                && let Some(group) = entry.model_group
+                && ready(k, entry)
+            {
+                // The caller orders candidates by distance and then key.
+                self.0.entry(group).or_insert(ModelOwner {
+                    key: k,
+                    emitted: false,
+                });
+            }
+        }
+    }
+
+    pub(super) fn covers(&self, key: RtKey) -> bool {
+        matches!(key, RtKey::FarAuthored(group) if self.0.contains_key(&group))
+    }
+
+    /// A candidate beyond the static instance cap cannot cover a mirror ray.
+    pub(super) fn admitted(&self, group: u32, instances: &[RtKey]) -> bool {
+        self.0
+            .get(&group)
+            .is_some_and(|owner| instances.binary_search(&owner.key).is_ok())
+    }
+
+    /// Reserve the earlier priority of the two representations. Simply
+    /// dropping the box could leave a hole at the static instance limit.
+    pub(super) fn take(
+        &mut self,
+        key: RtKey,
+        entries: &HashMap<RtKey, super::Entry>,
+    ) -> Option<RtKey> {
+        let group = match key {
+            RtKey::Model(_) => entries.get(&key)?.model_group,
+            RtKey::FarAuthored(group) => Some(group),
+            _ => None,
+        };
+        match group.and_then(|g| self.0.get_mut(&g)) {
+            Some(owner) => (!std::mem::replace(&mut owner.emitted, true)).then_some(owner.key),
+            None => Some(key),
+        }
     }
 }
 
@@ -232,6 +298,132 @@ mod tests {
         scene::ObjectKind,
     };
     use bytemuck::Zeroable;
+
+    #[test]
+    fn nanite_ray_models_use_only_complete_current_building_groups() {
+        use super::super::{Entry as SceneEntry, far_box_cells};
+        use crate::scene::{LOD_FAR, LOD_NEAR, NO_GROUP};
+
+        // The center of this building's footprint is far from its only
+        // opaque wing. The adjacent box instead overlaps that wing.
+        let building = |group, x| GpuObject {
+            lod_role: LOD_FAR,
+            lod_group: group,
+            ..GpuObject::new(ObjectKind::Building, [x, 0., 0.], [x + 4., 3., 3.], 0, 3, 0)
+        };
+        let boxes = far_box_cells(&[building(0, 0.), building(7, 30.)], &[0, 1, 2], 3);
+        assert_eq!(boxes.len(), 2);
+        let (own, neighbor) = (boxes[0].0, boxes[1].0);
+        let wall = GpuObject {
+            lod_role: LOD_NEAR,
+            lod_group: 0,
+            ..GpuObject::new(ObjectKind::Model, [30., 0., 0.], [34., 3., 3.], 4, 3, 20)
+        };
+        let roof = GpuObject {
+            first_index: 7,
+            ..wall
+        };
+        let checked = |parts: &[GpuObject]| Model::checked(parts, 20, 4, |_, _| Some(3));
+        assert!(
+            checked(&[
+                wall,
+                GpuObject {
+                    lod_group: 7,
+                    ..roof
+                }
+            ])
+            .is_none()
+        );
+        assert!(
+            checked(&[GpuObject {
+                lod_group: NO_GROUP,
+                ..wall
+            }])
+            .is_none()
+        );
+        assert!(Model::checked(&[wall, roof], 20, 4, |i, _| (i == 0).then_some(3)).is_none());
+
+        let entry = |group| {
+            let parts = [wall, roof].map(|o| GpuObject {
+                lod_group: group,
+                ..o
+            });
+            let model = checked(&parts).unwrap();
+            SceneEntry {
+                model_group: Some(model.group),
+                geoms: model.geoms,
+                min: model.min,
+                max: model.max,
+                triangles: 2,
+                built: None,
+                card_eligible: false,
+            }
+        };
+        let model = RtKey::Model(24);
+        let item = RtKey::Model(76);
+        let mut entries = HashMap::from([
+            (model, entry(0)),
+            (
+                item,
+                SceneEntry {
+                    model_group: None,
+                    ..entry(7)
+                },
+            ),
+        ]);
+        let mut owners = ModelOwners::default();
+        let wanted = [own, neighbor, item, model];
+        // A cached model outside this view, or a build awaiting its
+        // geometry table, cannot displace either box. Nor can a house item.
+        owners.select(wanted[..3].iter().copied(), &entries, |_, _| true);
+        assert!(!owners.covers(own) && !owners.covers(neighbor));
+        owners.select(wanted.into_iter(), &entries, |_, e| e.ready());
+        assert_eq!(owners.take(own, &entries), Some(own));
+        assert_eq!(owners.take(neighbor, &entries), Some(neighbor));
+
+        // The camera alternates physical slots without changing the ray
+        // entry, even when the original box ranks ahead of its replacement.
+        let mut pages = Residency::new(2, 1);
+        for page in [0, 1, 0] {
+            assert_eq!(pages.update(&[page], 1).len(), 1);
+            owners.select(wanted.into_iter(), &entries, |_, _| true);
+            assert!(owners.covers(own) && !owners.covers(neighbor));
+            let cut: Vec<_> = wanted
+                .into_iter()
+                .filter_map(|k| owners.take(k, &entries))
+                .collect();
+            assert_eq!(cut, [model, neighbor, item]);
+            assert!(owners.admitted(0, &cut[..1]));
+            assert!(!owners.admitted(7, &cut[..1]));
+            assert!(!owners.admitted(0, &[]));
+        }
+
+        entries.remove(&model);
+        owners.select(wanted.into_iter(), &entries, |_, _| true);
+        assert_eq!(owners.take(own, &entries), Some(own));
+        // A new upload reuses the object base and both arena offsets.
+        entries.insert(model, entry(7));
+        owners.select(wanted.into_iter(), &entries, |_, _| true);
+        let cut: Vec<_> = wanted
+            .into_iter()
+            .filter_map(|k| owners.take(k, &entries))
+            .collect();
+        assert_eq!(cut, [own, model, item]);
+
+        // A second complete candidate for one group must not emit a
+        // second instance. Only usable candidates take part in selection.
+        let other = RtKey::Model(95);
+        entries.insert(other, entry(7));
+        for ready in [true, false] {
+            let order = [other, neighbor, model];
+            owners.select(order.into_iter(), &entries, |k, _| k != other || ready);
+            let cut: Vec<_> = order
+                .into_iter()
+                .filter_map(|k| owners.take(k, &entries))
+                .collect();
+            assert_eq!(cut, [if ready { other } else { model }]);
+        }
+    }
 
     #[test]
     fn nanite_ray_source_tracks_exact_hits_without_registering_camera_pages() {
