@@ -49,6 +49,34 @@ fn rc_add_light(index: u32, rgb: vec3f) {
     }
 }
 
+// Code 41 denotes the architectural glass exclusion, outside the four
+// opaque classes. That slot carries geometry only, never a diffuse addend.
+fn rc_save_receiver(p: vec2i, depth: f32, gn: vec4f, response: vec4f, code: u32,
+                    contribution: vec3f, irradiance: vec3f, gain: vec3f) {
+    if ((p.x & 1) == 0 && (p.y & 1) == 0) {
+        for (var i = 0u; i < rc_counts.probes[0]; i++) {
+            let uv = bitcast<vec2f>(vec2u(rc_counts.probes[2u*i+1u], rc_counts.probes[2u*i+2u]));
+            let hp = min(vec2i(floor(uv * rc_view.size.zw + vec2f(0.5))) / 2, max(vec2i(rc_view.size.zw) / 2 - vec2i(1), vec2i(0)));
+            if (any(2 * hp != p)) { continue; }
+            let off = 11u * i;
+            let base_surface = 6u * i;
+            let n = vec3u(round(gn.xyz * 1023.));
+            atomicStore(&rc_counts.surfaces[base_surface], bitcast<u32>(depth));
+            atomicStore(&rc_counts.surfaces[base_surface+1u], n.x | (n.y << 10u) | (n.z << 20u));
+            for (var j = 0u; j < 4u; j++) {
+                atomicStore(&rc_counts.surfaces[base_surface+2u+j], bitcast<u32>(response[j]));
+            }
+            atomicStore(&rc_counts.samples[off], code);
+            atomicStore(&rc_counts.samples[off+1u], u32(p.y) * u32(rc_view.size.z) + u32(p.x));
+            for (var j = 0u; j < 3u; j++) {
+                atomicStore(&rc_counts.samples[off+2u+j], bitcast<u32>(contribution[j]));
+                atomicStore(&rc_counts.samples[off+5u+j], bitcast<u32>(irradiance[j]));
+                atomicStore(&rc_counts.samples[off+8u+j], bitcast<u32>(gain[j]));
+            }
+        }
+    }
+}
+
 fn rc_count_di(p: vec2i, depth: f32, gn: vec4f, response: vec4f, accepted: bool, contribution: vec3f,
                irradiance: vec3f, gain: vec3f) {
     var key = vec4f(0.);
@@ -64,28 +92,7 @@ fn rc_count_di(p: vec2i, depth: f32, gn: vec4f, response: vec4f, accepted: bool,
             if (rc_nearest_di) { atomicAdd(&rc_counts.rows[base + 9u], 1u); }
         }
     }
-    if ((p.x & 1) == 0 && (p.y & 1) == 0) {
-        for (var i = 0u; i < rc_counts.probes[0]; i++) {
-            let uv = bitcast<vec2f>(vec2u(rc_counts.probes[2u*i+1u], rc_counts.probes[2u*i+2u]));
-            let hp = min(vec2i(floor(uv * rc_view.size.zw + vec2f(0.5))) / 2, max(vec2i(rc_view.size.zw) / 2 - vec2i(1), vec2i(0)));
-            if (any(2 * hp != p)) { continue; }
-            let off = 11u * i;
-            let base_surface = 6u * i;
-            let n = vec3u(round(gn.xyz * 1023.));
-            atomicStore(&rc_counts.surfaces[base_surface], bitcast<u32>(depth));
-            atomicStore(&rc_counts.surfaces[base_surface+1u], n.x | (n.y << 10u) | (n.z << 20u));
-            for (var j = 0u; j < 4u; j++) {
-                atomicStore(&rc_counts.surfaces[base_surface+2u+j], bitcast<u32>(response[j]));
-            }
-            atomicStore(&rc_counts.samples[off], 1u + index * 10u + bucket);
-            atomicStore(&rc_counts.samples[off+1u], u32(p.y) * u32(rc_view.size.z) + u32(p.x));
-            for (var j = 0u; j < 3u; j++) {
-                atomicStore(&rc_counts.samples[off+2u+j], bitcast<u32>(contribution[j]));
-                atomicStore(&rc_counts.samples[off+5u+j], bitcast<u32>(irradiance[j]));
-                atomicStore(&rc_counts.samples[off+8u+j], bitcast<u32>(gain[j]));
-            }
-        }
-    }
+    rc_save_receiver(p, depth, gn, response, 1u + index * 10u + bucket, contribution, irradiance, gain);
     if (bucket == 4u) { rc_add_light(index, contribution); }
     let prior = atomicAdd(&rc_counts.rows[base + bucket], 1u);
     // A single invocation owns this positive sample. Read only after pass completion.

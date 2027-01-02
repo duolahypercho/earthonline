@@ -130,6 +130,17 @@ fn probe_values(words: &[u32], size: [u32; 2]) -> Result<Vec<Value>> {
             probes.push(json!({"full_xy":xy, "state":"no_composite_sample"}));
             continue;
         }
+        if row[0] == 41 {
+            let surface = &words[SURFACES + 6*i..][..6];
+            let depth = f32::from_bits(surface[0]);
+            ensure!(words[3] != 0 && row[1] == xy[1] * size[0] + xy[0]
+                && (0.0..=1.0).contains(&depth) && surface[1] < 1 << 30
+                && row[2..].iter().chain(&surface[2..]).all(|&v| v == 0),
+                "invalid DI glass exclusion");
+            probes.push(json!({"full_xy":xy,"state":"glass_excluded",
+                "depth":depth,"normal_rgb10":surface[1]}));
+            continue;
+        }
         let class = (row[0] - 1) as usize / 10;
         let bucket = (row[0] - 1) as usize % 10;
         ensure!(class < 4 && bucket <= 4 && row[1] == xy[1] * size[0] + xy[0], "DI composite tap mismatch");
@@ -292,6 +303,18 @@ mod tests {
         assert_eq!(samples[0]["state"], "accepted_lit");
         assert_eq!(samples[0]["contribution_rgb"], json!([1.,1.,3.]));
         assert_eq!(samples[1]["state"], "no_composite_sample");
+        let mut glass = words;
+        glass[3] = 1;
+        glass[SAMPLES + 11] = 41;
+        glass[SURFACES+6..SURFACES+8].copy_from_slice(&[0.25f32.to_bits(), 108]);
+        assert_eq!(read(&glass).unwrap()[1], json!({"full_xy":[0,0], "state":"glass_excluded",
+            "depth":0.25,"normal_rgb10":108}));
+        for (index, value) in [(3,0), (SAMPLES+12,1), (SAMPLES+13,1), (SURFACES+6,f32::NAN.to_bits()),
+                               (SURFACES+7,1<<30), (SURFACES+8,1)] {
+            let mut bad = glass;
+            bad[index] = value;
+            assert!(read(&bad).is_err(), "wrong exclusion accepted at {index}");
+        }
         let mut untagged = words;
         untagged[0] = 1;
         assert!(read(&untagged).is_err());
@@ -465,6 +488,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     // di:proof results[11] = vec4f(f32(atomicLoad(&rc_counts.samples[0])), f32(atomicLoad(&rc_counts.samples[1])), bitcast<f32>(atomicLoad(&rc_counts.samples[4])), bitcast<f32>(atomicLoad(&rc_counts.samples[7])));
     // di:proof results[15] = vec4f(bitcast<f32>(atomicLoad(&rc_counts.surfaces[0])), f32(atomicLoad(&rc_counts.surfaces[1]) >> 20u), bitcast<f32>(atomicLoad(&rc_counts.surfaces[2])), bitcast<f32>(atomicLoad(&rc_counts.surfaces[5])));
     // di:proof results[13] = vec4f(bitcast<f32>(atomicLoad(&rc_counts.samples[10])), f32(atomicLoad(&rc_counts.samples[11])), f32(atomicLoad(&rc_counts.samples[12])), f32(atomicLoad(&rc_counts.samples[22])));
+    // di:proof results[17] = vec4f(f32(atomicLoad(&rc_counts.samples[23])), bitcast<f32>(atomicLoad(&rc_counts.surfaces[12])), f32(atomicLoad(&rc_counts.surfaces[13]) >> 20u), f32(atomicLoad(&rc_counts.samples[24])));
 }}
 "#,
             props = pack(true),
@@ -522,7 +546,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         assert!((marked[4][4] - (2.*y - 1.)).abs() < 0.0001);
         assert_eq!(&marked[4][5..], &[3., 0., 1.], "carry and overflow flag");
         assert_eq!(&marked[5][4..], &[25., 2., 1.5, 3.], "vehicle addend and upsampled blue");
-        assert_eq!(&marked[6][4..], &[0.5, 23., 6., 0.], "vehicle response, rejected tap and excluded glass");
+        assert_eq!(&marked[6][4..], &[0.5, 23., 6., 41.], "vehicle response, rejected tap and glass exclusion");
+        assert_eq!(&marked[8][4..], &[4., 0.5, 1023., 0.], "glass pixel, depth, normal Z and absent addend");
         assert_eq!(&marked[7][4..], &[0.5, 1023., 0.5, 1.], "depth, normal Z and response of that vehicle");
     }
 }

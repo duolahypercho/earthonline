@@ -51,7 +51,10 @@ fn cl_gain(s: f32) -> f32 {
 }
 
 fn cl_export(n: vec4f, response: vec4f, cls: u32) {
-    if (cl_index == 0u || !cl_submitted || n.a < 0.5 || n.a > 0.8) { return; }
+    // Match the tag after the RGB10A2 store. Neither a car nor a city
+    // fragment may be used as evidence for an opaque person (or vice versa).
+    let expected = select(2u, 1u, cls == 4u);
+    if (cl_index == 0u || !cl_submitted || u32(round(n.a * 3.)) != expected) { return; }
     let i = cl_index - 1u;
     let row = atomicAdd(&cl_probes.taps[i].seen, 1u);
     if (row >= 16u) { return; }

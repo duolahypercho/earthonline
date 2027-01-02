@@ -1201,7 +1201,10 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     }
 // sf:end
 // sf:RESTIR_DI+
-    // di:proof if (rc_counts.mode != 0u && gn.a >= RC_GLASS_ALPHA) { atomicAdd(&rc_counts.glass, 1u); }
+    // di:proof if (rc_counts.mode != 0u && gn.a >= RC_GLASS_ALPHA) {
+    // di:proof     atomicAdd(&rc_counts.glass, 1u);
+    // di:proof     if (rc_view.restir.x > 0.5) { rc_save_receiver(p, d, gn, vec4f(0.), 41u, vec3f(0.), vec3f(0.), vec3f(0.)); }
+    // di:proof }
     var sample_di = rc_view.restir.x > 0.5 && gn.a < RC_GLASS_ALPHA;
     if (sample_di && !debug_view) {
         sample_di = rc_view.restir.y != 0.;

@@ -84,7 +84,12 @@ fn source(people: &str) -> anyhow::Result<String> {
     for marker in [crate::rt_composite::HOOK_MARKER, "// CAR_DI_COVERAGE", "// CAR_DI_LAMP"] {
         anyhow::ensure!(people.matches(marker).count() == 1, "missing or ambiguous lighting hook {marker}");
     }
-    let mut src = super::people_opaque_receiver_source(people, "AgOut", "ag_shade(in)"); // no vehicle, so no `--car-wear` entry
+    let src = super::people_opaque_receiver_source(people, "AgOut", "ag_shade(in)"); // no vehicle, so no `--car-wear` entry
+    finish_source(people, src)
+}
+
+fn finish_source(people: &str, mut src: String) -> anyhow::Result<String> {
+    let clustered = src.contains("fn cl_export(");
     let mut inject = |needle: &str, replacement: &str| -> anyhow::Result<()> {
         anyhow::ensure!(src.matches(needle).count() == 1, "missing or ambiguous people hook {needle}");
         src = src.replacen(needle, replacement, 1);
@@ -132,11 +137,22 @@ return lit + max(-0.24 * lit, change);"#)?;
         }}"#))?;
     let station = "c = vec4<f32>(mix(c.rgb, diff_c + spec_c + g.m.emissive.rgb, sub_w), c.a);";
     inject(station, &format!("ag_receiver_keep(vec3f(1. - sub_w));\n                {station}"))?;
-    src.push_str(MATERIAL_KEEP);
+    if clustered {
+        // Only this opaque people module can claim class 4. Keep the saved
+        // lamp addend in step with each channel of the physical material.
+        inject("cl_export(out.n, out.b, 3u);", "cl_export(out.n, out.b, 4u);")?;
+        src.push_str(&clustered_material_keep());
+    } else {
+        src.push_str(MATERIAL_KEEP);
+    }
     if f.rt_shadows && material_samples_requested() {
         material_samples(&mut src)?;
     }
     Ok(src)
+}
+
+pub(crate) fn clustered_material_keep() -> String {
+    MATERIAL_KEEP.replacen("rtg_a =", "cl_base *= k;\n    rtg_a =", 1)
 }
 
 fn material_samples_requested() -> bool {
@@ -227,6 +243,32 @@ pub(super) fn draw(pass: &mut wgpu::RenderPass<'_>, cmds: &wgpu::Buffer, runs: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clustered_reference_compiles_the_opaque_people_module() {
+        use crate::{agents, light_samples::clustered, look::{ShaderFeatures, with_shader_features}};
+        let f = ShaderFeatures {
+            physical_materials: true, rt_gi: true, rt_reflect: true, rt_shadows: true,
+            phys_sky: true, surface_lighting: true, source_lighting: true,
+            ..ShaderFeatures::NONE
+        };
+        agents::with_npc_realism_test_lock(|| with_shader_features(f, || {
+            let shading = "const SF_PEOPLE_SHADING: bool = true;\nconst SF_PEOPLE_BOUNCE: bool = true;\nconst SF_PEOPLE_LAMPS: bool = true;";
+            let people = agents::people_source(f, shading, false, true, false);
+            let raw = agents::people_opaque_receiver_source(&people, "AgOut", "ag_shade(in)");
+            let proof = finish_source(&people, clustered::instrument(raw, 3)).unwrap();
+            let module = wgpu::naga::front::wgsl::parse_str(&proof).unwrap();
+            let info = wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all(),
+            ).validate(&module).unwrap();
+            let entry = module.entry_points.iter().position(|e| e.name == "fs_rtg").unwrap();
+            let (buffer, _) = module.global_variables.iter().find(|(_, v)|
+                v.binding.is_some_and(|b| b.group == 1 && b.binding == 33)).unwrap();
+            assert!(info.get_entry_point(entry)[buffer].intersects(
+                wgpu::naga::valid::GlobalUse::WRITE | wgpu::naga::valid::GlobalUse::ATOMIC
+            ));
+        }));
+    }
 
     #[test]
     fn keep_forward_shading_without_both_opaque_trace_lobes() {

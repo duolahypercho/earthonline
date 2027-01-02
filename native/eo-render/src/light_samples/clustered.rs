@@ -52,8 +52,8 @@ pub(crate) fn supported_view() -> bool {
             && !crate::virtual_texture::visible::on())
 }
 
-// The city, props and car modules share this operand. Do not infer people
-// from geometry that merely went through an agent entry point.
+// The city, props and agents share this operand. Only the opaque people
+// material can reclassify an agent and apply its extra channel attenuation.
 pub(crate) fn instrument(mut src: String, class: u32) -> String {
     if !src.contains("fn sky_local_lights_ao(")
         || !src.contains("out.b = rtg_b;")
@@ -236,14 +236,26 @@ pub(super) fn decode(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2]) 
             );
         }
         let mut candidates = tap[3..].chunks_exact(10).take(seen).filter(|row| {
-            row[0] == winner[2] && row[7] == winner[3] && row[8..10] == winner[8..10]
+            (row[1] == 4) == (winner[0] == 1)
+                && row[0] == winner[2]
+                && row[7] == winner[3]
+                && row[8..10] == winner[8..10]
         });
         let first = candidates.next();
         let state = match winner[0] {
             0 => "no_composite_sample",
-            1 => "unsupported_people",
-            3 => "glass_excluded",
+            3 => {
+                let depth = f32::from_bits(winner[2]);
+                ensure!(
+                    (0.0..=1.0).contains(&depth) && winner[3] < 1 << 30,
+                    "invalid clustered glass surface"
+                );
+                sample["depth"] = depth.into();
+                sample["normal_rgb10"] = winner[3].into();
+                "glass_excluded"
+            }
             _ if seen > LIMIT => "candidate_overflow",
+            1 if first.is_none() => "unsupported_people",
             _ if first.is_none() => "no_matching_fragment",
             _ if candidates.next().is_some() => "ambiguous_fragment",
             _ => {
@@ -252,6 +264,7 @@ pub(super) fn decode(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2]) 
                     1 => "opaque",
                     2 => "props",
                     3 => "vehicles",
+                    4 => "people",
                     _ => anyhow::bail!("unknown clustered class"),
                 };
                 let scale = f32::from_bits(row[3]);
@@ -413,6 +426,32 @@ mod tests {
     }
 
     #[test]
+    fn clustered_reference_requires_packed_person_winner_and_response() {
+        let mut values = packet();
+        let winner = BYTES as usize / 4 + receiver_counts::SAMPLES;
+        values[17] = 4;
+        assert_eq!(
+            read(&values).unwrap()["samples"][0]["state"],
+            "no_matching_fragment"
+        );
+        values[winner] = 1;
+        let tap = &read(&values).unwrap()["samples"][0];
+        assert_eq!(tap["class"], "people");
+        assert_eq!(tap["state"], "accepted_lit");
+        values[24] ^= 1;
+        assert_eq!(
+            read(&values).unwrap()["samples"][0]["state"],
+            "unsupported_people"
+        );
+        values[winner] = 3;
+        let glass = &read(&values).unwrap()["samples"][0];
+        assert_eq!(glass["normal_rgb10"], 77);
+        assert!(glass.get("response").is_none() && glass.get("contribution_rgb").is_none());
+        values[winner + 2] = f32::NAN.to_bits();
+        assert!(read(&values).is_err());
+    }
+
+    #[test]
     fn clustered_reference_gpu_preserves_the_operand_and_selects_the_requested_pixel() {
         let src = include_str!("clustered.wgsl")
             .replace("@group(1) @binding(33)", "@group(0) @binding(1)")
@@ -445,6 +484,54 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
         )
         .expect("GPU readback required");
         assert_eq!(result[0], [0.5, 0.25, 0.125, 0.25, 1., 2., 2.5, 0.]);
+    }
+
+    #[test]
+    fn clustered_reference_gpu_follows_person_channels_and_packed_response() {
+        let src = include_str!("clustered.wgsl")
+            .replace("@group(1) @binding(33)", "@group(0) @binding(1)")
+            + &crate::agents::people_receiver::clustered_material_keep()
+            + r#"
+var<private> rtg_a: vec4f;
+var<private> rtg_b: vec4f;
+var<private> rtg_c: vec4f;
+var<private> rtg_d: vec4f;
+@group(0) @binding(0) var<storage, read_write> result: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x != 0u) { return; }
+    cl_start(vec4f(4.5, 4.5, .25, 1.));
+    cl_inside = true;
+    cl_submitted = true;
+    cl_scale = 1.;
+    rtg_b = vec4f(.3, .7, .9, .45);
+    _ = cl_operand(vec3f(.5, .25, .125), vec3f(4.), false, true);
+    ag_receiver_keep(vec3f(.5, .125, .75));
+    ag_receiver_keep(vec3f(.5));
+    let n = vec4f(.5, 1., .5, 1. / 3.);
+    cl_export(n, rtg_b, 3u);
+    cl_export(vec4f(n.rgb, .67), rtg_b, 4u);
+    cl_export(n, rtg_b, 4u);
+    result[0] = vec4f(f32(atomicLoad(&cl_probes.taps[0].seen)),
+        bitcast<f32>(cl_probes.taps[0].records[4]),
+        bitcast<f32>(cl_probes.taps[0].records[5]),
+        bitcast<f32>(cl_probes.taps[0].records[6]));
+    result[1] = vec4f(unpack2x16float(cl_probes.taps[0].records[8]),
+                      unpack2x16float(cl_probes.taps[0].records[9]));
+}"#;
+        let words = controls(&[[0.5, 0.5]], [10, 10], 72);
+        let result = crate::metal_energy_tests::read_grid_with_input(
+            src,
+            1,
+            1,
+            Some((1, bytemuck::cast_slice(&words))),
+        )
+        .expect("GPU readback required");
+        assert_eq!(result[0][..4], [1., 0.5, 0.0625, 0.1875]);
+        use crate::ambient_bake::{f16_bits, f16_value};
+        let packed =
+            [0.3 * 0.25, 0.7 * 0.0625, 0.9 * 0.375, 0.45].map(|value| f16_value(f16_bits(value)));
+        assert_eq!(result[0][4..], packed);
     }
 
     #[test]
