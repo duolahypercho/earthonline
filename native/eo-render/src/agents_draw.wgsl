@@ -5749,12 +5749,17 @@ fn ag_car_far_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>
     let g = skyu.lights.yzw;
     let base = g.x * g.y * g.z * (1u + SKY_CLUSTER_CAP);
     let count = min(sky_clusters[base], SKY_STREAK_CAP);
+// sf:INTERIOR_VOLUMES_AGENTS+
+    let receiver = iv_light_receiver(iv_air(world, n), TRUE_SOURCES && count > 0u);
+// sf:end
     var out = vec3<f32>(0.0);
     for (var k = 0u; k < count; k = k + 1u) {
         let li = sky_lights[sky_clusters[base + 1u + k]];
+        if (li.pad < -500. && world.y < li.pad + 1000.) { continue; }
         let d = li.pos - world;
-        let d2 = max(dot(d, d), 0.04);
-        let dist = sqrt(d2);
+        let d2_raw = dot(d, d);
+        let d2 = max(d2_raw, 0.04);
+        let dist = sqrt(select(d2, max(d2_raw, 1e-8), SF_SOURCE_LIGHTING));
         let l = d / dist;
         let nl = dot(n, l);
         let w = clamp(1.0 - pow(dist / max(li.range, 1e-3), 4.0), 0.0, 1.0);
@@ -5779,8 +5784,8 @@ fn ag_car_far_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>
         var shape = 1.0;
         if (li.kind == 0u) {
             shape = max(sky_cine_cobra(l, li.dir), SKY_CINE_STREAK_LENS);
-        } else if (li.kind == 3u) {
-            shape = max(smoothstep(li.cos_outer, li.cos_inner, ca), SKY_CINE_STREAK_LENS);
+        } else if (li.kind == 2u || li.kind == 3u) {
+            shape = sky_streak_cone(li, ca);
         } else if (li.kind == 1u) {
             let dep = asin(clamp(l.y, -1.0, 1.0)) * 57.29578;
             let hl = normalize(vec2<f32>(-l.x, -l.z) + vec2<f32>(1e-6, 0.0));
@@ -5802,6 +5807,9 @@ fn ag_car_far_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>
         if (e <= 0.0) {
             continue;
         }
+// sf:INTERIOR_VOLUMES_AGENTS+
+        if (!iv_receives_lamp(receiver, li.pos, (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.)) { continue; }
+// sf:end
         let rc = sqrt(rc2);
         var bound = d2 / (LK_PI * src * src * nl);
         if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {

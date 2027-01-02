@@ -511,9 +511,19 @@ fn sky_cine_film(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, t: vec3<f32>, at: f32
 // sf:end
 }
 
+// Both wet surfaces and car paint see the source aimed at the receiver.
+// Only a lifted street head has a separate, visible lens beyond its pool.
+// The two zero cutoffs encode a legacy plain point.
+fn sky_streak_cone(li: SkyLight, ca: f32) -> f32 {
+    if (li.kind == 2u && li.cos_outer == 0. && li.cos_inner == 0.) { return 1.; }
+    var shape = select(0., 1., ca >= li.cos_outer);
+    if (li.cos_inner > li.cos_outer) { shape = smoothstep(li.cos_outer, li.cos_inner, ca); }
+    return select(shape, max(shape, SKY_CINE_STREAK_LENS), li.kind == 3u && li.size > 0.);
+}
+
 /// (stage L3) The streak lights' reflections in the wet film at a street
-/// point (radiance): every one, whatever its distance (no reach), its
-/// emission toward the point the larger of its pool's and its lens's.
+/// point. Source lighting applies the range window. A street lamp keeps
+/// the larger of the pool and lens radiance toward this point.
 // sf:SOURCE_LIGHTING+
 // The streak list is global. Apply the same radial window as the clustered
 // direct light, even when this receiver belongs to a different cluster.
@@ -533,9 +543,10 @@ fn sky_streak_window(li: SkyLight, d2: f32) -> f32 {
     let w = clamp(1.0 - r2 * r2, 0.0, 1.0);
     return w * w;
 }
-fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, thin_glass: bool) -> vec3<f32> {
-// sf:SOURCE_LIGHTING-
-fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+// sf:INTERIOR_VOLUMES+
+fn sky_cine_streaks(world: vec3f, n: vec3f, v: vec3f, thin_glass: bool, receiver: IvLightReceiver) -> vec3f {
+// sf:INTERIOR_VOLUMES-
+fn sky_cine_streaks(world: vec3f, n: vec3f, v: vec3f, thin_glass: bool) -> vec3f {
 // sf:end
     let g = skyu.lights.yzw;
     let base = g.x * g.y * g.z * (1u + SKY_CLUSTER_CAP);
@@ -584,13 +595,15 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     var out = vec3<f32>(0.0);
     for (var k = 0u; k < count; k = k + 1u) {
         let li = sky_lights[sky_clusters[base + 1u + k]];
+        if (li.pad < -500. && world.y < li.pad + 1000.) { continue; }
         let d = li.pos - world;
-        let d2 = max(dot(d, d), 0.04);
+        let d2_raw = dot(d, d);
+        let d2 = max(d2_raw, 0.04);
 // sf:SOURCE_LIGHTING+
-        var incident = sky_streak_window(li, d2);
+        var incident = sky_streak_window(li, d2_raw);
         if (incident <= 0.0 || li.intensity <= 0.0) { continue; }
 // sf:end
-        let dist = sqrt(d2);
+        let dist = sqrt(max(d2_raw, 1e-8));
         let l = d / dist;
         if (dot(ns, l) <= 0.0) {
             continue;
@@ -600,8 +613,8 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
         var src = SKY_CINE_SRC_STREET;
         if (li.kind == 0u) {
             shape = max(sky_cine_cobra(l, li.dir), SKY_CINE_STREAK_LENS);
-        } else if (li.kind == 3u) {
-            shape = max(smoothstep(li.cos_outer, li.cos_inner, ca), SKY_CINE_STREAK_LENS);
+        } else if (li.kind == 2u || li.kind == 3u) {
+            shape = sky_streak_cone(li, ca);
         } else if (li.kind == 1u) {
             let dep = asin(clamp(l.y, -1.0, 1.0)) * 57.29578;
             let hl = normalize(vec2<f32>(-l.x, -l.z) + vec2<f32>(1e-6, 0.0));
@@ -647,8 +660,10 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
 // sf:end
         }
         // the source's size widens the lobe both ways (as the clusters' specular)
-// sf:SOURCE_LIGHTING+
         if (shape <= 0.0) { continue; }
+// sf:INTERIOR_VOLUMES+
+        if (!iv_receives_lamp(receiver, li.pos, (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.)) { continue; }
+// sf:SOURCE_LIGHTING+
         // Use the surface normal for map bias. The film grain only shapes
         // the lobe. Unassigned or uncovered maps keep the range fade.
         if (LS_SHADER && li.pad >= 1.0 && !thin_glass) {
@@ -1693,12 +1708,12 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:end
     if (LK_STREAKS && SKY_CINE_FULL && cine && sky_streak_w > 0.0) {
         let le_st = select(1.0, EO_SURFACE_SPEC_GAIN * select(1.0, EO_FLOOR_SPEC_GAIN, n.y > 0.65), EO_LIGHT_ENV_ACTIVE);
-// sf:SOURCE_LIGHTING&INTERIOR_PBR|SOURCE_LIGHTING&INTERIOR_VOLUMES+
+// sf:INTERIOR_VOLUMES+
+        out = out + sky_cine_streaks(world, n, v, is_thin_glass_loc, IvLightReceiver(lamp_air, lamp_room, lamp_parts, TRUE_SOURCES)) * le_st;
+// sf:!INTERIOR_VOLUMES&INTERIOR_PBR+
         out = out + sky_cine_streaks(world, n, v, is_thin_glass_loc) * le_st;
-// sf:SOURCE_LIGHTING&!INTERIOR_PBR&!INTERIOR_VOLUMES+
+// sf:!INTERIOR_VOLUMES&!INTERIOR_PBR+
         out = out + sky_cine_streaks(world, n, v, false) * le_st;
-// sf:SOURCE_LIGHTING-
-        out = out + sky_cine_streaks(world, n, v) * le_st; // (stage L3) the lights' streaks on the wet street
 // sf:end
     }
     if (EO_LIGHT_ENV_ACTIVE) {

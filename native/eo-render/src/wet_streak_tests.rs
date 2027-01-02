@@ -1,26 +1,22 @@
-// Reuse the depth strip from the cascade tests. Running the actual wet
-// loop and PCF lookup keeps the negative control on the same GPU and atlas.
-#[test]
-fn source_wet_streak_gpu_respects_visible_lamp_power_and_atlas_coverage() {
+fn streak_fixture(source_lighting: bool, atlas: bool, car: bool) -> String {
     fn block(text: &str, marker: &str) -> String {
         let start = text.find(marker).unwrap_or_else(|| panic!("missing {marker}"));
         let rest = &text[start..];
         rest[..rest.find("\n}").unwrap() + 2].to_string() + "\n"
     }
     assert_eq!(crate::sky_reflect::LAMP_KIND, 64);
-    let source = |source_lighting: bool, atlas: bool| {
-        let f = ShaderFeatures {
-            source_lighting, photoreal: true, interior_volumes: atlas, ..ShaderFeatures::NONE
-        };
-        let sky = with_shader_features(f, || sf_select(crate::wgsl!("sky_light.wgsl")));
-        let mut src = block(crate::wgsl!("sky_light_core.wgsl"), "struct SkyLight {");
-        src += r#"
+    let f = ShaderFeatures {
+        source_lighting, photoreal: true, interior_volumes: atlas, ..ShaderFeatures::NONE
+    };
+    let sky = with_shader_features(f, || sf_select(crate::wgsl!("sky_light.wgsl")));
+    let mut src = block(crate::wgsl!("sky_light_core.wgsl"), "struct SkyLight {");
+    src += r#"
 @group(0) @binding(0) var<storage, read_write> samples: array<f32>;
 @group(0) @binding(1) var lx_light_shadow_atlas: texture_depth_2d_array;
 @group(0) @binding(2) var lk_shadow_cmp: sampler_comparison;
 @group(0) @binding(3) var lk_ao: texture_2d<f32>;
 var<private> lx_light_shadow_table: array<vec4f, 6>;
-struct Rig { lights: vec4u, night: vec4f, eye: vec4f, cluster: vec4f, res: vec4f, more2: vec4f }
+struct Rig { lights: vec4u, night: vec4f, eye: vec4f, cluster: vec4f, res: vec4f, more2: vec4f, flags: vec4u }
 var<private> skyu: Rig;
 var<private> sky_clusters: array<u32, 67>;
 var<private> sky_lights: array<SkyLight, 1>;
@@ -58,23 +54,62 @@ fn sf_rear_lamp_shape(l: vec3f, d: vec3f) -> f32 { return 0.; }
 // (only with TRUE_SOURCES, off here; head_lamp.rs has its own tests)
 fn sf_head_lamp_shape(l: vec3f, d: vec3f) -> f32 { return 0.; }
 "#;
-        src += crate::light_shadow::use_wgsl(atlas).split_once("fn ls_led(").unwrap().0;
-        for line in sky.lines().filter(|s| [
-            "const SKY_CINE_COBRA_", "const SKY_CINE_BEAM_", "const SKY_CINE_SRC_",
-            "const SKY_CINE_STREAK_", "const SKY_CINE_PUDDLE_ALPHA:", "const SKY_HEAD_STRAY",
-            "const SKY_NEON_KIND:", "const SKY_STREAK_CAP:",
-        ].iter().any(|k| s.starts_with(*k))) {
+    src += crate::light_shadow::use_wgsl(atlas).split_once("fn ls_led(").unwrap().0;
+    for line in sky.lines().filter(|s| [
+        "const SKY_CINE_COBRA_", "const SKY_CINE_BEAM_", "const SKY_CINE_SRC_",
+        "const SKY_CINE_STREAK_", "const SKY_CINE_PUDDLE_ALPHA:", "const SKY_HEAD_STRAY",
+        "const SKY_NEON_KIND:", "const SKY_STREAK_CAP:",
+    ].iter().any(|k| s.starts_with(*k))) {
+        src += line;
+        src += "\n";
+    }
+    for name in ["sky_cine_cobra", "sky_head_glare", "sky_cine_low_beam", "sky_cine_film", "sky_streak_cone"] {
+        src += &block(&sky, &format!("fn {name}("));
+    }
+    if source_lighting {
+        src += &block(&sky, "fn sky_streak_window(");
+    }
+    if atlas {
+        let rooms = &crate::interior_volumes::WGSL;
+        src += &block(rooms, "struct IvLightReceiver {");
+        src += &block(rooms, "fn iv_receives_lamp(");
+        src += "fn iv_lamp_shares(r: i32, parts: u32, p: vec3f, pos: vec3f, tube: bool) -> bool { return true; }\n";
+    }
+    src += &block(&sky, "fn sky_cine_streaks(");
+    if car {
+        // Use the same global streak list for both receivers. The test controls
+        // room visibility and isolates the lamp term from the two different BRDFs.
+        let draw = with_shader_features(f, || sf_select(crate::wgsl!("agents_draw.wgsl")));
+        src = src.replace("const TRUE_SOURCES = false;", "const TRUE_SOURCES = true;");
+        src += &format!("const SF_SOURCE_LIGHTING = {source_lighting};\n");
+        src += r#"
+const SF_CAR_REFLECTIONS = true;
+const SKY_CINE_FULL = true;
+const SKY_LIGHTS = 1u;
+const SKY_CINEMATIC = 2u;
+fn sky_on(flags: u32, mask: u32) -> bool { return true; }
+struct Frame { copy_step: vec4f }
+var<private> frame: Frame;
+struct Look { key: vec4f }
+var<private> look: Look;
+fn lk_luma(a: vec3f) -> f32 { return a.x; }
+fn lk_ggx(n: vec3f, v: vec3f, l: vec3f, f0: vec3f, r: f32) -> vec3f { return vec3f(1.); }
+"#;
+        if atlas {
+            src += r#"
+fn iv_air(world: vec3f, n: vec3f) -> vec3f { return world; }
+fn iv_light_receiver(world: vec3f, enabled: bool) -> IvLightReceiver {
+    return IvLightReceiver(world, -1, 0u, enabled);
+}
+"#;
+        }
+        for line in draw.lines().filter(|s| s.starts_with("const AG_CAR_FAR_") || s.starts_with("const AG_CAR_LAMP_WHITE:")) {
             src += line;
             src += "\n";
         }
-        for name in ["sky_cine_cobra", "sky_head_glare", "sky_cine_low_beam", "sky_cine_film"] {
-            src += &block(&sky, &format!("fn {name}("));
-        }
-        if source_lighting {
-            src += &block(&sky, "fn sky_streak_window(");
-        }
-        src += &block(&sky, "fn sky_cine_streaks(");
-        src += r#"
+        src += &block(&draw, "fn ag_car_far_lights(");
+    }
+    src += r#"
 @compute @workgroup_size(1)
 fn furnace(@builtin(global_invocation_id) id: vec3u) {
     let index = id.z * arrayLength(&samples) / 2u + id.x * 8u + id.y;
@@ -123,12 +158,76 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     sky_lights[0] = li;
     let le_st = 1.;
     let is_thin_glass_loc = i == 5u;
+    let lamp_air = world;
+    let lamp_room = -1;
+    let lamp_parts = 0u;
     var out = vec3f(0.);
 "#;
-        src += sky.lines().find(|s| s.contains("out = out + sky_cine_streaks(")).unwrap();
-        src += "\n    samples[index] = out.r;\n}\n";
-        src
-    };
+    src += sky.lines().find(|s| s.contains("out = out + sky_cine_streaks(")).unwrap();
+    src += "\n    samples[index] = out.r;\n}\n";
+    src
+}
+
+#[test]
+fn reflection_lamps_keep_their_cone_storey_and_room_in_both_loops() {
+    use crate::wgsl_cpu::{Shader, V};
+
+    for source in [false, true] {
+        for rooms in [false, true] {
+            let src = streak_fixture(source, rooms, true);
+            let m = wgpu::naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                .validate(&m).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            let mut shader = Shader::new(m);
+            shader.stub("sky_cine_film", V::F(1.));
+            let V::L(mut rig) = shader.zeros("Rig") else { unreachable!() };
+            rig[0] = V::L(vec![V::U(1); 4]);
+            shader.store(&shader.global("skyu"), V::L(rig));
+            let mut cluster = vec![V::U(0); 67];
+            cluster[65] = V::U(1);
+            shader.store(&shader.global("sky_clusters"), V::L(cluster));
+            let sample = |shader: &Shader, kind, size, cone: [f32; 2], facing: f32, pad| {
+                let pos = V::vec(&[0., 3., 4.]);
+                let axis = V::vec(&[0., -0.6 * facing, -0.8 * facing]);
+                let lamp = V::L(vec![pos, V::F(25.), V::vec(&[1.; 3]), V::F(10.), axis,
+                    V::F(cone[0]), V::F(cone[1]), V::U(kind), V::F(size), V::F(pad)]);
+                shader.store(&shader.global("sky_lights"), V::L(vec![lamp]));
+                let mut args = vec![V::vec(&[0.; 3]), V::vec(&[0., 1., 0.]), V::vec(&[0., 0.6, -0.8])];
+                let mut wet = args.clone();
+                wet.push(V::B(false));
+                if rooms { wet.push(V::L(vec![V::vec(&[0.; 3]), V::I(-1), V::U(0), V::B(true)])); }
+                args.extend([V::vec(&[0.04; 3]), V::F(0.1)]);
+                let film = shader.call("sky_cine_streaks", wet).unwrap();
+                let paint = shader.call("ag_car_far_lights", args).unwrap();
+                [film.list()[0].f(), paint.list()[0].f()]
+            };
+            let base = sample(&shader, 2, 0.015, [0., 0.6], 1., 0.);
+            assert!(base.iter().all(|v| *v > 0.));
+            assert_eq!(sample(&shader, 2, 0.015, [0., 0.6], -1., 0.), [0.; 2]);
+            assert_eq!(sample(&shader, 3, 0., [0.17, 0.87], -1., 0.), [0.; 2]);
+            assert!(sample(&shader, 3, 2., [0.17, 0.87], -1., 0.).iter().all(|v| *v > 0.));
+            for cone in [[-2., -1.], [-2., -1.5], [0., 0.]] {
+                assert_eq!(sample(&shader, 2, 0., cone, -1., 0.), base);
+            }
+            for kind in [4, 11] {
+                assert!(sample(&shader, kind, 0.5, [-0.3, 0.45], 1., -1000.).iter().all(|v| *v > 0.));
+                assert_eq!(sample(&shader, kind, 0.5, [-0.3, 0.45], 1., -999.), [0.; 2]);
+            }
+            if rooms {
+                shader.stub("iv_lamp_shares", V::B(false));
+                assert_eq!(sample(&shader, 2, 0.015, [0., 0.6], 1., 0.), [0.; 2]);
+                assert_eq!(sample(&shader, 11, 0.5, [-0.3, 0.45], 1., 0.), [0.; 2]);
+            }
+        }
+    }
+}
+
+// Reuse the depth strip from the cascade tests. Running the actual wet
+// loop and PCF lookup keeps the negative control on the same GPU and atlas.
+#[test]
+fn source_wet_streak_gpu_respects_visible_lamp_power_and_atlas_coverage() {
+    let source = |lighting, atlas| streak_fixture(lighting, atlas, false);
     let opts = crate::GpuOptions::default();
     let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
         Ok(ctx) => ctx,
