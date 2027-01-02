@@ -3029,8 +3029,8 @@
     "owner": "eo-render",
     "decision": "optional",
     "condition": "",
-    "reason": "The user can select channels or exclude them from diagnostic output.",
-    "test": "native/eo-render/src/devlog.rs#channel_mask_parsing_and_exclusions"
+    "reason": "The connected client now accepts the same channel list as local play. A missing list must leave the next game option untouched.",
+    "test": "native/eo-app/src/net.rs#online_diagnostics_share_validation_without_consuming_game_options"
   },
   {
     "features": [
@@ -6491,6 +6491,16 @@
   },
   {
     "features": [
+      "lumen-lite"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Opt in with traced opaque GI, a light field and the native radiance cache. When both gathers are enabled, the last one selected wins.",
+    "reason": "A supported field can supply diffuse light in place of screen probes. Receivers without field coverage keep their ray fallback.",
+    "test": "native/eo-render/src/lumen/final_gather.rs#lumen_lite_owns_only_a_supported_native_field"
+  },
+  {
+    "features": [
       "lumen-probe-visibility",
       "lumen-screen-probes"
     ],
@@ -6529,6 +6539,16 @@
     "condition": "Requires the lighting group, reflection support and eligible surfaces.",
     "reason": "Reflections can use the shared indirect lighting resources.",
     "test": "native/eo-render/src/lumen/reflection_tests.rs#lumen_reflections_dispatch_and_screen_bindings_are_independent"
+  },
+  {
+    "features": [
+      "lumen-restir-gather"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Opt in with traced opaque GI, screen probes, probe visibility and a receiver history binding. When both gathers are enabled, the last one selected wins.",
+    "reason": "The selected gather reuses probe proposals with current lighting. Only one gather owns each receiver.",
+    "test": "native/eo-render/src/lumen/layout_tests.rs#lumen_final_gather_layouts_choose_one_owner_and_bind_the_native_cache"
   },
   {
     "features": [
@@ -7344,13 +7364,22 @@
   },
   {
     "features": [
-      "occlusion",
+      "occlusion"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Occlusion culling stays on by default. Play and clips can now explicitly restore it after a disable. The last switch wins.",
+    "test": "native/eo-app/src/main.rs#occlusion_defaults_on_and_the_last_switch_wins_in_clips_and_play"
+  },
+  {
+    "features": [
       "upload-ring"
     ],
     "owner": "eo-app",
     "decision": "normal",
     "condition": "",
-    "reason": "The renderer requests visibility checks and the upload queue uses the staging ring.",
+    "reason": "The upload queue uses the staging ring by default.",
     "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
   },
   {
@@ -8350,8 +8379,8 @@
     "owner": "eo-app",
     "decision": "optional",
     "condition": "",
-    "reason": "A running diagnostic log can use a chosen frame threshold and report interval.",
-    "test": "native/eo-app/src/switch_census/activation.rs#diagnostic_reports_use_the_selected_mode_and_require_real_values"
+    "reason": "Connected and local clients share the hitch threshold and reporting interval. The threshold must be positive and the interval at least 100 ms. These values only affect an active logger.",
+    "test": "native/eo-app/src/diagnostics.rs#disabling_an_inherited_logger_leaves_the_destination_untouched"
   },
   {
     "features": [
@@ -8370,8 +8399,8 @@
     "owner": "eo-render",
     "decision": "optional",
     "condition": "",
-    "reason": "A user can select which performance tags to log.",
-    "test": "native/eo-render/src/perf_log.rs#tag_mask_parses_single_multiple_and_all"
+    "reason": "The connected client accepts the same tags as local play. A nonempty tag selection enables performance logging unless a later switch disables it.",
+    "test": "native/eo-app/src/diagnostics.rs#disabling_an_inherited_logger_leaves_the_destination_untouched"
   },
   {
     "features": [
@@ -9213,6 +9242,16 @@
     "condition": "Inspect windscreen, dry cabin and covered glass during rain.",
     "reason": "Rain beads should be restricted to wet exposed glass.",
     "test": "native/eo-render/src/rain_beads.rs#rain_beads_is_off_unless_asked_and_the_last_word_wins"
+  },
+  {
+    "features": [
+      "ray-query-preview"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Explicitly request a traced pass on a Vulkan or DX12 hardware adapter with query support and sufficient scene capacity.",
+    "reason": "This device preview leaves lighting choices independent. Metal retains its existing eligibility rules.",
+    "test": "native/eo-render/src/rt_scene/query_device.rs#lumen_query_device_never_implies_a_pass_or_enables_a_software_adapter"
   },
   {
     "features": [
@@ -10404,14 +10443,23 @@
   },
   {
     "features": [
-      "slow-spots",
-      "slow-spots-ms"
+      "slow-spots"
     ],
     "owner": "eo-app",
     "decision": "optional",
     "condition": "",
     "reason": "Local play can record the location of a sustained delay. Setting a limit alone leaves recording off.",
     "test": "native/eo-app/src/switch_census/activation.rs#diagnostic_reports_use_the_selected_mode_and_require_real_values"
+  },
+  {
+    "features": [
+      "slow-spots-ms"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The connected parser also accepts a positive delay limit. Only local play records locations, and the limit alone leaves recording off.",
+    "test": "native/eo-render/src/slow_spots.rs#slow_spots_are_off_unless_asked"
   },
   {
     "features": [
@@ -10454,6 +10502,16 @@
     "condition": "Requires kit mesh parts or masonry openings.",
     "reason": "Trim and joined edges use the kit's material and geometry settings.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "software-rays-only"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "At device startup this option disables hardware ray queries and preserves lighting requests. Software lighting still needs its own scene inputs.",
+    "test": "native/eo-app/src/flags/lumen.rs#lumen_software_only_is_a_device_control_and_keeps_pass_requests"
   },
   {
     "features": [
@@ -11090,6 +11148,16 @@
     "condition": "Inspect a dolly across the layer boundary with and without the sun visible.",
     "reason": "Shadow resolution changes with distance and camera scale.",
     "test": "native/eo-render/src/sun_rule.rs#validate_the_clipmap_receivers"
+  },
+  {
+    "features": [
+      "sun-cutout-shadows"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Opt in with active sun shadows, camera cutouts and eligible opaque UV0 alpha mask layers.",
+    "reason": "The sun shadow pass uses the camera mask layers to leave openings in opaque sheets. Blended materials stay excluded.",
+    "test": "native/eo-render/src/look/shadow_cutouts.rs#sun_cutout_layers_follow_camera_flags_and_skip_transmittance_bits"
   },
   {
     "features": [
