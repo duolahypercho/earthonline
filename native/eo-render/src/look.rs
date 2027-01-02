@@ -7121,7 +7121,7 @@ fn ao_texture_with(device: &wgpu::Device, format: wgpu::TextureFormat, size: (u3
         .create_view(&Default::default())
 }
 
-fn shadow_texture(device: &wgpu::Device, size: u32, pages: bool) -> (Vec<wgpu::TextureView>, wgpu::TextureView, u64) {
+fn shadow_texture(device: &wgpu::Device, size: u32, pages: bool, readable: bool) -> (Vec<wgpu::TextureView>, wgpu::TextureView, u64) {
     let count = CASCADES as u32 + u32::from(pages);
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("sun-shadow-cascades"),
@@ -7130,7 +7130,8 @@ fn shadow_texture(device: &wgpu::Device, size: u32, pages: bool) -> (Vec<wgpu::T
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: SHADOW_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+            | if readable { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
         view_formats: &[],
     });
     let layers = (0..count)
@@ -7214,7 +7215,7 @@ impl LookGpu {
             let opts = crate::counted::EntryOptions { min_window: REFRESH_SCHEDULE.len(), ..Default::default() };
             c.register_with("shadow", &shadow_counters, lists, opts)
         });
-        let (shadow_layers, shadow_array, shadow_bytes) = shadow_texture(device, options.shadow_map, false);
+        let (shadow_layers, shadow_array, shadow_bytes) = shadow_texture(device, options.shadow_map, false, capture.0);
         let cmp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow-compare"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -8352,7 +8353,8 @@ impl LookGpu {
         let pages = self.compiled.virtual_shadow_maps && crate::virtual_shadow::supported(&options);
         if options.shadow_map != self.options.shadow_map || pages != self.virtual_maps.is_some() {
             let side = options.shadow_map.max(256);
-            let (layers, array, bytes) = shadow_texture(device, side, pages);
+            let readable = self.shadow_array.texture().usage().contains(wgpu::TextureUsages::COPY_SRC);
+            let (layers, array, bytes) = shadow_texture(device, side, pages, readable);
             let old = u64::from(self.shadow_array.texture().width()).pow(2) * 2 * self.shadow_layers.len() as u64;
             self.bytes -= old + self.virtual_maps.as_ref().map_or(0, |m| m.buffer_bytes());
             self.virtual_maps = pages.then(|| crate::virtual_shadow::Maps::new(device, side));

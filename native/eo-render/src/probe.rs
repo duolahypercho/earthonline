@@ -30,6 +30,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
+pub mod layers;
+
 pub const MIPS: u32 = 6;
 /// Kit buildings past this distance from the capture point draw as their box
 /// in the probe (the kit's near rung radius, `LOD_DISTANCE_M[0]`).
@@ -183,6 +185,7 @@ struct State {
     frame: u64,
     /// The face this frame draws (decided in `update`, encoded in `encode`).
     this_frame: Option<(u32, Vec3)>,
+    retain_depth: layers::Retention,
     lobe_pending: bool,
     /// Hold the front cube: no capture starts or advances (tests comparing frames).
     frozen: bool,
@@ -376,7 +379,8 @@ impl ProbeGpu {
                 view_formats: &[],
             })
         };
-        let raw = tex("probe-raw", 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, PROBE_FORMAT);
+        let copies = if capture.0 { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() };
+        let raw = tex("probe-raw", 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | copies, PROBE_FORMAT);
         let raw_layers: Vec<wgpu::TextureView> = (0..6)
             .map(|l| raw.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: l, array_layer_count: Some(1), ..Default::default() }))
             .collect();
@@ -386,7 +390,7 @@ impl ProbeGpu {
         let level = |i: usize, m: u32| {
             cubes[i].create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), base_mip_level: m, mip_level_count: Some(1), ..Default::default() })
         };
-        let depth_tex = tex("probe-depth", 1, wgpu::TextureUsages::RENDER_ATTACHMENT, init.depth_format);
+        let depth_tex = tex("probe-depth", 1, wgpu::TextureUsages::RENDER_ATTACHMENT | copies, init.depth_format);
         let depth = depth_tex.create_view(&Default::default());
         let buf = |label: &str, size: u64, usage: wgpu::BufferUsages| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size.max(16), usage, mapped_at_creation: false });
         let frame_buf = buf("probe-frame", 160, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
@@ -549,7 +553,7 @@ impl ProbeGpu {
             other: None,
             formats: (init.hdr_format, init.depth_format),
             sampler,
-            state: Mutex::new(State { front_pos: None, front: 0, capturing: None, hour: f64::NAN, sky_up: f64::NAN, frame: 0, this_frame: None, lobe_pending: false, frozen: false, defer_run: 0, face_counts: None, count_asked: None, count_due: false, count_read_pos: None, last_written_face: None, stats: ProbeStats::default() }),
+            state: Mutex::new(State { front_pos: None, front: 0, capturing: None, hour: f64::NAN, sky_up: f64::NAN, frame: 0, this_frame: None, retain_depth: Default::default(), lobe_pending: false, frozen: false, defer_run: 0, face_counts: None, count_asked: None, count_due: false, count_read_pos: None, last_written_face: None, stats: ProbeStats::default() }),
             object_count: init.object_count,
             bytes,
         }
@@ -582,6 +586,7 @@ impl ProbeGpu {
         s.front_pos = None;
         s.capturing = None;
         s.this_frame = None;
+        s.retain_depth = Default::default();
     }
 
     /// Per frame, before `encode`: decide whether a face is drawn this frame
@@ -593,6 +598,7 @@ impl ProbeGpu {
         let (hour, sky_up) = dark_key(hour, sky_up, crate::true_sources::lights_out());
         let mut s = self.state.lock().unwrap();
         s.frame += 1;
+        s.retain_depth = Default::default();
         // the last frame drew its face (none was moved off after `update` chose it), or no capture runs.
         if s.this_frame.is_some() || s.capturing.is_none() {
             s.defer_run = 0;
@@ -884,7 +890,11 @@ impl ProbeGpu {
         ts: Option<(&wgpu::QuerySet, u32)>,
         bound: Option<u32>,
     ) -> bool {
-        let job = self.state.lock().unwrap().this_frame;
+        let (job, depth_store) = {
+            let mut s = self.state.lock().unwrap();
+            let (frame, job) = (s.frame, s.this_frame);
+            (job, s.retain_depth.on_encode(frame, job.map(|(face, _)| face)))
+        };
         let Some((face, _pos)) = job else {
             if let Some((q, b)) = ts {
                 enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -911,7 +921,7 @@ impl ProbeGpu {
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: depth_store }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: tw,
