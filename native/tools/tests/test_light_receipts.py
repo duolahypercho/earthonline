@@ -970,6 +970,27 @@ class ClipReceipts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "0001.png"):
             self.verify()
 
+    def test_sun_step_requires_an_observed_hold_and_the_exact_jump_tick(self):
+        for root in (self.on, self.off):
+            plan = root / "capture/clip.json"
+            replace(plan, lambda clips: clips[0].update(hour_step_at_s=0.1))
+            replace(root / "inputs.json", lambda r: r["camera"].update(sha256=check.digest(plan.read_bytes())))
+            data = json.loads((root / "road.json").read_bytes())
+            data["sun_clock"] = "keyed"
+            for row in data["frames"]:
+                row.update(time_of_day=14 if row["sim_frame"] < 6 else 16, sun_sim_time_s=12 + row["t_s"])
+            save(root / "road.json", data)
+        self.assertTrue(self.verify()["clips"]["road"]["sun_change"])
+        for wrong in (14, 15):
+            replace(self.off / "road.json", lambda d: d["frames"][1].update(time_of_day=wrong))
+            with self.assertRaisesRegex(ValueError, "wrong sun clock"):
+                self.verify()
+        data = json.loads((self.on / "road.json").read_bytes())
+        spec = json.loads((self.on / "capture/clip.json").read_bytes())[0]
+        for at in (0, 0.21, True):
+            with self.assertRaisesRegex(ValueError, "invalid daylight step"):
+                check.clip_sequence(dict(spec, hour_step_at_s=at), data, "a"*40, True)
+
     def test_fixed_and_simulated_sun_must_match_the_rendered_hour(self):
         for root in (self.on, self.off):
             path = root / "capture/clip.json"

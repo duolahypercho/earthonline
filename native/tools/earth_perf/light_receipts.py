@@ -1126,6 +1126,11 @@ def clip_sequence(spec, clip, commit, requested, *, walking=False):
     # clip.rs saves draw zero and every Nth draw, inclusive of the end if aligned.
     step = math.floor(60 / rate + 0.5)
     images = math.floor(seconds * 60 + 0.5) // step + 1
+    if "hour_step_at_s" in spec:
+        at = spec["hour_step_at_s"]
+        require(finite(at) and 0 < at <= (images - 1) * step / 60 and clip.get("sun_clock") == "keyed"
+                and finite(spec.get("hour_end")) and 0 <= spec["hour_end"] <= 48,
+                "invalid daylight step or missing saved hold")
     require(sequence["seconds"] == seconds and sequence["sim_fps"] == 60
             and sequence["written_fps"] == 60 / step
             and len(clip["frames"]) == sequence["written_frames"] == images > 1,
@@ -1188,8 +1193,11 @@ def clip_frame(folder, spec, clip, row, n, tick, *, walking=False):
             smooth = flag(clip["command_line"], "smooth-time")
             require(smooth is None or (mode == "simulation") == smooth, "sun clock switch mismatch")
     if "hour_end" in spec:
-        x = min(1, row["t_s"] / clip["sequence"]["seconds"])
-        expected = hour + (spec["hour_end"] - hour) * x**3 * (x * (6*x - 15) + 10)
+        if "hour_step_at_s" in spec:
+            expected = hour if tick / 60 < spec["hour_step_at_s"] else spec["hour_end"]
+        else:
+            x = min(1, row["t_s"] / clip["sequence"]["seconds"])
+            expected = hour + (spec["hour_end"] - hour) * x**3 * (x * (6*x - 15) + 10)
         hour = row["time_of_day"]
         require(finite(hour) and any(math.isclose(hour, h, rel_tol=0, abs_tol=1e-10)
                                      for h in (expected, expected % 24)), "wrong sun clock")

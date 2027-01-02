@@ -25,6 +25,7 @@
 //! `t`), so the camera's speed is continuous through each key.
 //! `hour_end` (with `time_of_day` as the start) moves the hour through the clip, eased at both
 //! ends, so dusk falls and the lamps come on in one move; past 24 wraps to the next morning.
+//! With `hour_step_at_s`, hold the initial hour until that time in seconds, then hold `hour_end`.
 //! `"player_car"`, `"mount"` and `"track"` film the player's own car under the game's physics
 //! (clip_drive.rs); `"hud": true` draws the game's HUD on the written frames (clip_hud.rs).
 //! `"sound": true` writes `sound.wav` (48 kHz stereo float, as long as the frames) and
@@ -83,6 +84,7 @@ struct Clip {
     hour: f64,
     /// (`hour_end`) The hour the clip ends at, eased from `hour`.
     hour_end: Option<f64>,
+    hour_step_at_s: Option<f64>,
     /// (`flock`) a pigeon flock put down on the ground at (x, z) with this many birds; with
     /// `flush_at_s` the scare is beside it, on the camera's side.
     flock: Option<([f64; 2], u8)>,
@@ -576,8 +578,18 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
         let seconds = seconds.clamp(0.1, 600.0);
         let fps = f("fps", 10.0).clamp(1.0, 60.0);
         let (frames, every) = cadence(seconds, fps);
+        let hour_step_at_s = match c.get("hour_step_at_s") {
+            None => None,
+            Some(at) => {
+                // Require saved frames on both sides, including at sparse capture rates.
+                let last = (frames / every * every) as f64 / 60.0;
+                let step = at.as_f64().filter(|&t| hour_end.is_some() && t > 0.0 && t <= last)
+                    .ok_or_else(|| anyhow!("clip {name}: hour_step_at_s requires hour_end and saved frames before and after the change"))?;
+                Some(step)
+            }
+        };
         let secondary_layers = layers::Schedule::parse(&c, frames, every)?;
-        out.push(Clip { secondary_layers, track_models: tracked_models(&c)?, water_clock, flock, dog_walk, house_door, hour_end, drive, foot, hud, name, population, sound: c.get("sound").and_then(Value::as_bool).unwrap_or(false), seconds, fps, hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
+        out.push(Clip { secondary_layers, track_models: tracked_models(&c)?, water_clock, flock, dog_walk, house_door, hour_end, hour_step_at_s, drive, foot, hud, name, population, sound: c.get("sound").and_then(Value::as_bool).unwrap_or(false), seconds, fps, hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
     }
     Ok(out)
 }
@@ -745,6 +757,17 @@ fn observe_grove(args: &crate::Args, raw: &[String]) -> bool {
 
 fn cadence(seconds: f64, fps: f64) -> (usize, usize) {
     ((seconds * 60.0).round() as usize, (60.0 / fps).round().max(1.0) as usize)
+}
+
+impl Clip {
+    fn keyed_hour(&self, t: f64) -> Option<f64> {
+        let end = self.hour_end?;
+        Some(match self.hour_step_at_s {
+            Some(at) if t < at => self.hour,
+            Some(_) => end,
+            None => eo_render::smooth_time::eased_hour(self.hour, end, t, self.seconds),
+        })
+    }
 }
 
 fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> {
@@ -1035,8 +1058,8 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             d.draw(&mut io.agents);
             io.agents.hide_near = d.clear.clone();
         }
-        if let Some(end) = c.hour_end {
-            io.renderer.look.set_time_of_day_smooth(eo_render::smooth_time::eased_hour(c.hour, end, clip_t, c.seconds));
+        if let Some(hour) = c.keyed_hour(clip_t) {
+            io.renderer.look.set_time_of_day_smooth(hour);
         }
         let mut cam = held(cam_at(i, io.agents.trains.as_ref())?, &drive);
         if let Some(f) = &mut foot {
@@ -1636,6 +1659,25 @@ mod tests {
     use super::*;
 
     const KEYS: &str = r#""keys": [{"t": 0, "eye": [0, 2, 0], "look_at": [0, 2, -1]}, {"t": 1, "eye": [0, 2, 0], "look_at": [1, 2, -1]}]"#;
+
+    #[test]
+    fn keyed_hour_changes_on_the_requested_tick_and_keeps_both_holds() {
+        let route = |extra: &str| {
+            let s = format!(r#"[{{"name":"sun","time_of_day":14,"fps":10,{extra}{KEYS}}}]"#);
+            parse(serde_json::from_str(&s).unwrap()).map(|mut clips| clips.pop().unwrap())
+        };
+        let step = route(r#""hour_end":20,"hour_step_at_s":0.5,"#).unwrap();
+        for tick in 0..=60 {
+            assert_eq!(step.keyed_hour(tick as f64 / 60.0), Some(if tick < 30 { 14.0 } else { 20.0 }));
+        }
+        assert_eq!(route(r#""hour_end":20,"#).unwrap().keyed_hour(0.5), Some(17.0));
+        assert_eq!(route("").unwrap().keyed_hour(0.5), None);
+        for bad in [r#""hour_step_at_s":0.5,"#, r#""hour_end":20,"hour_step_at_s":0,"#,
+                    r#""hour_end":20,"hour_step_at_s":true,"#,
+                    r#""hour_end":20,"seconds":0.55,"hour_step_at_s":0.54,"#] {
+            assert!(route(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn grove_clip_evidence_requires_explicit_matched_controls() {
