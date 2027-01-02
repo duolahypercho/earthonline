@@ -194,6 +194,22 @@ class VirtualSun(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "different capture lock packs"):
                 check.verify(self.on, self.off, ordinary=ordinary)
 
+    def test_camera_phase_compares_actual_jitter_and_clock_even_between_depth_samples(self):
+        arms = [locked_with_poses(root) for root in (self.on, self.off)]
+        for doc in arms:
+            for r in doc["frames"]:
+                r["camera_phase"] = dict(period=8, frame=(7 + r["sim_frame"]) % 8, jitter_ndc=[0.001, 0.0])
+        report = check.check_capture_lock(["--capture-lock"], arms)
+        self.assertEqual(report["camera_phase"], dict(period=8, initial_phase=7, matched_draws=3))
+        for mutate in (lambda r: r.pop("camera_phase"),
+                       lambda r: r["camera_phase"].update(jitter_ndc=[0.0, 0.0]),
+                       lambda r: r["camera_phase"].update(period=True),
+                       lambda r: r["camera_phase"].update(frame=(r["camera_phase"]["frame"] + 1) % 8)):
+            changed = deepcopy(arms)
+            mutate(changed[1]["frames"][1])
+            with self.assertRaisesRegex(ValueError, "camera phase"):
+                check.check_capture_lock(["--capture-lock"], changed)
+
     def test_every_saved_agent_pose_matches_across_virtual_and_ordinary_controls(self):
         ordinary = self.controls()
         for root in (self.on, self.off, ordinary):

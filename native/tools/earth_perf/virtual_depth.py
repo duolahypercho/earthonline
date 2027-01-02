@@ -95,6 +95,30 @@ def check_agent_poses(args, docs):
     return result
 
 
+def check_camera_phase(docs):
+    schedules = [d["frames"] for d in docs]
+    if not any("camera_phase" in r for frames in schedules for r in frames):
+        return None
+    require(all(len(f) == len(schedules[0]) for f in schedules), "camera phase schedule mismatch")
+    origin = None
+    for rows in zip(*schedules):
+        tick = rows[0]["sim_frame"]
+        for r in rows:
+            phase = r.get("camera_phase")
+            require(isinstance(phase, dict) and r["sim_frame"] == tick and count(tick),
+                    f"missing camera phase at tick {tick}")
+            period, frame, jitter = (phase.get(k) for k in ("period", "frame", "jitter_ndc"))
+            require(count(period) and period > 1 and count(frame) and frame < period
+                    and isinstance(jitter, list) and len(jitter) == 2 and all(map(finite, jitter)),
+                    f"invalid camera phase at tick {tick}")
+            current = (period, (frame - tick) % period)
+            if origin is None:
+                origin = current
+            require(origin == current and jitter == rows[0]["camera_phase"]["jitter_ndc"],
+                    f"unmatched camera phase or jitter at tick {tick}")
+    return dict(period=origin[0], initial_phase=origin[1], matched_draws=len(schedules[0]))
+
+
 def check_capture_lock(args, docs):
     """A fixed view can finish settling without ever obtaining its requested pack lock."""
     if "--capture-lock" not in args:
@@ -137,6 +161,9 @@ def check_capture_lock(args, docs):
                     and row["uploads_pending"] == 0,
                     f"capture lock lost streaming stability at tick {row['sim_frame']}")
     result = dict(pack_digest=baseline[0], arms=len(docs), saved_frames_per_arm=len(docs[0]["frames"]))
+    phase = check_camera_phase(docs)
+    if phase is not None:
+        result["camera_phase"] = phase
     poses = check_agent_poses(args, docs)
     if poses is not None:
         result["agent_poses"] = poses
