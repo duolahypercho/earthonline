@@ -85,7 +85,7 @@ def inputs(folder, enabled):
     return specs, vsm, commit, args, settings
 
 
-def span(row, commands, enabled):
+def span(row, commands, enabled, *, ordinary_kind=4):
     require(all(count(row[k]) and row[k] < 2**32 for k in
                 ("slot", "object", "kind", "group", "role", "material", "source_first",
                  "source_count", "first", "count", "leaves"))
@@ -101,7 +101,7 @@ def span(row, commands, enabled):
                 and row["leaves"] > 1 and row["kind"] == 4, "unexpected banked model")
         return "banked"
     if not row["leaves"]:
-        require(row["kind"] == 4 and total == kept, "ordinary model was trimmed")
+        require(row["kind"] == ordinary_kind and total == kept, "ordinary source mismatch or trimmed range")
         return "ordinary_models"
     require(row["leaves"] > 1, "invalid shared leaf count")
     return "static_trimmed" if kept < total else "static_kept"
