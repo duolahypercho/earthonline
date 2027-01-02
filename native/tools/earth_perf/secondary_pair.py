@@ -11,9 +11,8 @@ import struct
 import sys
 
 from . import light_receipts as clips
-from .grove_proof import binary
 from .light_receipts import count, finite, flag, require
-from .sun_reuse import launch
+from .sun_reuse import clip_command, clip_plan
 
 if __package__.startswith("tools."):
     from ..critic import cluster_feedback, model_hits, nanite_play
@@ -28,7 +27,7 @@ GEOMETRY = ("object", "kind", "group", "role", "material", "base_vertex",
 
 def inputs(folder, enabled):
     nanite_play.check_log(folder / "result.log", editor=False)
-    specs, vsm, (commit, args, settings) = clips.clip_plan(folder)
+    specs, vsm, (commit, args, settings) = clip_plan(folder)
     require([a for a in args if a in CITY] == [CITY[enabled]]
             and all(flag(args, k) for k in ("virtual-geometry", "shared-geometry", "nanite-pages",
                                            "nanite-lod", "cluster-view", "bounded-draws"))
@@ -201,14 +200,12 @@ def observe(kind, record, source, serial, enabled, camera, counters):
     return result
 
 
-def run(folder, spec, enabled, commit, vsm, catalog):
+def run(folder, spec, enabled, commit, vsm, catalog, identity):
     doc = json.loads((folder / (spec["name"] + ".json")).read_bytes())
     step = clips.clip_sequence(spec, doc, commit, vsm)
-    args = json.loads((folder / "inputs.json").read_bytes())["args"]
-    require(launch(doc["command_line"]) == launch(args)
-            and doc["day_of_year"] == spec.get("day_of_year", doc["day_of_year"]),
-            "wrong recorded controls or day")
-    signature = [binary(doc, commit)] + [doc.get(k) for k in
+    clip_command(folder, doc, commit, identity)
+    require(doc["day_of_year"] == spec.get("day_of_year", doc["day_of_year"]), "wrong recorded day")
+    signature = [identity["exe_sha256"]] + [doc.get(k) for k in
         ("width", "height", "day_of_year", "sky_state_input", "world_time_s", "sun_clock", "weather")]
     tracker = model_hits.TrackedParts(spec.get("track_models", []), catalog)
     observations, history, recent, latest, images = {}, {}, {}, {}, {}
@@ -317,16 +314,14 @@ def verify(on, off):
     require((specs, vsm, commit, args, settings) == inputs(off, False),
             "unmatched release, controls, settings or camera plan")
     results, catalog, gaps = {}, {}, []
-    exe = None
+    identity = {}
     for spec in specs:
-        a = run(on, spec, True, commit, vsm, catalog)
-        b = run(off, spec, False, commit, vsm, catalog)
-        require(not exe or exe == a[0][0], "changed clip executable")
-        exe = a[0][0]
+        a = run(on, spec, True, commit, vsm, catalog, identity)
+        b = run(off, spec, False, commit, vsm, catalog, identity)
         result = compare(a, b)
         results[spec["name"]] = result
         gaps.extend(spec["name"] + " " + g for g in result["gaps"])
-    return dict(state="incomplete" if gaps else "observed", commit=commit, exe_sha256=exe,
+    return dict(state="incomplete" if gaps else "observed", commit=commit, exe_sha256=identity["exe_sha256"],
                 clips=results, gaps=gaps, silhouette_match=None,
                 scope="Submitted ranges on equal source ticks and view planes. Camera samples are separate. "
                       "The clip does not contain shadow or probe pixels or a complete face payload.")

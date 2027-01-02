@@ -150,9 +150,12 @@ def verify(culled, full, *, ordinary=None, also=()):
     """Each additional pair may use another route, on the same clean release."""
     evidence, gaps, totals = [], set(), Counter()
     revision = None
+    release = {}
     seen = set()
     pairs = [(culled, full, ordinary)] + [(x, y, None) for x, y in also]
     for a, b, off in pairs:
+        # A supplemental route may have different explicit flags and defaults.
+        release.pop("defaults", None)
         folders = {"culled": Path(a), "full": Path(b)}
         if off:
             folders["ordinary"] = Path(off)
@@ -173,7 +176,7 @@ def verify(culled, full, *, ordinary=None, also=()):
             for role, folder in folders.items():
                 try:
                     runs[role] = sun.inspect(folder, spec, revision, "ordinary" if role == "ordinary" else layout,
-                                             walking="player" in spec,
+                                             release, walking="player" in spec,
                                              caster_check=Receipts(role == "culled"))
                 except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
                     raise ValueError(f"{role}/{name}: {exc}") from exc
@@ -211,7 +214,7 @@ def verify(culled, full, *, ordinary=None, also=()):
                                  comparisons=comparisons))
 
     gaps.update("no_" + key for key in (*REQUIRED, "over_cap_slots") if not totals[key])
-    return dict(state="partial" if gaps else "observed", commit=revision, gaps=sorted(gaps),
+    return dict(state="partial" if gaps else "observed", commit=revision, exe_sha256=release["exe_sha256"], gaps=sorted(gaps),
                 clips=evidence, paired_slot_counts=totals, depth_and_alpha="unmeasured",
                 scope="Counts are slots on distinct completed submissions returned at matched saved draws. "
                       "Warm-up, repeated and mismatched source views or ages are excluded. "

@@ -258,14 +258,12 @@ def verify(bank_views, bank_control):
     require(inputs == control, "unmatched release, controls, settings or plan")
     specs, vsm, commit, _, _ = inputs
     results, catalog, gaps = {}, {}, []
-    exe = None
+    identity = {}
     for spec, ordinary in zip(specs, control[0]):
         name = spec["name"]
-        runs = [secondary.run(root, spec, enabled, commit, vsm, catalog)
+        runs = [secondary.run(root, spec, enabled, commit, vsm, catalog, identity)
                 for root, enabled in zip(roots, (True, False))]
         secondary.compare(*runs)
-        require(exe is None or exe == runs[0][0][0], "changed clip executable")
-        exe = runs[0][0][0]
         docs = [json.loads((root / (name+".json")).read_bytes()) for root in roots]
         keys = schedule(spec, docs[0])
         require(keys == schedule(ordinary, docs[1]), "different layer schedules")
@@ -278,7 +276,7 @@ def verify(bank_views, bank_control):
         for row in rows:
             if "gap" in row:
                 gaps.append(f"{name} {row['kind']} {row['view']} [{row['start']},{row['end']}] {row['gap']}")
-    return dict(state="partial" if gaps else "observed", commit=commit, exe_sha256=exe,
+    return dict(state="partial" if gaps else "observed", commit=commit, exe_sha256=identity["exe_sha256"],
                 clips=results, gaps=gaps,
                 scope="Only requested layers and saved ticks. Gained and lost are relative to ordinary coverage. "
                       "Clear depth defines uncovered pixels. Depth deltas are normalized device depth on common "

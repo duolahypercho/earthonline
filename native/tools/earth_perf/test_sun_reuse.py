@@ -18,7 +18,9 @@ def render(folder, mode, names):
     args = sample["command_line"] + ["--no-smooth-time",
             "--sun-clipmap" if pyramid else "--no-sun-clipmap",
             "--keep-sun-pages" if keep else "--no-keep-sun-pages"]
-    sample["command_line"] = args
+    sample["build"].update(commit="a"*40, exe_sha256="b"*64)
+    sample["command_line"] = ["app", "--sealed-rooms", "--measured-defaults",
+                              "--clip", str(camera_path), *args[2:], "--out", str(folder)]
     specs = []
     layout = "clipmap" if pyramid else "two_level"
     spans = check.SPANS[layout]
@@ -150,6 +152,71 @@ class Reuse(unittest.TestCase):
 
     def test_rejects_different_build_or_other_control(self):
         replace(self.paths["cold"] / "inputs.json", lambda d: d["args"].append("--no-shadows"))
+        with self.assertRaisesRegex(ValueError, "unmatched cold"):
+            check.verify(**self.paths)
+
+    def test_frozen_camera_path_and_expanded_request_must_match(self):
+        for arm, name, index, bad in (("kept", "fixed", 4, "not-frozen.json"),
+                                      ("kept", "cross", 1, "--silent-extra"),
+                                      ("cold", "fixed", 1, "--no-shadows"),
+                                      ("motion", "sun", 2, "--other-marker"),
+                                      ("motion_ordinary", "sun", 1, "--wrong-prefix")):
+            path = self.paths[arm] / (name + ".json")
+            before = path.read_bytes()
+            with self.subTest(arm=arm, bad=bad):
+                replace(path, lambda doc: doc["command_line"].__setitem__(index, bad))
+                with self.assertRaises(ValueError):
+                    check.verify(**self.paths)
+                path.write_bytes(before)
+
+    def test_measured_boundary_and_explicit_opt_out(self):
+        root = self.paths["kept"]
+        _, _, (commit, _, _) = check.clip_plan(root)
+        doc = json.loads((root / "fixed.json").read_bytes())
+        original = doc["command_line"]
+        for prefix in ([], ["--sealed-rooms"], ["--measured-defaults"]*2,
+                       ["--sun-clipmap", "--measured-defaults"], ["--measured-defaults", "--extra"]):
+            doc["command_line"] = [original[0], *prefix, *original[3:]]
+            with self.subTest(prefix=prefix), self.assertRaises(ValueError):
+                check.clip_command(root, doc, commit, {})
+        replace(root / "inputs.json", lambda m: m["args"].append("--no-measured-defaults"))
+        doc["command_line"] = [original[0], *original[3:-2], "--no-measured-defaults", *original[-2:]]
+        check.clip_command(root, doc, commit, {})
+        doc["command_line"].insert(1, "--measured-defaults")
+        with self.assertRaisesRegex(ValueError, "opt-out"):
+            check.clip_command(root, doc, commit, {})
+
+    def test_different_native_releases_cannot_share_one_clip_set(self):
+        for key, bad in (("exe_sha256", "e"*64), ("commit", "d"*40),
+                         ("checkout_changed_tracked_files", 1)):
+            path = self.paths["motion"] / "cut.json"
+            before = path.read_bytes()
+            with self.subTest(key=key):
+                replace(path, lambda doc: doc["build"].update({key: bad}))
+                with self.assertRaises(ValueError):
+                    check.verify(**self.paths)
+                path.write_bytes(before)
+
+    def test_check_copied_layer_and_require_matching_digest_across_jobs(self):
+        def layer(folder, value):
+            path = folder / "capture/settings-layer.json"
+            save(path, value)
+            replace(folder / "inputs.json", lambda meta: meta.update(
+                layer=dict(path="capture/settings-layer.json", sha256=check.clip.digest(path.read_bytes()))))
+
+        for arm, folder in self.paths.items():
+            layer(folder, {})
+            replace(folder / "inputs.json", lambda meta: meta["args"].extend(["--settings-layer", "source"]))
+            for name in (("sun", "cut") if arm.startswith("motion") else ("fixed", "cross")):
+                def stage(doc):
+                    doc["command_line"][-2:-2] = ["--settings-layer", str(folder / "capture/settings-layer.json")]
+                replace(folder / (name + ".json"), stage)
+        self.assertEqual(check.verify(**self.paths)["exe_sha256"], "b"*64)
+        off = self.paths["cold"]
+        save(off / "capture/settings-layer.json", {"change": 1})
+        with self.assertRaisesRegex(ValueError, "settings layer digest"):
+            check.verify(**self.paths)
+        layer(off, {"change": 1})
         with self.assertRaisesRegex(ValueError, "unmatched cold"):
             check.verify(**self.paths)
 

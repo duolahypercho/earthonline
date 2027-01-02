@@ -36,8 +36,9 @@ def pair(folder, role, *, walk=False, name="fixed"):
     render(folder, "ordinary" if role == "ordinary" else "kept" if walk else "two_level", [name])
     path = folder / (name + ".json")
     doc = json.loads(path.read_bytes())
-    args = doc["command_line"]
-    args.extend(["--no-rt-shadows", check.POSED[0 if posed else 1]])
+    extra = ["--no-rt-shadows", check.POSED[0 if posed else 1]]
+    args = json.loads((folder / "inputs.json").read_bytes())["args"] + extra
+    doc["command_line"][-2:-2] = extra
     plan = folder / "capture/clip.json"
     if walk:
         replace(plan, lambda specs: specs[0].update(player=dict(steps=[dict(do="walk")])))
@@ -64,6 +65,16 @@ class CasterCheck(unittest.TestCase):
 
     def edit(self, fn, i=0, folder=None):
         replace((folder or self.on) / "fixed.json", lambda data: fn(data["frames"][i]["virtual_shadow_maps"]))
+
+    def test_ordinary_control_must_use_matching_release_and_defaults(self):
+        path = self.off / "fixed.json"
+        replace(path, lambda doc: doc["command_line"].insert(1, "--additional-lighting"))
+        with self.assertRaisesRegex(ValueError, "defaults"):
+            check.verify(self.on, self.full, ordinary=self.off)
+        replace(path, lambda doc: doc["command_line"].pop(1))
+        replace(path, lambda doc: doc["build"].update(exe_sha256="d"*64))
+        with self.assertRaisesRegex(ValueError, "executable"):
+            check.verify(self.on, self.full, ordinary=self.off)
 
     def test_overflow_excludes_entire_slot_and_counts_only_commands(self):
         data = check.verify(self.on, self.full, ordinary=self.off)

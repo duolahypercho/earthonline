@@ -67,7 +67,8 @@ def fixture(folder, enabled):
     info["camera"]["sha256"] = hashlib.sha256(plan.read_bytes()).hexdigest()
     save(folder / "inputs.json", info)
     doc = json.loads((folder / "road.json").read_bytes())
-    doc["command_line"] = ["app", *info["args"], "--out", str(folder)]
+    doc["command_line"] = ["app", "--sealed-rooms", "--measured-defaults", "--clip",
+                           str(plan), *info["args"][2:], "--out", str(folder)]
     doc["build"].update(commit="a"*40, exe_sha256="b"*64)
     doc["sequence"].update(seconds=0.1, written_frames=7, written_fps=60, keys=spec["keys"])
     first, serial = (120, 80) if enabled else (700, 480)
@@ -215,6 +216,15 @@ class SecondarySource(unittest.TestCase):
             last(doc)["probe"]["sources"]["spans"][0].update(edit)
             save(self.off / "road.json", doc)
             with self.subTest(edit=edit), self.assertRaises(ValueError):
+                pair.verify(self.on, self.off)
+
+    def test_unmatched_inserted_controls_and_unfrozen_paths(self):
+        path = self.off / "road.json"
+        for index, value in ((1, "--other-default"), (2, "--not-the-marker"), (4, "unfrozen.json")):
+            doc = deepcopy(self.control)
+            doc["command_line"][index] = value
+            save(path, doc)
+            with self.subTest(value=value), self.assertRaises(ValueError):
                 pair.verify(self.on, self.off)
 
     def test_bad_release_or_plan(self):

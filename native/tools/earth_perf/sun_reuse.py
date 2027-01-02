@@ -27,32 +27,61 @@ def route(args, mode):
     return actual[0] is False if mode == "ordinary" else actual == MODES[mode]
 
 
-def launch(args):
-    args = list(args)
-    if args and not args[0].startswith("--"):
-        args.pop(0)  # executable in the native command line
-    if "--out" in args:
-        index = args.index("--out")
-        del args[index:index+2]
-    for key in ("--clip", "--settings-layer"):
-        if key in args:
-            args[args.index(key)+1] = "<frozen>"
-    return args
+def clip_plan(folder):
+    """Include the frozen settings layer in the existing camera and build comparison."""
+    specs, vsm, (commit, args, settings) = clip.clip_plan(folder)
+    meta = json.loads((folder / "inputs.json").read_bytes())
+    require(args.count("--settings-layer") == int("layer" in meta)
+            and all(meta["args"].count("--" + k) + meta["args"].count("--no-" + k) <= 1 for k in SWITCHES)
+            and not {"--out", "--shots", "--measured-defaults"}.intersection(args),
+            "ambiguous clip capture arguments")
+    if "layer" in meta:
+        layer = meta["layer"]
+        require(layer["path"] == "capture/settings-layer.json"
+                and clip.digest((folder / layer["path"]).read_bytes()) == layer["sha256"],
+                "settings layer digest mismatch")
+        args[args.index("--settings-layer") + 1] = layer["sha256"]
+    return specs, vsm, (commit, args, settings)
+
+
+def clip_command(folder, doc, commit, identity):
+    """Bind every clip to its exact worker request and one release and default prefix."""
+    meta = json.loads((folder / "inputs.json").read_bytes())
+    args = meta["args"]
+    captures = {"--clip": meta["camera"]["path"]}
+    if "layer" in meta:
+        captures["--settings-layer"] = meta["layer"]["path"]
+    # fixed_command verifies the native executable, frozen paths under --out
+    # and the entire request suffix. Never reconstruct defaults from today's tree.
+    run = dict(identity, commit=commit, args=args, captures=captures)
+    try:
+        line = clip.fixed_command(run, doc)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"wrong rendered switch or release: {exc}") from exc
+    defaults = run["defaults"]
+    marker = "--measured-defaults"
+    require(line[0] and not line[0].startswith("--") and line[-1] and line.count("--clip") == 1,
+            "invalid native clip launch")
+    if "--no-measured-defaults" in args:
+        require(not defaults, "unexpected defaults on explicit opt-out")
+    else:
+        # measured::add_missing never inserts an explicitly supplied control.
+        explicit = {s.replace("--no-", "--", 1) for s in args if s.startswith("--")}
+        require(defaults[-1:] == [marker] and defaults.count(marker) == 1
+                and all(s.startswith("--") and not s.startswith("--no-") for s in defaults[:-1])
+                and not explicit.intersection(defaults), "invalid measured defaults")
+    identity.update(exe_sha256=run["exe_sha256"], defaults=defaults)
+    return line
 
 
 def inputs(folder, mode):
-    specs, _, (revision, args, settings) = clip.clip_plan(folder)
+    specs, _, (revision, args, settings) = clip_plan(folder)
     meta = json.loads((folder / "inputs.json").read_bytes())
     require(route(meta["args"], mode),
             f"wrong {mode} shadow switches")
     plan = args.pop(args.index("--clip") + 1)
     controls = {prefix + key for key in SWITCHES for prefix in ("--", "--no-")}
     common = [a for a in args if a not in controls]
-    if "--settings-layer" in common:
-        layer = meta["layer"]
-        data = (folder / layer["path"]).read_bytes()
-        require(clip.digest(data) == layer["sha256"], "settings layer digest mismatch")
-        common[common.index("--settings-layer") + 1] = layer["sha256"]
     return specs, plan, (revision, common, settings)
 
 
@@ -105,12 +134,12 @@ def feedback(vsm, table, last):
     return serial
 
 
-def inspect(folder, spec, commit, mode, *, walking=False, caster_check=None):
+def inspect(folder, spec, commit, mode, identity, *, walking=False, caster_check=None):
     raw = json.loads((folder / (spec["name"] + ".json")).read_bytes())
     enabled, pyramid, _ = MODES[mode]
     step = clip.clip_sequence(spec, raw, commit, enabled, walking=walking)
-    planned = json.loads((folder / "inputs.json").read_bytes())["args"]
-    require(launch(raw["command_line"]) == launch(planned) and route(raw["command_line"], mode)
+    command = clip_command(folder, raw, commit, identity)
+    require(route(command, mode)
             and raw["sun_clock"] in ("fixed", "keyed", "simulation")
             and raw["day_of_year"] == spec.get("day_of_year", raw["day_of_year"]),
             "wrong rendered switch, clock or calendar")
@@ -243,6 +272,7 @@ def verify(kept, cold, ordinary, *, two_level=None, motion=None, motion_ordinary
     clips, gaps = {}, set()
     totals, depth = Counter(), Counter()
     expected = None
+    identity = {}
     groups = [dict(kept=kept, cold=cold, ordinary=ordinary, two_level=two_level)]
     if motion:
         groups.append(dict(kept=motion, ordinary=motion_ordinary))
@@ -262,7 +292,7 @@ def verify(kept, cold, ordinary, *, two_level=None, motion=None, motion_ordinary
             runs = {}
             for mode, folder in folders.items():
                 try:
-                    runs[mode] = inspect(folder, spec, expected[0], mode)
+                    runs[mode] = inspect(folder, spec, expected[0], mode, identity)
                 except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
                     raise ValueError(f"{mode}/{name}: {exc}") from exc
             kept_run = runs["kept"]
@@ -300,6 +330,7 @@ def verify(kept, cold, ordinary, *, two_level=None, motion=None, motion_ordinary
     if motion and not motion_ordinary:
         gaps.add("missing_motion_reference")
     return dict(state="partial" if gaps else "observed", gaps=sorted(gaps), commit=expected[0], clips=clips,
+                exe_sha256=identity["exe_sha256"],
                 scope="Intervals exclude warmup. Receipts can lag the submitted page table. Reused slots "
                       "match the preceding saved world cell and depth transform. Retention excludes possible "
                       "reallocations between samples. RGB differences include "

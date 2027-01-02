@@ -13,7 +13,6 @@ import re
 import sys
 
 from . import light_receipts as lights
-from .sun_reuse import launch
 from .light_receipts import count, finite, flag, require
 
 PASSES = ("camera", "c0", "virtual_page", "velocity")
@@ -249,7 +248,8 @@ def coverage(rows):
 def clip_pair(on, off):
     """Read the two native motion runs using the shared camera and sun checks."""
     folders = [Path(on), Path(off)]
-    plans = [lights.clip_plan(path) for path in folders]
+    from .sun_reuse import clip_command, clip_plan
+    plans = [clip_plan(path) for path in folders]
     specs, requested, (commit, _, settings) = plans[0]
     controls = []
     for j, (other, vsm, (revision, args, layer)) in enumerate(plans):
@@ -261,7 +261,7 @@ def clip_pair(on, off):
     owners = {}
     slots = [{}, {}]
     serials = [0, 0]
-    binaries = set()
+    identity = {}
     gaps = [set(), set()]
     moved = False
     for spec in specs:
@@ -270,13 +270,11 @@ def clip_pair(on, off):
         for j, folder in enumerate(folders):
             doc = json.loads((folder / (spec["name"] + ".json")).read_bytes())
             steps.append(lights.clip_sequence(spec, doc, commit, requested))
-            binaries.add(binary(doc, commit))
-            planned = json.loads((folder / "inputs.json").read_bytes())["args"]
-            require(launch(doc["command_line"]) == launch(planned)
-                    and doc["day_of_year"] == spec.get("day_of_year", doc["day_of_year"]),
-                    "wrong rendered clip controls or day")
+            clip_command(folder, doc, commit, identity)
+            require(doc["day_of_year"] == spec.get("day_of_year", doc["day_of_year"]),
+                    "wrong rendered clip day")
             clips.append(doc)
-        require(len(binaries) == 1 and steps[0] == steps[1] and all(
+        require(steps[0] == steps[1] and all(
             clips[0].get(k) == clips[1].get(k) for k in
             ("width", "height", "day_of_year", "sky_state_input", "world_time_s", "sun_clock", "weather")),
             "unmatched clip binary, weather or optics")
@@ -314,7 +312,7 @@ def clip_pair(on, off):
     if not moved:
         result["state"] = "partial"
         result["gaps"].append("moving camera")
-    return dict(commit=commit, binary=binaries.pop(), poses=rows,
+    return dict(commit=commit, binary=identity["exe_sha256"], poses=rows,
                 shadow_page_gaps=dict(on=sorted(gaps[0]), off=sorted(gaps[1])), **result)
 
 

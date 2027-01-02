@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import shutil
 import struct
 import sys
 import tempfile
@@ -80,6 +81,30 @@ class LayerPair(unittest.TestCase):
 
     def verify(self):
         return layers.verify(self.on, self.off)
+
+    def test_later_schedules_cannot_change_defaults_even_if_controls_agree(self):
+        for folder in (self.on, self.off):
+            plan_file = folder / "capture/clip.json"
+            spec, = json.loads(plan_file.read_bytes())
+            clips.save(plan_file, [spec, dict(spec, name="return")])
+            inputs = folder / "inputs.json"
+            meta = json.loads(inputs.read_bytes())
+            meta["camera"]["sha256"] = hashlib.sha256(plan_file.read_bytes()).hexdigest()
+            clips.save(inputs, meta)
+            shutil.copytree(folder / "road", folder / "return")
+            doc = json.loads((folder / "road.json").read_bytes())
+            doc["name"] = "return"
+            for frame in doc["frames"]:
+                frame["file"] = frame["file"].replace("road/", "return/")
+            clips.save(folder / "return.json", doc)
+        self.assertEqual(set(self.verify()["clips"]), {"road", "return"})
+        for folder in (self.on, self.off):
+            path = folder / "return.json"
+            doc = json.loads(path.read_bytes())
+            doc["command_line"][1] = "--different-default"
+            clips.save(path, doc)
+        with self.assertRaisesRegex(ValueError, "defaults"):
+            self.verify()
 
     def test_join_current_layers_to_independent_delayed_sources(self):
         report = self.verify()

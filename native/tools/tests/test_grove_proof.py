@@ -273,7 +273,8 @@ class MotionControls(unittest.TestCase):
             plan.write_text(json.dumps(info))
             path = folder / "road.json"
             doc = json.loads(path.read_text())
-            doc["command_line"] = ["app", *info["args"], "--out", str(folder)]
+            doc["command_line"] = ["app", "--sealed-rooms", "--measured-defaults", "--clip",
+                                   str(folder / "capture/clip.json"), *info["args"][2:], "--out", str(folder)]
             doc["build"].update(commit="a"*40, exe_sha256="1"*64)
             for n, row in enumerate(doc["frames"]):
                 wind = dict(eye=row["eye"], direction=[0, 1], active=True,
@@ -304,6 +305,16 @@ class MotionControls(unittest.TestCase):
             for lane in proof.PASSES:
                 record[lane + "_draws"] += extra[lane + "_draws"]
         return grove
+
+    def test_clip_rejects_a_different_native_prefix_or_camera_path(self):
+        path = self.off / "road.json"
+        original = path.read_text()
+        for index, value in ((1, "--another-default"), (4, "different-camera.json")):
+            doc = json.loads(original)
+            doc["command_line"][index] = value
+            path.write_text(json.dumps(doc))
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                proof.clip_pair(self.on, self.off)
 
     def test_clip_checks_camera_pages_motion_and_slot_reuse(self):
         report = proof.clip_pair(self.on, self.off)
