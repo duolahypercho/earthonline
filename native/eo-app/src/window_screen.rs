@@ -278,7 +278,13 @@ pub fn selected(layer: Option<&Layer>) -> BTreeSet<String> {
 pub fn cook(kit: &KitLibrary, table: &mut MaterialTable) -> anyhow::Result<(Uv0HeroLibrary, f32)> {
     let (mesh, tile) = eo_assets::kit::perforated_screen(kit)?;
     let mut library = Uv0HeroLibrary::new("screen/");
-    library.insert_mesh(MESH, mesh, true, table);
+    let sheet = library.insert_mesh(MESH, mesh, true, table);
+    for &id in &sheet.materials {
+        anyhow::ensure!(
+            table.gpu[id as usize].mark_perforated_sheet(),
+            "perforated sheet requires a direct UV0 mask"
+        );
+    }
     Ok((library, tile))
 }
 

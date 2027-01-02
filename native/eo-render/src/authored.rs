@@ -132,7 +132,24 @@ pub struct GpuMaterial {
     pub thin_absorption: f32,
 }
 
+/// Opaque UV0 material profile, separate from the weathering and brushed
+/// finish codes. Keep the exact mask flags used by camera visibility.
+pub(crate) const APERTURE_PROFILE: f32 = -192.0;
+
 impl GpuMaterial {
+    /// A perforated sheet has physical holes even when several repeats
+    /// fall within one sun texel. Foliage keeps its filtered alpha.
+    pub fn mark_perforated_sheet(&mut self) -> bool {
+        if self.flags != (F_UV0_MAPS | F_ALPHA_MASK) || self.layer < 0
+            || self.emissive[3] < 0. || !(self.base[3] > 0. && self.base[3] <= 1.)
+            || (self.thin_absorption != 0. && self.thin_absorption != APERTURE_PROFILE)
+        {
+            return false;
+        }
+        self.thin_absorption = APERTURE_PROFILE;
+        true
+    }
+
     pub fn vertex_colour() -> Self {
         Self {
             base: [1.0, 1.0, 1.0, 1.0],

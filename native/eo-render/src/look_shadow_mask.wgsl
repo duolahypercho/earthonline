@@ -18,12 +18,13 @@ struct SunVertex {
     @location(0) uv: vec2f,
     @location(1) @interpolate(flat) layer: i32,
     @location(2) @interpolate(flat) cutoff: f32,
+    @location(3) @interpolate(flat) aperture: u32,
 }
 
 @vertex
 fn shadow_mask_vs(@location(0) pos: vec3f, @location(1) packed: u32, @builtin(instance_index) inst: u32) -> SunVertex {
     let obj = objects[inst];
-    var v = SunVertex(shadow_clip(pos, obj.copy), vec2f(0.), -1, 0.);
+    var v = SunVertex(shadow_clip(pos, obj.copy), vec2f(0.), -1, 0., 0u);
     let kind = obj.kind & 255u;
     if ((kind == 4u || kind == 9u || kind == 10u) && obj.material < arrayLength(&materials)) {
         let m = materials[obj.material];
@@ -40,6 +41,7 @@ fn shadow_mask_vs(@location(0) pos: vec3f, @location(1) packed: u32, @builtin(in
                 v.uv = pbr_uv_pair(id).xy;
             } else {
                 v.uv = unpack2x16float(packed);
+                v.aperture = u32(m.thin_absorption == SUN_APERTURE_PROFILE);
             }
             v.layer = m.layer;
             v.cutoff = m.base.a;
@@ -53,7 +55,14 @@ fn shadow_mask_fs(v: SunVertex) {
     let dx = dpdx(v.uv);
     let dy = dpdy(v.uv);
     if (v.layer >= 0 && u32(v.layer) < textureNumLayers(sun_albedo)) {
-        let a = textureSampleGrad(sun_albedo, sun_sampler, v.uv, v.layer, dx, dy).a;
+        var a: f32;
+        if (v.aperture != 0u) {
+            // A box mip of a repeating perforation can be uniformly above
+            // cutoff. Match rt_covers at the ray through the texel center.
+            a = textureSampleLevel(sun_albedo, sun_sampler, v.uv, v.layer, 0.).a;
+        } else {
+            a = textureSampleGrad(sun_albedo, sun_sampler, v.uv, v.layer, dx, dy).a;
+        }
         if (a < v.cutoff) { discard; }
     }
 }

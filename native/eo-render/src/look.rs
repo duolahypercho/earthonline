@@ -6798,9 +6798,9 @@ fn shadow_depth_make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, verte
     let depth_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("look_shadow_draw.wgsl"),
         source: wgpu::ShaderSource::Wgsl(if let Some(pairs) = uv_pairs {
-            format!("{}\nconst SUN_MASK_BITS: u32 = {}u;\nconst SUN_BLEND_BIT: u32 = {}u;\nconst SUN_UV_PAIRS: u32 = {pairs}u;\n{}\n{}",
+            format!("{}\nconst SUN_MASK_BITS: u32 = {}u;\nconst SUN_BLEND_BIT: u32 = {}u;\nconst SUN_UV_PAIRS: u32 = {pairs}u;\nconst SUN_APERTURE_PROFILE: f32 = {:?};\n{}\n{}",
                 crate::wgsl!("look_shadow_draw.wgsl"), crate::authored::F_UV0_MAPS | crate::authored::F_ALPHA_MASK,
-                crate::authored::F_BLEND, crate::wgsl!("look_shadow_mask.wgsl"), crate::wgsl!("gltf_uv_pair.wgsl")).into()
+                crate::authored::F_BLEND, crate::authored::APERTURE_PROFILE, crate::wgsl!("look_shadow_mask.wgsl"), crate::wgsl!("gltf_uv_pair.wgsl")).into()
         } else {
             crate::wgsl!("look_shadow_draw.wgsl").into()
         }),

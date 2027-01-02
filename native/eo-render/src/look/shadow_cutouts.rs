@@ -144,6 +144,9 @@ impl super::LookGpu {
 }
 
 #[cfg(test)]
+mod aperture_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::authored::{F_ALPHA_MASK, F_BLEND, F_UV0_MAPS};
