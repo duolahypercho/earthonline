@@ -6730,7 +6730,7 @@ impl Renderer {
             // direct lighting independently of local light on secondary hits.
             let cells = self.rt_gi.as_ref().and_then(|gi| gi.hit_cells());
             let native_field = self.radiance_cache.as_ref().is_some_and(|rc| rc.lumen_radiance_cache_active());
-            let sources = if cells.is_some() || native_field {
+            let sources = if self.rt_gi.is_some() || native_field {
                 rt_gi::lumen::hit_cache::local_sources(&self.look, self.planet.is_some())
             } else { Default::default() };
             if let Some(cells) = cells {
@@ -6759,7 +6759,7 @@ impl Renderer {
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_RADIANCE, "radiance cache (left out)");
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_REVALIDATE, "radiance cache check (left out)");
                 } else {
-                    rc.encode_observed_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx, sources, probe_ts);
+                    rc.encode_observed_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx, sources.clone(), probe_ts);
                 }
                 if let Some(w) = water {
                     // (`--one-light-cache`) probes that have not filled since a stop are not read
@@ -6872,7 +6872,7 @@ impl Renderer {
                     let finish = environment.as_ref().filter(|_| g.directional);
                     g.encode_with_finish(enc, scene, &self.look, active_depth, n, finish, rc_bg, lts, probe_ts,
                         lumen_screen.as_ref(), samples,
-                        (self.planet.is_none() && g.history_active()).then(|| [self.vis_writes(), self.vis_added()]), groom_start)
+                        (self.planet.is_none() && g.history_active()).then(|| [self.vis_writes(), self.vis_added()]), groom_start, sources)
                 }
                 None if pt.is_some() => None,
                 None => {

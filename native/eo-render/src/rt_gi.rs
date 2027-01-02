@@ -422,10 +422,13 @@ type FrameBgKey = (
     Option<wgpu::TextureView>,
 );
 
+#[derive(Default)]
 struct State {
     frame: u32,
-    /// The camera the history in the targets was made with.
+    /// The camera and secondary lights the history in these targets was made with.
     made: Option<Cam>,
+    editor_lights: lumen::hit_cache::EditorHistory,
+    room_revision: u64,
     temporal_resp: TemporalResponsiveness,
     targets: Option<Targets>,
     /// Cached per-parity frame bind groups (two slots so ping-ponging `prev_hdr` creates zero bind groups after warm-up).
@@ -439,6 +442,16 @@ struct State {
 }
 
 impl State {
+    // Only an actual GI draw consumes the snapshot. An editor or room edit
+    // invalidates reprojection and the probe guide together, without
+    // resetting the frame index shared with the world-space hit cells.
+    fn prior_gather(&mut self, cur: Cam, sources: lumen::hit_cache::LocalSources) -> Option<Cam> {
+        let edited = self.editor_lights.change(sources.editor);
+        let switched = std::mem::replace(&mut self.room_revision, sources.room) != sources.room;
+        self.made.filter(|p| !edited && !switched
+            && crate::camera::history_continues(p.vp, p.eye, cur.vp, cur.eye))
+    }
+
     fn invalidate(&mut self) {
         self.frame = 0;
         self.made = None;
@@ -805,17 +818,7 @@ impl RtGi {
             temporal_near,
             history,
             atrous,
-            state: Mutex::new(State {
-                frame: 0,
-                made: None,
-                temporal_resp: TemporalResponsiveness::default(),
-                targets: None,
-                frame_bg: [None, None],
-                active_size: None,
-                stats: RtGiStats::default(),
-                last_history: None,
-                last_probes: None,
-            }),
+            state: Mutex::new(State::default()),
             bytes: 512,
         }
     }
@@ -1092,7 +1095,8 @@ impl RtGi {
         rc_bg: Option<&wgpu::BindGroup>,
         ts: lighting::Ts<'_>,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
-        self.encode_with_finish(enc, scene, look, depth, gb_n, None, rc_bg, ts, None, None, None, None, None)
+        let sources = lumen::hit_cache::local_sources(look, scene.regional);
+        self.encode_with_finish(enc, scene, look, depth, gb_n, None, rc_bg, ts, None, None, None, None, None, sources)
     }
 
     /// The opaque reflection buffer holds the final perceptual roughness.
@@ -1112,6 +1116,7 @@ impl RtGi {
         samples: Option<&crate::light_samples::Samples>,
         object_epoch: Option<[u64; 2]>,
         groom_start: Option<(&crate::people_strands::PeopleStrandsGpu, u64)>,
+        sources: lumen::hit_cache::LocalSources,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
         let t0 = std::time::Instant::now();
         let mut guard = self.state.lock().unwrap();
@@ -1206,7 +1211,7 @@ impl RtGi {
             st.frame_bg[bg_slot] = Some((key, bg));
         }
         st.frame = st.frame.wrapping_add(1);
-        let prev = st.made.filter(|p| crate::camera::history_continues(p.vp, p.eye, vp, eye));
+        let prev = st.prior_gather(cur, sources);
         if prev.is_none() {
             crate::cache_log::history("gi_history", st.made.is_some(), u64::from(size.0) * u64::from(size.1));
         }
@@ -1457,6 +1462,47 @@ mod bench;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gi_history_static_camera_follows_editor_and_room_light_changes_once() {
+        use crate::sky::GpuLight;
+        use lumen::hit_cache::LocalSources;
+
+        let camera = Cam {
+            vp: Mat4::perspective_rh(1., 1., 0.1, 100.),
+            eye: Vec3::ZERO, fwd: Vec3::NEG_Z,
+            prev_half: Some((640, 360)), proof_epoch: Some(((7, 9, 2), [5, 0])),
+        };
+        let lamp = GpuLight {
+            pos: [1., 3., 2.], intensity: 300., color: [0.7, 1., 0.8], range: 5.,
+            ..Default::default()
+        };
+        let off = GpuLight { intensity: 0., ..lamp };
+        let moved = GpuLight { pos: [1., 2., 4.], ..lamp };
+        let mut state = State { frame: 73, ..Default::default() };
+        let mut draw = |lights, room| {
+            let sources = LocalSources { editor: GpuLight::editor_sources(lights), room };
+            let continuous = state.prior_gather(camera, sources).is_some();
+            state.made = Some(camera);
+            continuous
+        };
+        assert!(!draw(vec![], 0));
+        assert!(draw(vec![off], 0));
+        assert!(!draw(vec![lamp], 0));
+        assert!(draw(vec![lamp], 0), "same GPU lamp in a new allocation");
+        assert!(!draw(vec![moved], 0));
+        assert!(!draw(vec![lamp], 0), "undo");
+        assert!(!draw(vec![], 0), "removed");
+        assert!(draw(vec![off], 0));
+        assert!(!draw(vec![lamp], 0));
+        assert!(!draw(vec![], 1), "edit and room switch together");
+        assert!(draw(vec![], 1));
+        assert!(!draw(vec![], 2));
+        assert!(draw(vec![], 2));
+        assert_eq!(state.frame, 73);
+        assert!(state.prior_gather(Cam { eye: Vec3::X * 100., ..camera },
+            LocalSources { editor: None, room: 2 }).is_none(), "camera cut");
+    }
 
     #[test]
     fn gi_contact_follows_the_selected_diffuse_owner() {
