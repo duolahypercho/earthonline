@@ -113,7 +113,7 @@ function track(ids){
  render()
 }
 $('reset').onclick=()=>track([])
-let all=[],filter='',current=location.hash.slice(1),version='',formData,historyID='',loading=false
+let all=[],filter='',current=location.hash.slice(1),version='',formData,historyRequest,loading=false
 $('actor').value=localStorage.getItem('actor')||''
 $('actor').onchange=()=>{localStorage.setItem('actor',$('actor').value.trim());render()}
 function element(tag,txt,cls){let el=document.createElement(tag);if(txt!==undefined)el.textContent=txt;if(cls)el.className=cls;return el}
@@ -197,9 +197,40 @@ function render(){
  ;(replacement||fallback||$('query')).focus({preventScroll:true})
  }
 }
+// The task summary and its history update separately. Capture the reader's
+// current line immediately before each change, even if they scrolled in between.
+function activityAnchor(){
+ const events=$('events'),aside=events.parentElement
+ const scroller=aside.scrollHeight>aside.clientHeight?aside:document.scrollingElement
+ if(!scroller.scrollTop)return
+ const bounds=aside.getBoundingClientRect()
+ for(const article of events.querySelectorAll('article')){
+   const rect=article.getBoundingClientRect()
+   if(rect.bottom<=Math.max(0,bounds.top))continue
+   if(rect.top>=Math.min(innerHeight,bounds.bottom))break
+   const seq=article.dataset.seq
+   return ()=>{
+     const anchor=events.querySelector('article[data-seq="'+seq+'"]')
+     if(anchor)scroller.scrollTop+=anchor.getBoundingClientRect().top-rect.top
+   }
+ }
+}
 function details(t){
- const d=$('detail'),ops=$('choices');d.replaceChildren();ops.replaceChildren()
- if(!t){historyID='';$('events').replaceChildren();return}
+ const d=$('detail'),ops=$('choices'),events=$('events')
+ const same=t&&events.dataset.task===t.id
+ const restore=same?activityAnchor():null
+ if(!same){
+   historyRequest=null
+   const pane=events.parentElement
+   // At narrow widths the document scrolls instead of the sidebar.
+   const top=pane.getBoundingClientRect().top
+   if(top<0)document.scrollingElement.scrollTop+=top
+   pane.scrollTop=0
+   events.dataset.task=t?.id||''
+   events.replaceChildren()
+ }
+ d.replaceChildren();ops.replaceChildren()
+ if(!t)return
  let line=element('div',undefined,'row');line.append(element('code',t.id+' / '+t.area),tag(t.state))
  d.append(line,element('h2',t.title),element('small',(t.assignee||'Unassigned')+' · revision '+t.seq))
  function info(k,v){if(v)d.append(element('h3',k),element('p',v))}
@@ -222,18 +253,31 @@ function details(t){
  for(const b of [...d.querySelectorAll('button'),...ops.querySelectorAll('button')]){
  b.dataset.focus=t.id+'/'+b.textContent.split(' · ')[0]
  }
- let serial=t.id+'-'+t.seq
- if(historyID===serial)return
- historyID=serial
- $('events').replaceChildren(element('h3','Activity'))
- api('/history/'+t.id).then(events=>{
- if(serial!==historyID)return
- for(let e of events.reverse()){
- let block=element('article');block.append(element('strong',e.actor+' · '+e.action),element('time',new Date(e.stamp*1000).toLocaleString()))
- if(e.note)block.append(element('p',e.note))
- if(e.action==='assign')block.append(element('p',e.record.assignee||'Assignment cleared'))
- $('events').append(block)
- }}).catch(()=>{historyID='';$('events').append(element('p','History unavailable'))})
+ restore?.()
+ if(historyRequest?.seq===t.seq)return
+ const request={seq:t.seq}
+ historyRequest=request
+ api('/history/'+t.id).then(history=>{
+   if(request!==historyRequest)return
+   const next=document.createDocumentFragment()
+   next.append(element('h3','Activity'))
+   for(const e of history.reverse()){
+     const block=element('article')
+     block.dataset.seq=e.seq
+     block.append(element('strong',e.actor+' · '+e.action),element('time',new Date(e.stamp*1000).toLocaleString()))
+     if(e.note)block.append(element('p',e.note))
+     if(e.action==='assign')block.append(element('p',e.record.assignee||'Assignment cleared'))
+     next.append(block)
+   }
+   const restore=activityAnchor()
+   events.replaceChildren(next)
+   restore?.()
+ }).catch(()=>{
+   if(request!==historyRequest)return
+   historyRequest=null
+   version=''
+   if(!events.querySelector('.unavailable'))events.prepend(element('p','History unavailable','unavailable'))
+ })
 }
 function openForm(op,t){
  formData={op,id:t?.id,seq:t?.seq||0}
