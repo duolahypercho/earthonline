@@ -189,6 +189,39 @@ fn draw_ordered(rig: &Rig, enc: &mut wgpu::CommandEncoder, color: &wgpu::Texture
     rig.strands.draw_resolved(&mut pass, &rig.hero_bg, &rig.look, None);
 }
 
+// Coverage here means the final pixel differs from the original background.
+// Equal coverage alone cannot rule out a different fragment order.
+fn scalp_mismatch(under: &[u8], ordered: &[u8], tiled: &[u8], worst: i32) {
+    let rgba = |pixel: &[u8]| -> [u16; 4] {
+        std::array::from_fn(|i| u16::from_le_bytes([pixel[i * 2], pixel[i * 2 + 1]]))
+    };
+    let mut lost = 0;
+    let mut gained = 0;
+    let mut one_step = 0;
+    let mut changed = [0usize; 4];
+    let mut printed = 0;
+    let mut printed_worst = false;
+    for (index, (a, b)) in ordered.chunks_exact(8).zip(tiled.chunks_exact(8)).enumerate() {
+        if a == b { continue; }
+        let base = &under[index * 8..][..8];
+        lost += usize::from(b == base);
+        gained += usize::from(a == base);
+        let (_, step) = difference(a, b);
+        one_step += usize::from(step == 1);
+        let (old, new) = (rgba(a), rgba(b));
+        for c in 0..4 {
+            changed[c] += usize::from(old[c] != new[c]);
+        }
+        if printed < 4 || (step == worst && !printed_worst) {
+            let (x, y) = (index as u32 % SIZE.0, index as u32 / SIZE.0);
+            eprintln!("scalp ({x},{y}) step={step} under={:04x?} ordered={old:04x?} tiled={new:04x?}", rgba(base));
+            printed += 1;
+            printed_worst |= step == worst;
+        }
+    }
+    eprintln!("scalp pixels lost={lost} gained={gained} max_step={worst} one_step={one_step} changed_rgba={changed:?}");
+}
+
 #[test]
 #[ignore = "GPU measured scalp against the complete ordered draw"]
 fn nanite_tiled_curve_gameplay_tracks_motion_and_overflow_gpu() {
@@ -212,13 +245,18 @@ fn nanite_tiled_curve_gameplay_tracks_motion_and_overflow_gpu() {
             let actual = picture(&rig, &under, plane, &|enc, c, d| {
                 assert!(rig.strands.draw_stacks_with(stacks, enc, &rig.hero_bg, &rig.frame, &rig.look, c, d, None));
             });
-            assert_eq!(difference(&reference, &actual).0, 0);
             let out = stage(&rig.ctx.device, 20);
             let mut enc = rig.ctx.device.create_command_encoder(&Default::default());
             enc.copy_buffer_to_buffer(&stacks.args, u64::from(TOTAL) * 4, &out, 0, 20);
             rig.ctx.queue.submit([enc.finish()]);
             let words: Vec<u32> = bytemuck::pod_collect_to_vec(&read_mapped(&rig.ctx, &out).unwrap());
             let [used, found, tiles, frame, capacity] = words[..] else { unreachable!() };
+            let (pixels, worst) = difference(&reference, &actual);
+            if pixels != 0 {
+                eprintln!("scalp distance={distance}m expected_fallback={fallback} frame={frame} tiles={tiles}/{capacity} fragments={used}/{found} ordered_pixels={covered} different_pixels={pixels}");
+                scalp_mismatch(&under, &reference, &actual, worst);
+            }
+            assert_eq!(pixels, 0);
             assert_eq!(frame, rig.strands.state.lock().unwrap().frame_index);
             assert!(found > 0);
             assert_eq!(capacity, SIZE.0.div_ceil(8) * SIZE.1.div_ceil(8));
