@@ -23551,7 +23551,7 @@
   "play_look_on": 288,
   "refused": 0,
   "other_program": 26,
-  "accepted_unread": 1,
+  "accepted_unread": 0,
   "read_by_index": 0,
   "documented_refused": 12
  },
@@ -23579,9 +23579,7 @@
  },
  "census": {
   "refused": [],
-  "accepted_unread": [
-   "software-rays-only"
-  ],
+  "accepted_unread": [],
   "read_by_index": [],
   "documented_refused": [
    "--brake",
@@ -26134,6 +26132,7 @@
     "native/eo-app/src/play.rs",
     "native/eo-audio/src/lib.rs",
     "native/eo-data/src/drive_next.rs",
+    "native/eo-render/src/ambient/terrain/receivers.rs",
     "native/eo-render/src/room_base.rs",
     "native/eo-render/src/rt_scene/lumen_evidence.rs"
    ],
@@ -33244,6 +33243,7 @@
     "native/eo-app/src/main.rs",
     "native/eo-data/src/drive_next.rs",
     "native/eo-render/src/agents.rs",
+    "native/eo-render/src/ambient/terrain/receivers.rs",
     "native/eo-render/src/light_samples/clustered/sun.rs",
     "native/eo-render/src/lumen/final_gather.rs",
     "native/eo-render/src/restir_di/evidence/motion.rs",
@@ -54158,8 +54158,11 @@
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
     "native/eo-render/src/agents/people_receiver.rs",
+    "native/eo-render/src/ambient/terrain/receivers.rs",
     "native/eo-render/src/light_samples/clustered.rs",
     "native/eo-render/src/lumen/final_gather.rs",
+    "native/eo-render/src/lumen/scene_classes.rs",
+    "native/eo-render/src/lumen_haze/receivers.rs",
     "native/eo-render/src/rt_composite/receiver_counts/contact.rs",
     "native/eo-render/src/rt_reflect.rs",
     "native/eo-render/src/rt_scene/lumen_evidence/probe/trace.rs"
@@ -55306,6 +55309,7 @@
    "files": [
     "native/eo-app/src/flags.rs",
     "native/eo-app/src/flags/lumen.rs",
+    "native/eo-render/src/ambient/terrain/receivers.rs",
     "native/eo-render/src/lib.rs",
     "native/eo-render/src/lumen/mod.rs"
    ],
@@ -55418,6 +55422,7 @@
    ],
    "files": [
     "native/eo-app/src/flags.rs",
+    "native/eo-render/src/ambient/terrain/receivers.rs",
     "native/eo-render/src/lumen_haze.rs"
    ],
    "read": true,
@@ -56006,10 +56011,11 @@
     "eo-render"
    ],
    "files": [
-    "native/eo-render/src/lumen/scene.rs"
+    "native/eo-render/src/lumen/scene.rs",
+    "native/eo-render/src/lumen/scene_classes.rs"
    ],
    "read": true,
-   "read_by": "module",
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-12-19",
    "added_commit": "38154b7e",
@@ -57150,6 +57156,7 @@
     "native/eo-app/src/measured.rs",
     "native/eo-app/src/play.rs",
     "native/eo-data/src/drive_next.rs",
+    "native/eo-render/src/lumen_haze/receivers.rs",
     "native/eo-render/src/room_base.rs"
    ],
    "read": true,
@@ -58257,6 +58264,7 @@
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/play.rs",
+    "native/eo-render/src/ambient/terrain/receivers.rs",
     "native/eo-render/src/groundcover/rock.rs"
    ],
    "read": true,
@@ -68218,6 +68226,7 @@
     "native/eo-audio/src/lib.rs",
     "native/eo-data/src/drive_next.rs",
     "native/eo-landmarks/src/palace.rs",
+    "native/eo-render/src/ambient/terrain/receivers.rs",
     "native/eo-render/src/cc0.rs",
     "native/eo-render/src/look.rs",
     "native/eo-render/src/props_lib2.rs",
@@ -75773,6 +75782,7 @@
     "native/eo-app/src/main.rs",
     "native/eo-app/src/play.rs",
     "native/eo-render/src/light_samples/clustered.rs",
+    "native/eo-render/src/lumen_haze/receivers.rs",
     "native/eo-render/src/rt_scene/lumen_evidence.rs",
     "native/eo-render/src/scene_light.rs"
    ],
@@ -77891,6 +77901,8 @@
     "native/eo-render/src/glass_runs/submission.rs",
     "native/eo-render/src/groundcover.rs",
     "native/eo-render/src/light_samples/clustered.rs",
+    "native/eo-render/src/lumen/scene_classes.rs",
+    "native/eo-render/src/lumen_haze/receivers.rs",
     "native/eo-render/src/rt_scene/lumen_evidence.rs",
     "native/eo-render/src/transport.rs"
    ],
@@ -79465,8 +79477,8 @@
    "files": [
     "native/eo-render/src/rt_scene/query_device.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "module",
    "play_look_default": null,
    "added": "2027-01-01",
    "added_commit": "8135a531",
@@ -79486,9 +79498,7 @@
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "solid-traffic",
