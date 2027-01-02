@@ -203,7 +203,7 @@ pub(super) fn first_pixel(
         multiview_mask: None,
         cache: None,
     });
-    let (order, ordered) = rig.strands.ordered.as_ref().unwrap();
+    let (_, ordered) = rig.strands.ordered.as_ref().unwrap();
     let draw_bg = rig.strands.catalog.lock().unwrap().draw_bg.clone();
     let color = rig.color.create_view(&Default::default());
     let depth = rig.depth.create_view(&Default::default());
@@ -264,13 +264,7 @@ pub(super) fn first_pixel(
                 pass.set_scissor_rect(x, y, 1, 1);
                 if draw_geometry {
                     pass.set_pipeline(ordered);
-                    pass.set_bind_group(0, &rig.hero_bg, &[]);
-                    rig.look.bind_main_resolved(&mut pass);
-                    pass.set_bind_group(2, &draw_bg, &[]);
-                    pass.set_vertex_buffer(0, order.stream.slice(..));
-                    let section = row[1] >> 3;
-                    let vertex = (row[1] & 7) * 3;
-                    pass.draw(vertex..vertex + 3, section..section + 1);
+                    draw_triangle(rig, &mut pass, &draw_bg, row[1]);
                 } else {
                     pass.set_pipeline(&hardware);
                     pass.set_bind_group(0, &order_bg, &[]);
@@ -317,6 +311,7 @@ pub(super) fn first_pixel(
                 geometry[i],
                 shaded[i]
             );
+            source_pair(rig, stacks, x, y, first + i as u32, row);
             changed = true;
             break;
         }
@@ -332,4 +327,242 @@ pub(super) fn first_pixel(
         &rows[n - 1][2..4],
         full(actual)
     );
+}
+
+// Keep the original full ordered shader intact in the preblend pass. A
+// separate fragment entry observes the same ordered vertex inputs. Binding
+// 8 is private scratch, 11 and 12 are the failed draw's live record and index.
+fn inputs_source(list: u32) -> String {
+    stacks_draw_source(HeroPeopleFeatures::ALL, list)
+        + r#"
+@fragment
+fn inspect_ordered(in: StrandVertOut) -> @location(0) vec4f {
+    sk_records[0] = StrandRecord(in.world_t.xyz, strand_measured_coverage(in),
+        in.tan_edge.xyz, in.smeta.z, in.color_cov.rgb, in.clip.z);
+    sk_records[1] = sk_shade[sk_sorted[sk_args[0]]];
+    return vec4f(in.tan_edge.w, in.color_cov.w, in.world_t.w, select(0., 1., strand_is_measured(in)));
+}
+"#
+}
+
+fn draw_triangle(
+    rig: &Rig,
+    pass: &mut wgpu::RenderPass<'_>,
+    draw_bg: &wgpu::BindGroup,
+    place: u32,
+) {
+    let (order, _) = rig.strands.ordered.as_ref().unwrap();
+    pass.set_bind_group(0, &rig.hero_bg, &[]);
+    rig.look.bind_main_resolved(pass);
+    pass.set_bind_group(2, draw_bg, &[]);
+    pass.set_vertex_buffer(0, order.stream.slice(..));
+    let section = place >> 3;
+    let vertex = (place & 7) * 3;
+    pass.draw(vertex..vertex + 3, section..section + 1);
+}
+
+fn source_pair(rig: &Rig, stacks: &Stacks, x: u32, y: u32, slot: u32, row: &[u32]) {
+    let d = &rig.ctx.device;
+    let q = &rig.ctx.queue;
+    let (_, ordered) = rig.strands.ordered.as_ref().unwrap();
+    let draw_bg = rig.strands.catalog.lock().unwrap().draw_bg.clone();
+    let depth = rig.depth.create_view(&Default::default());
+    let target = d.create_texture(&wgpu::TextureDescriptor {
+        label: Some("scalp diagnostic source"),
+        size: rig.color.size(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: T::RENDER_ATTACHMENT | T::COPY_SRC,
+        view_formats: &[],
+    });
+    let color = target.create_view(&Default::default());
+    let pitch = u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let records = words(
+        d,
+        "scalp source records",
+        2 * RECORD_WORDS,
+        U::STORAGE | U::COPY_SRC,
+    );
+    let index = words(d, "scalp source slot", 1, U::STORAGE | U::COPY_DST);
+    q.write_buffer(&index, 0, bytemuck::bytes_of(&slot));
+    let out = stage(d, 2 * pitch + records.size());
+    let inputs = layout(
+        d,
+        "scalp source inputs",
+        &[
+            (8, S::FRAGMENT, storage(false)),
+            (10, S::FRAGMENT, storage(true)),
+            (11, S::FRAGMENT, storage(true)),
+            (12, S::FRAGMENT, storage(true)),
+        ],
+    );
+    let bg = bind(
+        d,
+        &inputs,
+        &[
+            (8, records.as_entire_binding()),
+            (10, index.as_entire_binding()),
+            (11, stacks.records.as_entire_binding()),
+            (12, stacks.sorted.as_entire_binding()),
+        ],
+    );
+    // The Rig uses ALL, no IDs and no lamp taps. Keep the geometry, depth
+    // and fragment entry identical, changing only the color target state.
+    let original = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("people_hero_strands_draw.wgsl"),
+        source: wgpu::ShaderSource::Wgsl(draw_shader_source(HeroPeopleFeatures::ALL, false).into()),
+    });
+    let observer = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("scalp interpolants"),
+        source: wgpu::ShaderSource::Wgsl(inputs_source(stacks.list).into()),
+    });
+    let mut enc = d.create_command_encoder(&Default::default());
+    let groups = [0, 1, 2].map(|i| ordered.get_bind_group_layout(i));
+    for (probe, shader, entry) in [
+        (false, &original, "strand_fringe_fs"),
+        (true, &observer, "inspect_ordered"),
+    ] {
+        let mut layouts = groups.iter().map(Some).collect::<Vec<_>>();
+        if probe {
+            layouts.push(Some(&inputs));
+        }
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &layouts,
+            immediate_size: 0,
+        });
+        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(if probe {
+                "scalp interpolants"
+            } else {
+                "hero-strands-ordered"
+            }),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &original,
+                entry_point: Some("strand_ordered_vs"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 4,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![0 => Uint32],
+                }],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: rig.depth.format(),
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[Some(target.format().into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_scissor_rect(x, y, 1, 1);
+            if probe {
+                pass.set_bind_group(3, &bg, &[]);
+            }
+            draw_triangle(rig, &mut pass, &draw_bg, row[1]);
+        }
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                ..target.as_image_copy()
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &out,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: if probe { pitch } else { 0 },
+                    bytes_per_row: Some(pitch as u32),
+                    rows_per_image: Some(1),
+                },
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    enc.copy_buffer_to_buffer(&records, 0, &out, 2 * pitch, records.size());
+    q.submit([enc.finish()]);
+    let data: Vec<u32> = bytemuck::pod_collect_to_vec(&read_mapped(&rig.ctx, &out).unwrap());
+    let stride = pitch as usize / 4;
+    let ordered = &data[..4];
+    let deferred = &row[4..8];
+    let extra = &data[stride..stride + 4];
+    eprintln!(
+        "scalp source slot={slot} place={} ordered_rgba32={ordered:08x?} tiled_rgba32={deferred:08x?} rgb_equal={} alpha_equal={} edge_radius_t_measured={extra:08x?}",
+        row[1],
+        ordered[..3] == deferred[..3],
+        ordered[3] == deferred[3]
+    );
+    if extra[3] != 1f32.to_bits() || ordered[3] == 0 {
+        eprintln!("scalp source missing measured ordered fragment at this pixel");
+        return;
+    }
+    let (direct, tiled) = data[2 * stride..].split_at(RECORD_WORDS as usize);
+    for (label, i) in [
+        ("world_alpha", 0),
+        ("tangent_optics", 4),
+        ("color_depth", 8),
+    ] {
+        eprintln!(
+            "scalp inputs {label} ordered={:08x?} tiled={:08x?}",
+            &direct[i..i + 4],
+            &tiled[i..i + 4]
+        );
+    }
+    eprintln!(
+        "scalp inputs equal={} ordered_alpha_matches={} tiled_alpha_matches={}",
+        direct == tiled,
+        direct[3] == ordered[3],
+        tiled[3] == deferred[3]
+    );
+}
+
+#[test]
+fn scalp_replay_inputs_validate() {
+    let text = inputs_source(LIST);
+    let module = wgpu::naga::front::wgsl::parse_str(&text)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&text)));
+    wgpu::naga::valid::Validator::new(
+        wgpu::naga::valid::ValidationFlags::all(),
+        wgpu::naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap();
 }
