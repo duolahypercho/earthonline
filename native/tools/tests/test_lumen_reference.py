@@ -83,6 +83,61 @@ class PathReferenceTests(unittest.TestCase):
             code = check.main([str(self.ref), "--require", "P-L21", *args])
         return code, json.loads(out.getvalue())["observations"][0]
 
+    def earlier(self, frames, value):
+        path = self.ref.parent / str(frames)
+        shot = fixture(path, True)
+        inputs = json.loads((path / "inputs.json").read_text())
+        inputs["path_trace"]["requested_frames"] = frames
+        save(path / "inputs.json", inputs)
+        taa = shot["taa"]
+        receipt = taa["path_trace"]
+        taa.update(frames=frames, fixed_frames=frames)
+        receipt.update(shot_frame=frames, requested_frames=frames, scene_frame=frames+3)
+        receipt["reference"]["stationary_run"] = receipt["history"]["reference_run"] = frames
+        for key in ("diffuse", "specular"):
+            receipt["history"][key].update(at_limit=0, mean=(frames+1)/2, max=frames)
+        shot["rt"]["shot"]["path_trace"].update(frames=frames, traced_frames=frames)
+        shot["rt_path_trace"]["reference_frames"] = frames
+        scene = taa["scene_light"]
+        scene["frames_noted"] = frames+3
+        for q in ("p01", "p10", "p50", "p90", "p99"):
+            scene["luminance_cd_m2"][q] = value
+        save(path / "court.scene.json", scene)
+        save(path / "court.json", shot)
+        (path / "court.scene.pfm").write_bytes(b"PF\n4 4\n-1.0\n" + struct.pack("<f", value)*48)
+        return path
+
+    def test_three_fixed_windows_compare_linear_images_without_a_convergence_claim(self):
+        a, b = self.earlier(256, 9), self.earlier(512, 4)
+        code, row = self.cli("--against", str(self.off), "--earlier", str(a), str(b))
+        self.assertEqual(code, 0)
+        first, second = row["accumulation"]["differences_cd_m2"]
+        self.assertEqual((first["start"], first["end"], second["end"]), (256, 512, 1024))
+        self.assertAlmostEqual(first["mean_signed"], -5)
+        self.assertAlmostEqual(second["mean_absolute"], 1)
+        self.assertAlmostEqual(row["linear_difference_cd_m2"]["mean_absolute"], 2)
+        self.assertNotIn("converged", row["accumulation"])
+
+    def test_earlier_windows_require_matching_release_camera_and_settled_history(self):
+        a, b = self.earlier(256, 9), self.earlier(512, 4)
+        for pair in ([b, a], [a, a], [a, self.off]):
+            with self.assertRaisesRegex(ValueError, "increasing"):
+                check.verify(self.ref, self.off, pair)
+        with self.assertRaisesRegex(ValueError, "real-time control"):
+            check.verify(self.ref, None, [a, b])
+        path = b / "court.json"
+        shot = json.loads(path.read_text())
+        shot["settle"]["settled"] = False
+        save(path, shot)
+        code, row = self.cli("--against", str(self.off), "--earlier", str(a), str(b))
+        self.assertEqual(code, 1)
+        self.assertIn("512 frames", row["reason"])
+        self.assertNotIn("differences_cd_m2", row["accumulation"])
+        shot["resolved"]["fov_y_deg"] += 1
+        save(path, shot)
+        with self.assertRaisesRegex(ValueError, "Different path cameras"):
+            check.verify(self.ref, self.off, [a, b])
+
     def test_native_reference_and_matched_control_linear_result(self):
         code, result = self.cli("--against", str(self.off))
         self.assertEqual(code, 0)

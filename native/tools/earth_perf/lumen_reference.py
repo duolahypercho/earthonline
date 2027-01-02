@@ -173,44 +173,81 @@ def pose(run, spec):
                 settled=shot["settle"]["settled"] is True and shot["settle"]["stale_left"] == 0), pixels
 
 
+def linear_delta(x, y):
+    return dict(mean_absolute=sum(abs(a-b) for a, b in zip(x, y))/len(x),
+                mean_signed=(sum(x)-sum(y))/len(x))
+
+
+def settling(rows, images):
+    """Compare the same shot after three increasing reference windows."""
+    reason = next((s["fallback"] for s in rows if s["fallback"]), None)
+    if reason:
+        return dict(state="fallback", reason=reason)
+    require(all(s["config"] == rows[-1]["config"] for s in rows),
+            "Reference path configuration changed during accumulation comparison")
+    for row in rows:
+        require(all(row[k] == rows[-1][k] for k in MATCH),
+                "Different path cameras, conditions or linear image targets")
+        reasons = window_gaps(row)
+        if reasons:
+            return dict(state="unmeasured", reason=f"{row['shot_frames']} frames: " + ", ".join(reasons))
+    changes = [dict(start=prev["shot_frames"], end=curr["shot_frames"], **linear_delta(y, x))
+               for prev, curr, x, y in zip(rows, rows[1:], images, images[1:])]
+    return dict(state="measured", differences_cd_m2=changes,
+                earlier=[dict(frames=s["shot_frames"], history=s["history"], linear=s["linear"]) for s in rows[:-1]])
+
+
+MATCH = ("camera", "time_of_day", "weather", "water_clock", "cloud_clock", "size",
+         "source", "cd_per_unit", "preparation_frames")
+
+
+def window_gaps(row, control=None):
+    windows = (row, control) if control else (row,)
+    reasons = []
+    if not all(s["settled"] for s in windows):
+        reasons.append("streaming was not settled")
+    if any(s["dispatched"] != s["shot_frames"] for s in windows):
+        reasons.append("path dispatch skipped a draw")
+    if row["history"]["reference_run"] != row["shot_frames"]:
+        reasons.append("reference history reset during capture")
+    if any(not s["history"]["diffuse"]["reused"] for s in windows):
+        reasons.append("no accumulated diffuse receivers")
+    if row["config"]["pt_specular"] and not row["history"]["specular"]["reused"]:
+        reasons.append("no accumulated reference specular receivers")
+    return reasons
+
+
 def comparison(row, control, images):
     if row["fallback"] or (control and control["fallback"]):
         return dict(state="fallback", reason=row["fallback"] or control["fallback"])
     if not control:
         return dict(state="unmeasured", reason="One capture only. Supply a matched control.")
-    require(all(row[k] == control[k] for k in (
-        "camera", "time_of_day", "weather", "water_clock", "cloud_clock", "size", "source", "cd_per_unit", "preparation_frames"
-    )), "Different path cameras, conditions or linear image targets")
+    require(all(row[k] == control[k] for k in MATCH), "Different path cameras, conditions or linear image targets")
     def common(cfg):
         return {k: v for k, v in cfg.items() if k not in ("pt_reference", "max_frames_stationary", "max_bounces")}
     require(common(row["config"]) == common(control["config"]), "Unmatched path estimators")
-    reasons = []
-    if not all(s["settled"] for s in (row, control)):
-        reasons.append("streaming was not settled")
-    if any(s["dispatched"] != s["shot_frames"] for s in (row, control)):
-        reasons.append("path dispatch skipped a draw")
-    if row["history"]["reference_run"] != row["shot_frames"]:
-        reasons.append("reference history reset during capture")
-    if any(not s["history"]["diffuse"]["reused"] for s in (row, control)):
-        reasons.append("no accumulated diffuse receivers")
-    if row["config"]["pt_specular"] and not row["history"]["specular"]["reused"]:
-        reasons.append("no accumulated reference specular receivers")
-    x, y = images
-    diff = dict(mean_absolute=sum(abs(a-b) for a, b in zip(x, y))/len(x),
-                mean_signed=(sum(x)-sum(y))/len(x))
+    reasons = window_gaps(row, control)
+    diff = linear_delta(*images)
     if not diff["mean_absolute"]:
         reasons.append("no whole-image luminance change")
     return dict(state="unmeasured" if reasons else "measured", linear_difference_cd_m2=diff,
                 reason=", ".join(reasons) or "Matched reference and real-time path receiver histories and linear images")
 
 
-def compare(path, against):
+def compare(path, against, earlier=None):
     runs = [plan(p) for p in (path, against) if p is not None]
     if len(runs) == 2:
         ref, off = runs
         require(ref["reference"] and not off["reference"], "Expected reference then real-time control")
         require(all(ref[k] == off[k] for k in ("common", "settings", "commit", "frames", "poses")),
                 "Unmatched path release, controls, camera selection or settings")
+    if earlier:
+        require(len(earlier) == 2 and against is not None, "Supply two earlier references and a real-time control")
+        low, mid = map(plan, earlier)
+        require(low["reference"] and mid["reference"] and low["frames"] < mid["frames"] < ref["frames"]
+                and all(low[k] == mid[k] == ref[k] for k in ("common", "settings", "commit", "poses")),
+                "Expected increasing matched reference windows")
+        runs.extend([low, mid])
     results = []
     previous = [0]*len(runs)
     for spec in runs[0]["poses"]:
@@ -222,8 +259,13 @@ def compare(path, against):
             rows.append(row)
             images.append(image)
         control = rows[1] if against is not None else None
-        results.append(dict(name=spec["name"], shot=rows[0], against=control,
-                            **comparison(rows[0], control, images)))
+        result = dict(name=spec["name"], shot=rows[0], against=control,
+                      **comparison(rows[0], control, images[:2]))
+        if earlier:
+            steps = result["accumulation"] = settling(rows[2:] + rows[:1], images[2:] + images[:1])
+            if result["state"] == "measured" and steps["state"] != "measured":
+                result.update(state=steps["state"], reason=steps["reason"])
+        results.append(result)
     return dict(mode="path_trace", commit=runs[0]["commit"], observations=results,
                 scope="Reference minus real-time luminance after temporal resolve. Receiver weights and "
                       "whole-frame differences cannot establish convergence, image quality or isolated path energy.")

@@ -3,6 +3,7 @@
 From native: python3 -m tools.earth_perf.lumen_receipts REPORT [--require P-L15]
 REPORT is a directory or one of its NAME.json / NAME.lumen.json receipts.
 For fixed native path captures use REF --against CONTROL --require P-L21.
+Add --earlier LOW MID to compare three increasing reference accumulations.
 For matched surface registration use CARDS --against DIRECT --require P-L08.
 For the page lifecycle across edits, motion or regional cuts use
 python3 -m tools.earth_perf.card_receipts CARDS --against DIRECT.
@@ -1043,10 +1044,11 @@ def fixed_light(run, index, frames):
     return data, light(data, spec, entry, frames)
 
 
-def verify(path, against=None):
+def verify(path, against=None, earlier=None):
     path = Path(path)
     folder = path if path.is_dir() else path.parent
     info = read(folder / "inputs.json")
+    check(not earlier or "path_trace" in info, "Earlier references require a fixed path capture")
     if info.get("region_crossing") is True:
         check(folder == path and against is None, "Use one complete regional report")
         return regional_cards(folder, info)
@@ -1055,7 +1057,7 @@ def verify(path, against=None):
         return clip_report(folder, Path(against) if against is not None else None)
     if "path_trace" in info:
         from .lumen_reference import compare
-        report = compare(path, against)
+        report = compare(path, against, earlier)
         for row in report["observations"]:
             row["tasks"] = empty("No GI survey in a fixed native path comparison")
             row["tasks"]["P-L21"] = evidence(
@@ -1117,11 +1119,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
     parser.add_argument("--against", type=Path, help="Matched clip, real-time path or cache-disabled fixed-light control")
+    parser.add_argument("--earlier", type=Path, nargs=2, metavar=("LOW", "MID"),
+                        help="Earlier fixed reference windows for the same path, with --against")
     parser.add_argument("--require", choices=TASKS, action="append", default=[],
                         help="Require each draw, except P-L08 uses class coverage over the selected light poses")
     args = parser.parse_args(argv)
     try:
-        report = verify(args.report, args.against)
+        report = verify(args.report, args.against, args.earlier)
         for pose in report["observations"]:
             pose["measured"] = [k for k, v in pose["tasks"].items() if v["state"] == "measured"]
         print(json.dumps(report, indent=2, allow_nan=False))
