@@ -29,6 +29,7 @@ pub const LUMEN_REFLECTION_SWITCH: &str = "--lumen-reflections";
 pub const NO_LUMEN_REFLECTION_SWITCH: &str = "--no-lumen-reflections";
 pub const LUMEN_REFLECTION_SWITCHES: [&str; 2] = [LUMEN_REFLECTION_SWITCH, NO_LUMEN_REFLECTION_SWITCH];
 use crate::lighting;
+use crate::rt_gi::lumen::hit_cache::{EditorHistory, LocalSources, local_sources};
 use crate::rt_gi::lumen::screen;
 use crate::rt_gi::lumen::waves::Shared;
 use crate::rt_scene::RtScene;
@@ -228,6 +229,8 @@ struct FrameBgKey {
 struct State {
     frame: u32,
     made: Option<Cam>,
+    editor_lights: EditorHistory,
+    room_revision: u64,
     glass_ready: bool,
     skipped: Option<&'static str>,
     previous_camera_available: bool,
@@ -460,6 +463,19 @@ impl crate::Renderer {
 }
 
 impl State {
+    // The previous HDR used by screen hits and the temporal reflection
+    // targets must agree on lighting. Only consume edits on a live trace,
+    // without rewinding the sample sequence or the glass submission count.
+    fn prior_reflection(&mut self, cur: Cam, sources: LocalSources) -> Result<Cam, &'static str> {
+        let edited = self.editor_lights.change(sources.editor);
+        let switched = std::mem::replace(&mut self.room_revision, sources.room) != sources.room;
+        let prior = self.made.ok_or("dropped")?;
+        if edited { return Err("editor lights changed"); }
+        if switched { return Err("room lights changed"); }
+        if !crate::camera::history_continues(prior.vp, prior.eye, cur.vp, cur.eye) { return Err("camera jump"); }
+        Ok(prior)
+    }
+
     /// Drop camera-dependent data only. Light-change counters and allocations
     /// survive a cut, but no old hit, glass or temporal sample may be reused.
     fn invalidate_history(&mut self, reason: &'static str) {
@@ -810,11 +826,11 @@ impl RtReflect {
     /// for the composite (and populates `glass_view()`), or None when nothing was traced.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, look: &crate::look::LookGpu, depth: &wgpu::TextureView, gb_n: &wgpu::TextureView, gb_c: &wgpu::TextureView, gb_d: &wgpu::TextureView, ts: lighting::Ts<'_>) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
-        self.encode_with_screen(enc, scene, look, depth, gb_n, gb_c, gb_d, ts, None, None)
+        self.encode_with_screen(enc, scene, look, depth, gb_n, gb_c, gb_d, ts, None, None, local_sources(look, scene.regional))
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn encode_with_screen(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, look: &crate::look::LookGpu, depth: &wgpu::TextureView, gb_n: &wgpu::TextureView, gb_c: &wgpu::TextureView, gb_d: &wgpu::TextureView, ts: lighting::Ts<'_>, probe_ts: lighting::Ts<'_>, screen: Option<&screen::Frame>) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
+    pub(crate) fn encode_with_screen(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, look: &crate::look::LookGpu, depth: &wgpu::TextureView, gb_n: &wgpu::TextureView, gb_c: &wgpu::TextureView, gb_d: &wgpu::TextureView, ts: lighting::Ts<'_>, probe_ts: lighting::Ts<'_>, screen: Option<&screen::Frame>, sources: LocalSources) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
         let t0 = std::time::Instant::now();
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
@@ -914,10 +930,24 @@ impl RtReflect {
             st.frame_bgs.len() - 1
         };
         st.frame = st.frame.wrapping_add(1);
-        let prev = st.made.filter(|p| crate::camera::history_continues(p.vp, p.eye, vp, eye));
-        if prev.is_none() {
-            crate::cache_log::history("reflection_history", st.made.is_some(), u64::from(size.0) * u64::from(size.1));
-        }
+        // A primary screen hit can still see a changed lamp when secondary
+        // ray lighting is disabled. In this case local_sources skipped the
+        // sky snapshot, so obtain it only if we can sample the old HDR.
+        let sources = if !scene.regional && !look.options.rt_local_lights
+            && ((screen.is_some() && self.lumen_screen_trace_active()) || (self.hybrid_reflect && ssr_on)
+                || prev_hdr.texture().mip_level_count() > 2)
+        {
+            let (editor, room) = look.sky.local_sources();
+            LocalSources { editor, room }
+        } else { sources };
+        let cur = Cam { vp, eye, fwd, prev_half: st.active_size.map(|_| size) };
+        let prev = match st.prior_reflection(cur, sources) {
+            Ok(camera) => Some(camera),
+            Err(reason) => {
+                crate::cache_log::note("reflection_history", reason, u64::from(size.0) * u64::from(size.1));
+                None
+            }
+        };
         let sky_o = look.sky.options();
         let clouds_on = if sky_o.clouds && sky_o.volumetric_clouds { 1.0 } else { 0.0 };
         let phys_on = if sky_o.phys_sky && (!scene.regional || sky_o.atmosphere) { 1.0 } else { 0.0 };
@@ -1045,7 +1075,7 @@ impl RtReflect {
         st.stats.hits_lit = waves.filter(|_| cells.is_some()).and_then(|(waves, held)| waves.observe_lit(enc, held));
         st.skipped = None;
         st.previous_camera_available = prev.is_some();
-        st.made = Some(Cam { vp, eye, fwd, prev_half: st.active_size.map(|_| size) });
+        st.made = Some(cur);
         st.glass_ready = t.glass_view.is_some();
         st.stats.traced_frames += 1;
         if self.lumen.is_some() { st.stats.lumen_reflection_frames += 1; }
@@ -1105,6 +1135,49 @@ mod denoise_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reflection_history_tracks_editor_and_room_changes_only_on_current_draws() {
+        use crate::sky::GpuLight;
+        let eye = glam::Vec3::ZERO;
+        let view = crate::Camera::new(eye, 0., 0., 16. / 9.);
+        let cur = super::Cam {
+            vp: view.view_proj(), eye, fwd: view.forward(), prev_half: Some((640, 360)),
+        };
+        let lamp = GpuLight {
+            pos: [1., 3., 2.], intensity: 300., color: [0.7, 1., 0.8], range: 5.,
+            ..Default::default()
+        };
+        let off = GpuLight { intensity: 0., ..lamp };
+        let moved = GpuLight { pos: [1., 2., 4.], ..lamp };
+        let mut state = super::State { frame: 42, ..Default::default() };
+        state.stats.glass_frames = 15;
+        let mut draw = |lamps, room| {
+            let sources = super::LocalSources { editor: GpuLight::editor_sources(lamps), room };
+            let prev = state.prior_reflection(cur, sources);
+            state.made = Some(cur);
+            prev.err()
+        };
+        let edit = Some("editor lights changed");
+        assert_eq!(draw(vec![], 0), Some("dropped"));
+        assert_eq!(draw(vec![off], 0), None, "a dark row changes no radiance");
+        assert_eq!(draw(vec![lamp], 0), edit);
+        assert_eq!(draw(vec![lamp], 0), None, "same effective sources, new allocation");
+        assert_eq!(draw(vec![moved], 0), edit);
+        assert_eq!(draw(vec![lamp], 0), edit, "undo");
+        assert_eq!(draw(vec![], 0), edit, "removal");
+        assert_eq!(draw(vec![], 0), None);
+        assert_eq!(draw(vec![], 1), Some("room lights changed"));
+        assert_eq!(draw(vec![], 1), None);
+        assert_eq!(draw(vec![lamp], 2), edit, "simultaneous edits");
+        assert_eq!(draw(vec![lamp], 2), None, "consume both edits at once");
+        assert_eq!(draw(vec![], 0), edit);
+        assert_eq!(draw(vec![], 0), None);
+        assert_eq!(state.frame, 42);
+        assert_eq!(state.stats.glass_frames, 15);
+        assert_eq!(state.prior_reflection(super::Cam { eye: glam::Vec3::X * 100., ..cur },
+            super::LocalSources::default()).err(), Some("camera jump"));
+    }
+
     #[test]
     fn reflection_gap_retires_glass_and_camera_without_resetting_totals() {
         let mut state = super::State {

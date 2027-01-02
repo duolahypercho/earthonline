@@ -6734,7 +6734,7 @@ impl Renderer {
             // direct lighting independently of local light on secondary hits.
             let cells = self.rt_gi.as_ref().and_then(|gi| gi.hit_cells());
             let native_field = self.radiance_cache.as_ref().is_some_and(|rc| rc.lumen_radiance_cache_active());
-            let sources = if self.rt_gi.is_some() || native_field {
+            let sources = if self.rt_gi.is_some() || self.rt_reflect.is_some() || native_field {
                 rt_gi::lumen::hit_cache::local_sources(&self.look, self.planet.is_some())
             } else { Default::default() };
             if let Some(cells) = cells {
@@ -6876,7 +6876,7 @@ impl Renderer {
                     let finish = environment.as_ref().filter(|_| g.directional);
                     g.encode_with_finish(enc, scene, &self.look, active_depth, n, finish, rc_bg, lts, probe_ts,
                         lumen_screen.as_ref(), samples,
-                        (self.planet.is_none() && g.history_active()).then(|| [self.vis_writes(), self.vis_added()]), groom_start, sources)
+                        (self.planet.is_none() && g.history_active()).then(|| [self.vis_writes(), self.vis_added()]), groom_start, sources.clone())
                 }
                 None if pt.is_some() => None,
                 None => {
@@ -6889,7 +6889,7 @@ impl Renderer {
                 grid_cells = self.rt_gi.as_ref().and_then(rt_gi::lumen::hit_cache::grid_lookup);
             }
             let refl = match reflection_inputs {
-                Some((r, n, c, d)) => r.encode_with_screen(enc, scene, &self.look, active_depth, n, c, &d, lts, probe_ts, lumen_screen.as_ref()),
+                Some((r, n, c, d)) => r.encode_with_screen(enc, scene, &self.look, active_depth, n, c, &d, lts, probe_ts, lumen_screen.as_ref(), sources),
                 None if pt_spec_ran => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_GLASS, "rt-glass (pt-spec)");
                     None
