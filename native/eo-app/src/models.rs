@@ -1586,7 +1586,8 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     ));
     // (`--model-lods`) the houses' items take their levels as they are streamed in
     eo_render::model_lods::reserve(if items.is_some() { models_end as u32 } else { 0 });
-    let mut r = Renderer::from_init_with_maps(
+    let cluster_view = crate::last_switch("cluster-view") == Some(true);
+    let mut r = Renderer::from_init_with_clip_views(
         ctx,
         &RendererInit {
             vertices: &world.scene.vertices,
@@ -1614,6 +1615,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         park_surface.as_ref(),
         cluster_set,
         Some(&set.materials.gltf_maps),
+        cluster_view && matches!(crate::bench::shots::requested(), Some(crate::bench::shots::Mode::Clip(_))),
     )?;
     if crate::last_switch("light-samples") == Some(true) {
         let points: Vec<[f32; 2]> = match std::env::var_os("EO_LIGHT_SAMPLES") {
@@ -1624,7 +1626,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         r.light_samples.set(samples).map_err(|_| anyhow::anyhow!("light sampler already set"))?;
     }
     if let Some(c) = &r.cluster_draw {
-        c.set_diagnostics(crate::last_switch("cluster-view") == Some(true));
+        c.set_diagnostics(cluster_view);
     }
     if (streetscape_look || real_switchbacks) && street.vertex_capacity > 0 {
         r.bytes.vertex += r.attach_street_semantics(ctx, street);
