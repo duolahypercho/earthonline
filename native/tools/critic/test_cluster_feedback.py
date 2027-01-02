@@ -396,6 +396,73 @@ class PhysicalStream(unittest.TestCase):
         self.c["rejected_samples"].append(dict(id=0, object=row[3], reason="inactive object"))
         self.assertEqual(replay.camera_partition(self.c, mesh, set()), {"inactive object": 2})
 
+    def parent_samples(self):
+        self.c["clip_planes"] = [[1., 0., 0., 2.]] * 6
+        row = replay.load_roster(self.folder, self.c)[0][0]
+        self.c.update(parent_rejection_causes=True, visible_samples=[],
+                      rejected_samples=[dict(id=i, object=row[3], reason="inactive object",
+                                             parent_reason="occluded by HZB", min=self.lo, max=self.hi)
+                                        for i in (0, 1)])
+        return ([row, row],)
+
+    def test_rejected_siblings_share_one_parent_decision(self):
+        mesh = self.parent_samples()
+        totals = replay.Counter()
+        reasons = replay.camera_partition(self.c, mesh, set(), controls=["--no-cluster-hzb"],
+                                           parent_totals=totals)
+        self.assertEqual(reasons, {"inactive object": 2})
+        self.assertEqual(totals, {"occluded by HZB": 1})
+        with self.assertRaisesRegex(ValueError, "occlusion disabled"):
+            replay.camera_partition(self.c, mesh, set(), controls=["--cluster-hzb", "--no-occlusion"])
+        second = self.c["rejected_samples"][1]
+        second.update(parent_reason="ordinary index range")
+        with self.assertRaisesRegex(ValueError, "contradictory parent"):
+            replay.camera_partition(self.c, mesh, set())
+        second.update(parent_reason="occluded by HZB", max=[1., 2., -2.])
+        with self.assertRaisesRegex(ValueError, "wrong rejected bounds"):
+            replay.camera_partition(self.c, mesh, set())
+
+    def test_missing_parent_storage_never_invents_a_rejection_cause(self):
+        mesh = self.parent_samples()
+        self.c["parent_rejection_causes"] = False
+        with self.assertRaisesRegex(ValueError, "without parent diagnostics"):
+            replay.camera_partition(self.c, mesh, set())
+        for s in self.c["rejected_samples"]:
+            s["parent_reason"] = "unknown"
+        unsupported = set()
+        replay.camera_partition(self.c, mesh, unsupported)
+        self.assertIn("unavailable parent rejection cause", unsupported)
+
+    def test_ordinary_control_keeps_unknown_parent_counts_without_diagnostics(self):
+        mesh = self.parent_samples()
+        self.c["roster"]["camera"] = False
+        self.c["parent_rejection_causes"] = False
+        for s in self.c["rejected_samples"]:
+            s["parent_reason"] = "unknown"
+        unsupported, totals = set(), replay.Counter()
+        replay.camera_partition(self.c, mesh, unsupported, parent_totals=totals)
+        self.assertEqual(totals, {"unknown": 1})
+        self.assertFalse(unsupported)
+        del self.c["parent_rejection_causes"]
+        with self.assertRaisesRegex(ValueError, "missing parent diagnostics capability"):
+            replay.camera_partition(self.c, mesh, unsupported)
+
+    def test_cluster_size_and_cone_rejections_do_not_claim_parent_culling(self):
+        mesh = self.parent_samples()
+        for s in self.c["rejected_samples"]:
+            s.update(reason="below pixel threshold", parent_reason=None)
+        replay.camera_partition(self.c, mesh, set(), scale=lambda lo, hi: 0.4)
+        with self.assertRaisesRegex(ValueError, "oversized"):
+            replay.camera_partition(self.c, mesh, set(), scale=lambda lo, hi: 0.5)
+        with self.assertRaisesRegex(ValueError, "screen cull disabled"):
+            replay.camera_partition(self.c, mesh, set(), controls=["--no-screen-cull"])
+        self.c["rejected_samples"][0]["reason"] = "backface cone"
+        with self.assertRaisesRegex(ValueError, "cone test disabled"):
+            replay.camera_partition(self.c, mesh, set(), controls=["--no-cluster-hzb"])
+        self.c["rejected_samples"][0]["parent_reason"] = "occluded by HZB"
+        with self.assertRaisesRegex(ValueError, "parent reason on active"):
+            replay.camera_partition(self.c, mesh, set())
+
     def test_complete_pre_cull_set_survives_camera_turn(self):
         self.bank()
         mesh = replay.load_roster(self.folder, self.c)

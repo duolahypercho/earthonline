@@ -704,7 +704,11 @@ def camera_unculled(c, winners):
                 hidden_differences=camera["different_behind"], owners=camera["live_owners"])
 
 
-def camera_partition(c, mesh, unsupported):
+PARENT_CAUSES = {"object LOD or disabled", "object outside frustum", "object below pixel threshold",
+                 "occluded by HZB", "ordinary index range", "ordinary blend", "unknown"}
+
+
+def camera_partition(c, mesh, unsupported, *, scale=None, controls=(), parent_totals=None):
     """Account for each sampled input before culling, including unused bank holes."""
     if "clip_planes" not in c or not mesh:
         return None
@@ -720,6 +724,17 @@ def camera_partition(c, mesh, unsupported):
     rejected = c.get("rejected_samples", [])
     reasons = Counter()
     active = {}
+    parents = {}
+    report = "parent_rejection_causes" in c
+    if report:
+        check(type(c["parent_rejection_causes"]) is bool, "invalid parent diagnostics capability")
+    else:
+        check(all("parent_reason" not in s for s in rejected), "missing parent diagnostics capability")
+    # The cluster-hzb option selects the cluster cone test. The actual
+    # hierarchical depth rejection belongs to the city's late occlusion pass.
+    disabled = {key for key in ("occlusion", "cluster-hzb", "screen-cull")
+                if next((a for a in reversed(controls) if a in ("--" + key, "--no-" + key)), "")
+                == "--no-" + key}
     for sample, reason in ([(s, None) for s in visible] + [(s, s["reason"]) for s in rejected]):
         i = sample["id"]
         check(type(i) is int and i in candidates, "duplicate or unknown camera candidate")
@@ -730,6 +745,34 @@ def camera_partition(c, mesh, unsupported):
             check(reason in ("inactive object", "outside frustum", "backface cone", "below pixel threshold",
                              "missing ancestor page", "ancestor level selected"), "unknown rejection")
             reasons[reason] += 1
+            if report:
+                lo, hi = sample["min"], sample["max"]
+                check(lo == list(row[:3]) and hi == list(row[4:7])
+                      and all(math.isfinite(a) and math.isfinite(b) and a <= b for a, b in zip(lo, hi)),
+                      f"wrong rejected bounds for cluster {i}")
+                cause = sample["parent_reason"]
+                if reason == "inactive object":
+                    check(cause in PARENT_CAUSES, "invalid parent rejection")
+                    check(c["parent_rejection_causes"] or cause == "unknown", "cause without parent diagnostics")
+                    check(parents.setdefault(row[3], cause) == cause, "contradictory parent decisions")
+                    # An explicitly ordinary camera does not allocate parent
+                    # diagnostics. Keep its unknown total visible in the control.
+                    if cause == "unknown" and (c["parent_rejection_causes"] or
+                                               c["roster"].get("camera") is not False):
+                        unsupported.add("unavailable parent rejection cause")
+                    check(cause != "occluded by HZB" or "occlusion" not in disabled,
+                          "depth rejection with occlusion disabled")
+                else:
+                    check(cause is None, "parent reason on active object")
+                check(reason != "backface cone" or "cluster-hzb" not in disabled,
+                      "backface rejection with cone test disabled")
+                if reason == "below pixel threshold" or cause == "object below pixel threshold":
+                    check("screen-cull" not in disabled, "pixel rejection with screen cull disabled")
+                if reason == "below pixel threshold" and scale is not None:
+                    # Only the cluster test uses the nearest box corner and
+                    # 1.25 px. The parent test uses the object's own sphere.
+                    diameter = math.dist(lo, hi) * scale(lo, hi)
+                    check(0 < diameter < 1.2501, f"oversized rejected cluster {i}")
         routed = reason != "inactive object"
         check(active.setdefault(row[3], routed) == routed, f"inconsistent object route for {row[3]}")
         if not routed:
@@ -743,6 +786,8 @@ def camera_partition(c, mesh, unsupported):
         check(distance <= epsilon if reason == "outside frustum" else distance >= -epsilon,
               f"frustum disagrees at cluster {i}")
     check(not candidates, f"unaccounted camera candidates: {len(candidates)}")
+    if parent_totals is not None:
+        parent_totals.update(parents.values())  # Count one decision per owner per frame.
     return reasons
 
 
@@ -972,6 +1017,7 @@ def validate(path, args):
     partitions = material_frames = 0
     materials = Counter()
     reasons = Counter()
+    parent_totals = Counter()
     static_checked = 0
     last_serial = last_missed = 0
     env = doc.get("switches", {}).get("environment", {})
@@ -1019,7 +1065,8 @@ def validate(path, args):
             if material is not None:
                 materials.update(material)
                 material_frames += int(material["compute_compared"] > 0)
-            partition = camera_partition(c, mesh, unsupported)
+            partition = camera_partition(c, mesh, unsupported, scale=scale,
+                                         controls=doc.get("command_line", []), parent_totals=parent_totals)
             if partition is not None:
                 partitions += 1
                 reasons.update(partition)
@@ -1062,6 +1109,8 @@ def validate(path, args):
         print(f"  compute_compared_frames={material_frames}/{len(frames)} material={dict(materials)}")
     if partitions:
         print(f"  camera_partition={partitions}/{len(frames)} rejections={dict(reasons)}")
+    if parent_totals:
+        print(f"  rejected_parent_frames={dict(parent_totals)}")
     if physical_keys:
         print(f"  physical streams={len(physical_keys)} verified_pages={sum(n for _,n in physical_keys)}"
               f" static_assembly_checked={static_checked}/{len(frames)}")
