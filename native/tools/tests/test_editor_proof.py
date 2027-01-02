@@ -37,13 +37,35 @@ class EditorProofTests(unittest.TestCase):
         import tempfile
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as root, patch.object(proof, "inspect_play"):
-            for message in ("gpu: uncaptured error: Validation Error", "gpu: device lost (Unknown)"):
+            for message in ("gpu: uncaptured error: Validation Error", "gpu: device lost (Unknown)",
+                            "car-sharp-reflections: the windows keep their maps: "
+                            "pipeline initialization failed: Validation Error"):
                 with self.subTest(message=message):
                     out = io.StringIO()
                     cmd = [sys.executable, "-c", "print('Earth live READY'); print(" + repr(message) + ")"]
                     with self.assertRaisesRegex(ValueError, "renderer"):
                         proof.play_report(cmd, root, {"EO_LIVE_DIR": root}, out, Path(root))
                     self.assertIn(message, out.getvalue())
+
+    def test_guarded_pipeline_validation_cannot_pass_as_a_capability_fallback(self):
+        # Real scoped errors. These are not accompanied by an uncaptured error.
+        car = ("car-sharp-reflections: the windows keep their maps: "
+               "pipeline initialization failed: Validation Error")
+        glass = ("glass by material: the plain panes' shader did not build, they keep the general one: "
+                 "Ok(Err(pipeline initialization failed: Validation Error")
+        for message in (car, glass,
+                        "  In Device::create_pipeline_layout, label = 'agent-car-glass-rays-layout'",
+                        "  In Device::create_render_pipeline, label = 'draw-blend-rt-plain'",
+                        "  In Device::create_compute_pipeline, label = 'agent-car-rt-maps'"):
+            with self.subTest(message=message):
+                self.assertTrue(proof.renderer_error(message + "\n"))
+        for allowed in ("car-rt: off: no traced car draw available",
+                        'query device {"reason":"hardware ray queries disabled by --software-rays-only"}',
+                        'reflections {"reason":"ray queries unavailable","fallback":"screen reflections"}',
+                        "car-sharp-reflections: the windows keep their maps: no acceleration structure binding available",
+                        "build pipeline=(wgpu internal) Indirect draw validation pipeline kind=compute ok=true"):
+            with self.subTest(allowed=allowed):
+                self.assertFalse(proof.renderer_error(allowed + "\n"))
 
     def test_editor_preflight_uses_the_built_play_parser_before_taking_the_worker(self):
         import tempfile

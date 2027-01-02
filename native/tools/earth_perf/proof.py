@@ -545,9 +545,16 @@ def inspect_region(live, report, travel=False):
 
 
 def renderer_error(line):
-    return line.lstrip().startswith(("agents: renderer failed:", "props: renderer failed:",
-                                      "Earth live proof failed:", "gpu: uncaptured error:",
-                                      "gpu: device lost"))
+    # A guarded pipeline can report a validation error and still leave a
+    # playable fallback. Match the checked batch and wgpu's error context,
+    # never a policy decision to omit a pipeline on an unsupported device.
+    return ("pipeline initialization failed: Validation Error" in line
+            or line.lstrip().startswith((
+                "agents: renderer failed:", "props: renderer failed:",
+                "Earth live proof failed:", "gpu: uncaptured error:", "gpu: device lost",
+                "In Device::create_pipeline_layout,", "In Device::create_render_pipeline,",
+                "In Device::create_compute_pipeline,",
+            )))
 
 
 def inspect_editor(live, report):
