@@ -444,8 +444,12 @@ fn lf_light_visibility(index: u32, li: LfLight, p: vec3<f32>) -> f32 {
 fn lf_room(p: vec3f) -> IvLightReceiver {
     return iv_light_receiver(p, TRUE_SOURCES);
 }
+// A mapped practical keeps the same diffuser and room as the unmapped lamp.
+fn lf_shop_or_practical(kind: u32) -> bool {
+    return kind == LF_SHOP_KIND || kind == 11u;
+}
 fn lf_shares_air(space: IvLightReceiver, li: LfLight) -> bool {
-    let practical = (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0;
+    let practical = lf_shop_or_practical(li.kind) && li.cos_outer < 0.0;
     return iv_receives_lamp(space, li.pos, practical);
 }
 
@@ -477,7 +481,17 @@ fn lf_light(index: u32, li: LfLight, space: IvLightReceiver, p: vec3<f32>, to_ey
     var shape = 1.0;
     var area_r2 = 0.0;
     var is_rear = false;
-    if (li.kind == 0u || li.kind == 3u) {
+    if (li.kind == 2u || (li.kind == 3u && li.size == 0.0)) {
+        // Indicators, reversing lamps and unlifted spots carry their own
+        // axis. The point and roof strobe ramps end at or below -1. Legacy
+        // unshaped points have two zero cutoffs and light the whole sphere.
+        let ca = dot(lt, li.dir);
+        if (li.cos_inner > li.cos_outer) {
+            shape = smoothstep(li.cos_outer, li.cos_inner, ca);
+        } else if (li.kind == 3u || li.cos_outer != 0.0) {
+            shape = select(0.0, 1.0, ca >= li.cos_outer);
+        }
+    } else if (li.kind == 0u || li.kind == 3u) {
         // a street luminaire (the fallback's, a props street light's head): the cobra head's
         // batwing out along the street and its tail to the horizontal (eo-sky
         // lit_fog::luminaire_shape), the light a lamp seen down the street sends toward the eye.
@@ -506,7 +520,7 @@ fn lf_light(index: u32, li: LfLight, space: IvLightReceiver, p: vec3<f32>, to_ey
         if (TRUE_SOURCES && li.size < 0.5) {
             shape = sf_head_lamp_shape(-lt, li.dir); // (head_lamp.rs) the rule's beam
         }
-    } else if (li.kind == LF_SHOP_KIND) {
+    } else if (lf_shop_or_practical(li.kind)) {
         // Storefront window (`cos_outer >= 0`): outward hemisphere cone projects warm mist glow
         // onto the sidewalk without bleeding 360 deg behind solid walls; finite-area softening
         // matches `sky_light.wgsl`. Interior ceiling tubes (`cos_outer < 0`) cast gentle downward mist.

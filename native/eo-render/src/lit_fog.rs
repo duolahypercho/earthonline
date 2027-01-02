@@ -543,6 +543,74 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     }
 
     #[test]
+    fn fog_scatter_respects_packed_lamp_cones_and_street_heads() {
+        use crate::wgsl_cpu::{Shader, V};
+
+        // Evaluate the complete local-light contribution in clear, open air.
+        // Hold scattering phase fixed so changing direction measures only the lamp.
+        let module = naga::front::wgsl::parse_str(&shader_source()).unwrap();
+        let haze = module.functions.iter().any(|(_, f)| f.name.as_deref() == Some("lhz_lobe"));
+        let mut shader = Shader::new(module);
+        shader.stub("lf_phase", V::F(1.));
+        if haze {
+            shader.stub("lhz_lobe", V::F(1.));
+        }
+        shader.stub("lf_shares_air", V::B(true));
+        shader.stub("ls_light_visibility", V::F(0.25));
+        let scatter = |kind: u32, size: f32, [outer, inner]: [f32; 2], dir: [f32; 3], p: [f32; 3], pad: f32| {
+            let lift = if kind == 3 { size } else { 0. };
+            let gain = if lift > 0. { (1. + JS_SOURCE_LIFT_MH).powi(2) } else { 1. };
+            let lamp = V::L(vec![
+                V::vec(&[0., lift, 0.]), V::F(4. * gain), V::vec(&[1., 0.5, 0.25]), V::F(4.),
+                V::vec(&dir), V::F(outer), V::F(inner), V::U(kind), V::F(size), V::F(pad),
+            ]);
+            let args = vec![
+                V::U(0), lamp, shader.zeros("IvLightReceiver"), V::vec(&p),
+                V::vec(&[0., 0., 1.]), V::F(4.), V::F(0.), V::F(0.1),
+            ];
+            let rgb = shader.call("lf_light", args).unwrap().floats();
+            assert_eq!(rgb, [rgb[0], rgb[0] * 0.5, rgb[0] * 0.25]);
+            // At 2 m, 4 cd gives unit illumination before the 4 m range window.
+            rgb[0] / (1.0_f32 - 0.5_f32.powi(4)).powi(2)
+        };
+        let check = |actual: f32, expected: f32| {
+            assert!((actual - expected).abs() < 2e-5, "got {actual}, expected {expected}");
+        };
+        let front = [2., 0., 0.];
+        for (kind, size, cone) in [(2, 0.015, [0., 0.6]), (3, 0., [0.17, 0.87]), (3, 0., [0.7, 0.9])] {
+            let [outer, inner] = cone;
+            for (ca, expected) in [(-1., 0.), (0., 0.), (outer, 0.), ((outer + inner) * 0.5, 0.5), (inner, 1.), (1., 1.)] {
+                let axis = [ca, (1.0_f32 - ca * ca).sqrt(), 0.];
+                check(scatter(kind, size, cone, axis, front, 0.), expected);
+            }
+        }
+        let axis = [1., 0., 0.];
+        let down = [0., -1., 0.];
+        for p in [front, [-2., 0., 0.], [0., 2., 0.], [0., -2., 0.], [1.6, -1.2, 0.]] {
+            for cone in [[-2., -1.], [-2., -1.5], [0., 0.]] {
+                check(scatter(2, 0.04, cone, down, p, 0.), 1.);
+            }
+            let street = eo_sky::lit_fog::luminaire_shape(f64::from(-p[1] / 2.)) as f32;
+            check(scatter(0, 5., [0.7, 0.9], down, p, 0.), street);
+            check(scatter(3, 2., [0.7, 0.9], down, p, 0.), street);
+        }
+        check(scatter(3, 0., [0.8, 0.8], axis, [1.6, -1.2, 0.], 0.), 1.);
+        check(scatter(3, 0., [0.8, 0.8], axis, [0., -2., 0.], 0.), 0.);
+        check(scatter(3, 0., [0.17, 0.87], axis, front, 1.), 0.25);
+        check(scatter(3, 0., [0.17, 0.87], axis, front, -999.), 0.);
+        check(scatter(2, 0.015, [0., 0.6], axis, [4., 0., 0.], 0.), 0.);
+
+        // The shadow slot scales the same softened tube, including the fallback
+        // when a shadow-eligible fixture has no slot this frame.
+        let tube = [-0.33, 0.45];
+        let mapped = crate::shop_lights::INTERIOR_SHADOW_LIGHT_KIND;
+        for (kind, pad, visibility) in [(crate::shop_lights::SHOP_LIGHT_KIND, 0., 1.), (mapped, -1., 1.), (mapped, 1., 0.25)] {
+            check(scatter(kind, 1., tube, down, [0., 2., 0.], pad), 0.);
+            check(scatter(kind, 1., tube, down, [0., -2., 0.], pad), 0.35 * visibility * 4. / 4.25);
+        }
+    }
+
+    #[test]
     fn the_levels_and_their_bytes() {
         assert_eq!(dims(0), None);
         assert_eq!(dims(1), Some([160, 90, 64]));
