@@ -118,6 +118,8 @@ struct Clip {
     flush_at_s: Option<f64>,
     /// (`track_creature`) Optional `"crow"` or `"pigeon"`: smoothly steers `look_at` to follow nearby / taking-off birds.
     track_creature: Option<String>,
+    /// Optional authored IDs to observe in this clip's real LOD pass.
+    track_models: Vec<String>,
     /// (`liquid_impulses`) Optional scripted moving fluid impulses (footsteps, tires, hulls) fed to `LiquidGpu` each 60 Hz frame.
     liquid_impulses: Vec<ScriptedImpulse>,
     /// (`anchor`) Optional named camera preset (`conservatory_wing`, `conservatory_dome`, `rustic_bridge`, `north_bank`).
@@ -357,6 +359,78 @@ fn load(path: &Path) -> Result<Vec<Clip>> {
     parse(v).with_context(|| format!("clip file {}", path.display()))
 }
 
+fn tracked_models(c: &Value) -> Result<Vec<String>> {
+    let Some(raw) = c.get("track_models") else { return Ok(Vec::new()) };
+    let ids = raw.as_array().context("track_models must be an array of authored IDs")?;
+    anyhow::ensure!(ids.len() <= eo_render::hlod::observer::MAX_MODELS, "too many tracked models");
+    let mut names = Vec::new();
+    for id in ids {
+        let name = id.as_str().filter(|s| !s.trim().is_empty()).context("empty or invalid tracked model ID")?;
+        anyhow::ensure!(!names.iter().any(|s| s == name), "duplicate tracked model {name}");
+        names.push(name.to_owned());
+    }
+    Ok(names)
+}
+
+struct ModelTrack {
+    index: usize,
+    previous: Option<crate::models::ModelState>,
+    changes: Vec<Value>,
+}
+
+impl ModelTrack {
+    fn update(&mut self, tick: usize, state: crate::models::ModelState) {
+        if self.previous != Some(state) {
+            self.changes.push(json!({"sim_frame":tick, "state":format!("{state:?}")}));
+            self.previous = Some(state);
+        }
+    }
+}
+
+struct ModelCapture {
+    watch: eo_render::hlod::observer::Watch,
+    tracks: Vec<ModelTrack>,
+}
+
+impl ModelCapture {
+    fn new(io: &Io, names: &[String]) -> Result<Option<Self>> {
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let buildings = &io.world.authored.buildings;
+        let mut groups = Vec::new();
+        let mut tracks = Vec::new();
+        for id in names {
+            let mut matches = buildings.iter().enumerate().filter(|(_, b)| b.id == *id);
+            let (index, b) = matches.next().with_context(|| format!("unknown tracked model {id}"))?;
+            anyhow::ensure!(matches.next().is_none(), "ambiguous tracked model {id}");
+            groups.push(b.group);
+            tracks.push(ModelTrack { index, previous: None, changes: Vec::new() });
+        }
+        let watch = eo_render::hlod::observer::Watch::new(io.ctx, io.renderer, io.models.hlod.as_ref(), &groups)?;
+        Ok(Some(Self { watch, tracks }))
+    }
+
+    fn report(&mut self, io: &Io, cam: &Camera) -> Result<Value> {
+        let mut receipt = self.watch.read(io.ctx, io.renderer)?;
+        let rows = receipt["models"].as_array_mut().context("missing tracked LOD results")?;
+        anyhow::ensure!(rows.len() == self.tracks.len(), "missing tracked model");
+        for (row, track) in rows.iter_mut().zip(&mut self.tracks) {
+            let b = &io.world.authored.buildings[track.index];
+            anyhow::ensure!(row["group"] == b.group, "tracked group changed for {}", b.id);
+            row["id"] = json!(b.id);
+            row["record"] = json!(b.record_key);
+            row["source"] = json!(b.asset.url);
+            row["revision"] = json!(b.asset.sha256);
+            row["state"] = json!(format!("{:?}", io.models.model_state[track.index]));
+            row["changes"] = Value::Array(std::mem::take(&mut track.changes));
+        }
+        receipt["view_gated"] = json!(io.models.model_gated);
+        receipt["camera_view_proj"] = json!(cam.view_proj().to_cols_array_2d());
+        Ok(receipt)
+    }
+}
+
 fn parse(v: Value) -> Result<Vec<Clip>> {
     let list = match v {
         Value::Array(a) => a,
@@ -496,7 +570,7 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             None => None,
             Some(t) => Some(t.as_f64().filter(|t| t.is_finite() && *t >= 0.0).ok_or_else(|| anyhow!("clip {name}: water_clock is not 0 or more"))?),
         };
-        out.push(Clip { water_clock, flock, dog_walk, house_door, hour_end, drive, foot, hud, name, population, sound: c.get("sound").and_then(Value::as_bool).unwrap_or(false), seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
+        out.push(Clip { track_models: tracked_models(&c)?, water_clock, flock, dog_walk, house_door, hour_end, drive, foot, hud, name, population, sound: c.get("sound").and_then(Value::as_bool).unwrap_or(false), seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
     }
     Ok(out)
 }
@@ -660,6 +734,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     let every = (60.0 / c.fps).round().max(1.0) as usize;
     let frames = (c.seconds * 60.0).round() as usize;
     let t0k = c.keys[0].t;
+    let mut tracked = ModelCapture::new(io, &c.track_models)?;
     let world = io.world;
     // (`ride`) the lift and the ride at frame i: the rider stands `after_s` at the stop, then interacts
     let ride = match &c.ride {
@@ -1185,6 +1260,12 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         }
         let started = sample.as_ref().map(|_| Instant::now());
         io.renderer.update(&io.ctx.queue, &cam);
+        // Keep changes from the simulation ticks between saved images.
+        if let Some(sample) = &mut tracked {
+            for track in &mut sample.tracks {
+                track.update(i, io.models.model_state[track.index]);
+            }
+        }
         let mut enc = io.ctx.device.create_command_encoder(&Default::default());
         let hero_draw_calls;
         let mut lumen_sample = None;
@@ -1193,7 +1274,14 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 (Some(p), Some(fg)) => p.gpu_ts_begin(io.renderer, fg),
                 _ => None,
             }.or_else(|| sample.as_ref().map(|(rec, index)| rec.mark(*index)));
-            let mut encode = || io.renderer.encode(&mut enc, io.attach, io.resolve, &io.targets.depth, ts);
+            let mut encode = || {
+                let mut draw = || io.renderer.encode(&mut enc, io.attach, io.resolve, &io.targets.depth, ts);
+                if i % every == 0 && let Some(sample) = &mut tracked {
+                    sample.watch.capture(draw);
+                } else {
+                    draw();
+                }
+            };
             hero_draw_calls = if last_measured_crowd_frame {
                 // Keep the actual frame's depth until its post-submit receipt.
                 io.renderer.set_keep_depth(true);
@@ -1212,6 +1300,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             if let (Some(target), Some((_, index)), Some(mark)) = (&live_target, sample.as_ref(), ts) {
                 shots::CrowdSamples::copy_live(&mut enc, target, *index, mark);
             }
+        }
+        if i % every == 0 && let Some(sample) = &tracked {
+            sample.watch.copy(io.renderer, &mut enc);
         }
         if i % every == 0 && let Some(samples) = io.renderer.light_samples.get() {
             samples.capture_clip_di(&mut enc, io.renderer);
@@ -1327,6 +1418,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                     "bind_group_created": tr.marks[eo_render::hitch::Mark::BindGroupCreated as usize],
                     "resource_created": tr.marks[eo_render::hitch::Mark::ResourceCreated as usize],
                 });
+            }
+            if let Some(sample) = &mut tracked {
+                record["tracked_models"] = sample.report(io, &cam)?;
             }
             record["virtual_shadow_maps"] = clip_shadow_interval(
                 &mut previous_pages, &mut first_draw, i, io.renderer.virtual_shadow_stats(),
@@ -1503,6 +1597,42 @@ mod tests {
     use super::*;
 
     const KEYS: &str = r#""keys": [{"t": 0, "eye": [0, 2, 0], "look_at": [0, 2, -1]}, {"t": 1, "eye": [0, 2, 0], "look_at": [1, 2, -1]}]"#;
+
+    #[test]
+    fn tracked_model_input_is_explicit_unique_and_bounded() {
+        let mut clip = json!({
+            "name":"lod", "keys":[
+                {"t":0, "eye":[0,2,0], "look_at":[0,2,-1]},
+                {"t":1, "eye":[0,2,0], "look_at":[1,2,-1]}
+            ]
+        });
+        assert!(parse(clip.clone()).unwrap()[0].track_models.is_empty());
+        clip["track_models"] = json!(["first", "next"]);
+        assert_eq!(parse(clip.clone()).unwrap()[0].track_models, ["first", "next"]);
+        let many = (0..=eo_render::hlod::observer::MAX_MODELS).map(|n| n.to_string()).collect::<Vec<_>>();
+        for bad in [json!(many), json!("first"), json!([""]), json!([null]), json!(["first", "first"])] {
+            clip["track_models"] = bad;
+            assert!(parse(clip.clone()).is_err());
+        }
+    }
+
+    #[test]
+    fn tracked_model_changes_keep_intermediate_ticks_and_drop_noops() {
+        use crate::models::ModelState::*;
+        let mut track = ModelTrack { index: 0, previous: None, changes: Vec::new() };
+        for (tick, state) in [Absent, Requested, Requested, Queued, Resident, Resident, Absent].into_iter().enumerate() {
+            track.update(tick, state);
+        }
+        assert_eq!(std::mem::take(&mut track.changes), vec![
+            json!({"sim_frame":0, "state":"Absent"}),
+            json!({"sim_frame":1, "state":"Requested"}),
+            json!({"sim_frame":3, "state":"Queued"}),
+            json!({"sim_frame":4, "state":"Resident"}),
+            json!({"sim_frame":6, "state":"Absent"}),
+        ]);
+        track.update(7, Absent);
+        assert!(track.changes.is_empty());
+    }
 
     #[test]
     fn moving_walkers_reject_a_stale_frame_but_allow_a_static_clip() {

@@ -28,6 +28,8 @@
 //! their cells' summaries once and stay resident. Uploads have their own
 //! budget (`upload_bytes` a frame), split by buffer ranges and texture rows.
 
+pub mod observer;
+
 use crate::authored::AuthoredSet;
 use crate::hlod_bake::{self, BakeContext, BakeOptions, BakedCell, BuildingSummary, CellSource, HlodSet, HlodVertex, PAGE};
 use crate::hlod_district::{self, District, DistrictMesh};
@@ -568,7 +570,7 @@ impl HlodGpu {
         let cell_buf = buf("hlod-cells", MAX_CELLS as u64 * std::mem::size_of::<GpuCell>() as u64, U::STORAGE | U::COPY_DST);
         let params_buf = buf("hlod-cull-params", std::mem::size_of::<CullParams>() as u64, U::UNIFORM | U::COPY_DST);
         // COPY_DST: the count emulation, the bounded draws and the fallback (`clear`) zero its slots
-        let cmd_buf = buf("hlod-draws", MAX_CELLS as u64 * 20, U::STORAGE | U::INDIRECT | U::COPY_DST);
+        let cmd_buf = buf("hlod-draws", MAX_CELLS as u64 * 20, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
         // [0] commands, [1] triangles, [2] in the frustum, [3] occluded, [4] [5] the bounded list's guards
         let count_buf = buf("hlod-counts", 32, U::STORAGE | U::INDIRECT | U::COPY_SRC | U::COPY_DST);
         let layers = o.pages.max(1);
@@ -888,6 +890,7 @@ impl HlodGpu {
     /// (`bound`: the bounded draws' commands, bounds.rs; None: the count
     /// emulation's bound or the indirect count).
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, bound: Option<u32>) {
+        observer::record_draw(self, bound);
         pass.set_pipeline(&self.draw_pipeline);
         pass.set_bind_group(2, &self.draw_bg, &[]);
         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
