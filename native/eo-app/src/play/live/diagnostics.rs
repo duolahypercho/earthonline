@@ -123,6 +123,20 @@ fn ray_coverage(scene: &Value, out: &mut Vec<PhotoRow>) {
 fn features(v: &Value) -> Vec<PhotoRow> {
     let n = &v["nanite_pages"];
     let shadows = &v["virtual_shadow_maps"];
+    let masks = &v["sun_cutout_shadows"];
+    let mut cutouts = state("Sun cutout shadows", &masks["active"], &masks["fallback"]);
+    if let Some(count) = masks["layers"].as_u64() {
+        let noun = if count == 1 { "layer" } else { "layers" };
+        let mut detail = format!("{count} {noun}");
+        if let Some(source) = masks["source"].as_str() {
+            detail.push_str(" · ");
+            detail.push_str(source);
+        }
+        cutouts.note = Some(match cutouts.note {
+            Some(reason) => format!("{reason} · {detail}"),
+            None => detail,
+        });
+    }
     let passes = &v["gpu_passes"];
     let local = &passes["restir_receivers"];
     let mut out = vec![
@@ -137,6 +151,7 @@ fn features(v: &Value) -> Vec<PhotoRow> {
             &shadows["active"],
             &shadows["fallback_reason"],
         ),
+        cutouts,
         state(
             "MegaLights DI",
             local.get("active").unwrap_or(&passes["restir_di"]),
@@ -559,6 +574,33 @@ fn engine_dock_reports_library_rejections_separately_from_view_limits() {
     scene["rt_scene"] = Value::Null;
     assert_eq!(read(&scene, "Ray models"), None);
     assert_eq!(read(&scene, "Ray props"), None);
+}
+
+#[test]
+fn engine_dock_sun_cutout_shadows_follow_the_active_source() {
+    let row = |report: &Value| features(report).into_iter()
+        .find(|r| r.label == "Sun cutout shadows").unwrap();
+    let mut report = json!({"sun_cutout_shadows":{
+        "requested":true,"active":true,"layers":1,"source":"kit albedo alpha",
+        "fallback":null,"restart":true
+    }});
+    assert_eq!(row(&report).value, "Active");
+    assert_eq!(row(&report).note.as_deref(), Some("1 layer · kit albedo alpha"));
+    report["sun_cutout_shadows"]["active"] = json!(false);
+    report["sun_cutout_shadows"]["layers"] = json!(2);
+    report["sun_cutout_shadows"]["fallback"] = json!("sun shadows inactive");
+    assert_eq!(row(&report).value, "Off");
+    assert_eq!(row(&report).note.as_deref(), Some("sun shadows inactive · 2 layers · kit albedo alpha"));
+    report["sun_cutout_shadows"]["layers"] = json!(0);
+    report["sun_cutout_shadows"]["fallback"] = json!("no opaque UV0 mask layers");
+    assert!(row(&report).note.unwrap().starts_with("no opaque UV0 mask layers · 0 layers"));
+    report["sun_cutout_shadows"]["requested"] = json!(false);
+    report["sun_cutout_shadows"]["fallback"] = json!("disabled");
+    assert_eq!(row(&report).value, "Off");
+    assert!(row(&report).note.unwrap().starts_with("disabled"));
+    report["sun_cutout_shadows"] = json!({"requested":true});
+    assert_eq!(row(&report).value, "Unknown");
+    assert_eq!(row(&report).note, None);
 }
 
 #[test]

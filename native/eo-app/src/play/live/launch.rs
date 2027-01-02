@@ -34,6 +34,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         "Shadows",
         &[
             "virtual-shadow-maps",
+            "sun-cutout-shadows",
             "vsm-compact-receivers",
             "sun-clipmap",
             "keep-sun-pages",
@@ -432,6 +433,10 @@ mod tests {
         let survey = || {
             json!({
                 "options": {
+                    "sun_cutout_shadows":{
+                        "switches":["--sun-cutout-shadows","--no-sun-cutout-shadows"],
+                        "control":"launch","configured":false
+                    },
                     "rt_gi":{"switches":["--rt-gi","--no-rt-gi"],"control":"launch","configured":true},
                     "dynamic":{"switches":["--lumen","--no-lumen"],"control":"live"}
                 },
@@ -443,11 +448,22 @@ mod tests {
             })
         };
         menu.refresh(&dir, survey);
-        assert_eq!(menu.len(), 2);
-        assert_eq!(menu.rows()[2].value, "Default");
-        assert_eq!(menu.rows()[3].value, "Set On");
+        assert_eq!(menu.len(), 3);
+        let rows = menu.rows();
+        assert_eq!(rows[2].value, "Default");
+        let cutouts = &rows[3];
+        assert_eq!(cutouts.label, "sun cutout shadows");
+        assert_eq!(cutouts.value, "Set Off");
+        assert!(cutouts.note.as_deref().unwrap().contains("Shadows · Restart required"));
+        assert_eq!(rows[4].value, "Set On");
         menu.edit(&dir, 2, 1, false).unwrap();
         menu.edit(&dir, 3, -1, false).unwrap();
+        assert_eq!(menu.rows()[3].value, "Set Off → Off");
+        menu.edit(&dir, 3, 1, true).unwrap();
+        assert_eq!(menu.rows()[3].value, "Set Off");
+        menu.edit(&dir, 3, 1, false).unwrap();
+        assert_eq!(menu.rows()[3].value, "Set Off → On");
+        menu.edit(&dir, 4, -1, false).unwrap();
         assert!(menu.edit(&dir, 0, 1, true).is_err());
         let request = dir.join("restart.request");
         assert!(!request.exists());
@@ -473,7 +489,7 @@ mod tests {
         assert_eq!(payload["launch"], "game");
         assert_eq!(
             payload["render_flags"],
-            json!({"nanite-pages":true,"rt_gi":false})
+            json!({"nanite-pages":true,"sun_cutout_shadows":true,"rt_gi":false})
         );
         assert!(menu.edit(&dir, 0, 1, true).is_err());
         std::fs::write(
