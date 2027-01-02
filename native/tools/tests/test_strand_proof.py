@@ -17,13 +17,15 @@ SIZE = [17, 13]
 EXPECTED = (92, 39, 0)
 
 
-def sample(enabled, *, away=False, steps=120, distance=1.25, side=22, frame=72, name="front"):
+def sample(enabled, *, away=False, steps=120, distance=1.25, side=22, frame=72, name="front", ordered=False):
     active = enabled and not away
     switches = ["--shots", "shots.json", "--play-look", "--sync-capture", "--capture-lock",
                 "--restir-di", "--scene-light-capture", "--light-samples", "--devlogs",
                 "--strand-stacks", "--strand-depth-order", "--people-live-pose", "--people-hd-head",
                 "--people-hair-hq", "--metahuman-actor", "--lumen-screen-probes", "--lumen-surface-cache",
                 "--strand-hair" if enabled else "--no-strand-hair"]
+    if ordered:
+        switches[switches.index("--strand-stacks")] = "--no-strand-stacks"
     flags = proof.HEAD | (proof.HAIR if enabled else 0)
     submitted = dict(status="submitted", requested=True, pipeline_attached=True, before=20, after=21, delta=1)
     disabled = dict(status="disabled", requested=False, pipeline_attached=False, before=None, after=None, delta=None)
@@ -51,6 +53,8 @@ def sample(enabled, *, away=False, steps=120, distance=1.25, side=22, frame=72, 
     tile = dict(source_frame=frame-2, stack_draws_ago=2, tile_capacity=6, tiles=4, recorded=43,
                 blended=43, ordered_fallback=False)
     curve = dict(encoded=True, tile_side=8, frame=frame, latest_completed=tile)
+    if ordered:
+        curve = dict(encoded=False, reason="stack_pipeline_unavailable")
     encoded = dict(morph_skin=True, skin_cloth_indices=18, sss_mask_indices=12, measured_scalp=active)
     draw = dict(slot=2, model=39, agent_index=9, pose_slot=4, joints=55, complete_pose=True,
                 pose_status="complete", body_in_frustum=True, head_in_frustum=True,
@@ -95,22 +99,27 @@ def pixels(x=2.):
     return [x] * (SIZE[0]*SIZE[1])
 
 
-def compare(on, off, expected=EXPECTED):
+def compare(on, off, expected=EXPECTED, *, ordered=None):
     views = []
-    for shot in (on, off):
+    shots = [on, off]
+    images = [pixels(), pixels(1.)]
+    if ordered is not None:
+        shots.append(ordered)
+        images.append(pixels())
+    for shot in shots:
         cam = {**shot["resolved"], **shot.get("resolved_framed", {})}
         views.append(dict(frame=72, camera=[*cam["eye"], cam["yaw_rad"], cam["pitch_rad"], 48],
                           time_of_day=10.5, weather="clear", name=shot["name"], size=SIZE))
-    return proof.compare((on, off), views, [pixels(), pixels(1.)], expected)
+    return proof.compare(shots, views, images, expected)
 
 
-def write_run(folder, enabled):
+def write_run(folder, enabled, *, ordered=False):
     folder.mkdir()
     (folder / "capture").mkdir()
     inputs, checks = [], []
     for i, kwargs in enumerate([{}, dict(steps=132), dict(side=-98), dict(distance=6.75), dict(away=True)]):
         name, frame = f"pose{i}", 72*(i+1)
-        shot = sample(enabled, name=name, frame=frame, **kwargs)
+        shot = sample(enabled, name=name, frame=frame, ordered=ordered, **kwargs)
         inputs.append(shot["input"])
         checks.append(dict(name=name, frame=frame))
         grey = 2. if enabled else 1.
@@ -156,6 +165,125 @@ class StrandProof(unittest.TestCase):
             (b/"capture/shots.json").write_text("[]")
             with self.assertRaisesRegex(ValueError, "digest"):
                 proof.pair(a, b, EXPECTED)
+
+    def test_ordered_native_third_arm_and_mismatched_release_inputs(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(proof.lights, "pages"), \
+                patch.object(proof.lights, "lighting"):
+            a, b, c = (Path(root) / name for name in ("on", "off", "ordered"))
+            write_run(a, True)
+            write_run(b, False)
+            write_run(c, True, ordered=True)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(proof.main([str(a), str(b), "--ordered", str(c), "--walker", "92",
+                                             "--model", "39", "--slot", "0"]), 0)
+            report = json.loads(out.getvalue())
+            self.assertFalse(report["missing"])
+            self.assertTrue(report["checks"]["ordered_probe_radiance"])
+            rows = report["runs"][0]["poses"]
+            self.assertEqual(rows[0]["ordered"]["route"], "ordered_without_stacks")
+            self.assertEqual(rows[0]["ordered"]["strands"], rows[0]["strands"])
+            self.assertEqual(rows[0]["ordered"]["difference"]["frame"]["changed"], 0)
+            self.assertEqual(rows[-1]["ordered"]["route"], "away")
+            self.assertIsNone(rows[-1]["ordered"]["difference"]["head"]["mean_abs_cd_m2"])
+            with self.assertRaisesRegex(ValueError, "prerequisites"):
+                proof.pair(a, b, EXPECTED, ordered=a)
+            p = c / "inputs.json"
+            source = p.read_bytes()
+            for extra in ("--strand-stacks", "--no-strand-depth-order", "--other-light"):
+                plan = json.loads(source)
+                plan["args"].append(extra)
+                p.write_text(json.dumps(plan))
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    proof.pair(a, b, EXPECTED, ordered=c)
+            p.write_bytes(source)
+            p = c / "pose2.json"
+            source = p.read_bytes()
+            for key in ("camera", "commit", "binary", "stacks", "hair", "order"):
+                shot = json.loads(source)
+                if key == "camera":
+                    shot["resolved_framed"]["yaw_rad"] += 1
+                elif key == "commit":
+                    shot["build"]["checkout_commit"] = "0" * 40
+                elif key == "binary":
+                    shot["build"]["exe_sha256"] = "0" * 64
+                else:
+                    shot["command_line"].append(dict(stacks="--strand-stacks", hair="--no-strand-hair",
+                                                       order="--no-strand-depth-order")[key])
+                p.write_text(json.dumps(shot))
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    proof.pair(a, b, EXPECTED, ordered=c)
+
+    def test_ordered_requires_same_measured_groom_pose_and_material(self):
+        for key in ("hair", "manifest", "walker", "bones", "morph", "strands", "skin", "mask", "lod", "light", "rays"):
+            third = sample(True, ordered=True)
+            cast = actor(third)
+            member = cast["members"][0]
+            draw = cast["portrait_draws"][0]
+            if key == "hair":
+                member["hair"] = "other"
+            elif key == "manifest":
+                cast["manifest_sha256"] = "1"*64
+            elif key == "walker":
+                member["uploaded"]["walker_id"] = third["framed"]["walker_id"] = 90
+            elif key == "bones":
+                draw["pose_upload"]["bone_sha256"] = "5"*64
+            elif key == "morph":
+                draw["pose_upload"]["morph_sha256"] = "5"*64
+            elif key == "strands":
+                draw["scheduled_strands"] = member["uploaded"]["scheduled_strands"] = 42
+            elif key == "skin":
+                draw["encoded"]["skin_cloth_indices"] += 2
+            elif key == "mask":
+                draw["encoded"]["sss_mask_indices"] += 1
+            elif key == "lod":
+                draw["lod"] = 2
+            elif key == "light":
+                third["rendering_at_shot_end"]["gpu_passes"]["restir_receivers"]["hair"]["owner"] = "raster"
+            else:
+                groom(third)["traced"] = groom(sample(False))["traced"]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                compare(sample(True), sample(False), ordered=third)
+
+    def test_ordered_rejects_idle_stacks_overflow_and_missing_scalp(self):
+        for curve in (None, {}, dict(encoded=False, reason="disabled"),
+                      dict(encoded=True, reason="stack_pipeline_unavailable"),
+                      dict(encoded=False, reason="stack_pipeline_unavailable", latest_completed={}),
+                      dict(encoded=False, frame=71, latest_completed=None),
+                      dict(encoded=False, latest_completed=dict(ordered_fallback=True)),
+                      actor(sample(True))["portrait_draws"][0]["curve_tiles"]):
+            third = sample(True, ordered=True)
+            actor(third)["portrait_draws"][0]["curve_tiles"] = curve
+            with self.subTest(curve=curve), self.assertRaises(ValueError):
+                compare(sample(True), sample(False), ordered=third)
+        third = sample(True, ordered=True)
+        actor(third)["portrait_draws"][0]["encoded"]["measured_scalp"] = False
+        with self.assertRaises(ValueError):
+            compare(sample(True), sample(False), ordered=third)
+        away = sample(True, ordered=True, away=True)
+        actor(away)["portrait_draws"] = actor(sample(True, ordered=True))["portrait_draws"]
+        with self.assertRaises(ValueError):
+            compare(sample(True, away=True), sample(False, away=True), ordered=away)
+
+    def test_ordered_crops_are_separate_from_probe_and_full_frame_differences(self):
+        a, b, c = pixels(), pixels(1.), pixels()
+        c[0] += 4
+        c[SIZE[0] * 5 + 4] -= 1
+        result = proof.ordered_differences([a, b, c], SIZE, (4, 5, 6, 7))
+        self.assertEqual(result["frame"]["changed"], 2)
+        self.assertEqual(result["head"], dict(pixels=4, changed=1, mean_abs_cd_m2=0.25, max_abs_cd_m2=1))
+        self.assertEqual(result["outside_head"]["changed"], 1)
+        self.assertEqual(result["outside_head"]["max_abs_cd_m2"], 4)
+        self.assertEqual(result["head_vs_disabled_cd_m2"], 0.75)
+        for image in (c[:-1], pixels(float("nan"))):
+            with self.assertRaises(ValueError):
+                proof.ordered_differences([a, b, image], SIZE)
+        third = sample(True, ordered=True)
+        groom(third)["traced"]["radiance_changed"] = 0
+        row = compare(sample(True), sample(False), ordered=third)
+        row["ordered"]["difference"]["head_vs_disabled_cd_m2"] = 0
+        report = proof.coverage([dict(commit=COMMIT, poses=[row])])
+        self.assertTrue({"ordered_probe_radiance", "ordered_head_change", "ordered_away"} <= set(report["missing"]))
 
     def test_same_static_view_does_not_establish_motion_distance_or_backlight(self):
         result = compare(sample(True), sample(False))
