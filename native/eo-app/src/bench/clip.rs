@@ -45,6 +45,8 @@
 //! are metres from that car's centre at rail height, +X to the right when
 //! looking toward its nose (+Z), +Y up. Cars count from the front at zero.
 
+mod layers;
+
 use super::shots::{self, Io, WATER_CLOCK_S};
 use super::{clip_drive, clip_foot, clip_hud};
 use super::{read_color, write_png};
@@ -120,6 +122,7 @@ struct Clip {
     track_creature: Option<String>,
     /// Optional authored IDs to observe in this clip's real LOD pass.
     track_models: Vec<String>,
+    secondary_layers: layers::Schedule,
     /// (`liquid_impulses`) Optional scripted moving fluid impulses (footsteps, tires, hulls) fed to `LiquidGpu` each 60 Hz frame.
     liquid_impulses: Vec<ScriptedImpulse>,
     /// (`anchor`) Optional named camera preset (`conservatory_wing`, `conservatory_dome`, `rustic_bridge`, `north_bank`).
@@ -570,7 +573,11 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             None => None,
             Some(t) => Some(t.as_f64().filter(|t| t.is_finite() && *t >= 0.0).ok_or_else(|| anyhow!("clip {name}: water_clock is not 0 or more"))?),
         };
-        out.push(Clip { track_models: tracked_models(&c)?, water_clock, flock, dog_walk, house_door, hour_end, drive, foot, hud, name, population, sound: c.get("sound").and_then(Value::as_bool).unwrap_or(false), seconds: seconds.clamp(0.1, 600.0), fps: f("fps", 10.0).clamp(1.0, 60.0), hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
+        let seconds = seconds.clamp(0.1, 600.0);
+        let fps = f("fps", 10.0).clamp(1.0, 60.0);
+        let (frames, every) = cadence(seconds, fps);
+        let secondary_layers = layers::Schedule::parse(&c, frames, every)?;
+        out.push(Clip { secondary_layers, track_models: tracked_models(&c)?, water_clock, flock, dog_walk, house_door, hour_end, drive, foot, hud, name, population, sound: c.get("sound").and_then(Value::as_bool).unwrap_or(false), seconds, fps, hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
     }
     Ok(out)
 }
@@ -736,11 +743,15 @@ fn observe_grove(args: &crate::Args, raw: &[String]) -> bool {
         && crate::groves_requested(args, raw)
 }
 
+fn cadence(seconds: f64, fps: f64) -> (usize, usize) {
+    ((seconds * 60.0).round() as usize, (60.0 / fps).round().max(1.0) as usize)
+}
+
 fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> {
     let capture_grove = observe_grove(io.args, &std::env::args().collect::<Vec<_>>());
     let aspect = io.aspect();
-    let every = (60.0 / c.fps).round().max(1.0) as usize;
-    let frames = (c.seconds * 60.0).round() as usize;
+    let (frames, every) = cadence(c.seconds, c.fps);
+    let mut layers = c.secondary_layers.clone();
     let t0k = c.keys[0].t;
     let mut tracked = ModelCapture::new(io, &c.track_models)?;
     let world = io.world;
@@ -1268,6 +1279,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         }
         let started = sample.as_ref().map(|_| Instant::now());
         io.renderer.update(&io.ctx.queue, &cam);
+        let requests = if i % every == 0 { layers.prepare(io.renderer, i)? } else { Vec::new() };
         // Keep changes from the simulation ticks between saved images.
         if let Some(sample) = &mut tracked {
             for track in &mut sample.tracks {
@@ -1318,6 +1330,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         if let Some(p) = drs_perf.as_mut() {
             p.gpu_ts_resolve(&mut enc, io.renderer);
         }
+        let pending_layers = layers::copy(io.ctx, &mut enc, requests)?;
         subs.push(eo_render::pace::submit(&io.ctx.queue, [enc.finish()]));
         let lumen = lumen_sample.map(|saved| saved.read_cards(io.ctx, i)).transpose()?;
         if let (Some((rec, index)), Some(start)) = (sample, started) {
@@ -1486,6 +1499,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 record["light_sources"] = super::light_sources(&io.renderer.look);
                 record["drawn_exposure"] = json!(io.renderer.look.sky.drawn_exposure());
             }
+            layers.save(io.ctx, &seq, &mut record, pending_layers)?;
             records.push(record);
         }
     }
@@ -1551,6 +1565,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         w.leave(io, &last, &c.moves)?;
     }
     let mut m = shots::common_json(io, "clip");
+    layers.finish(&mut m);
     m.insert("name".into(), json!(c.name));
     m.insert(
         "sequence".into(),
