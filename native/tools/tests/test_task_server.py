@@ -2,6 +2,7 @@
 from contextlib import closing
 from http.client import HTTPConnection
 import json
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -40,6 +41,17 @@ class Server(unittest.TestCase):
     def mcp(self, name, **args):
         with closing(store.connect(self.home)) as db:
             return mcp.call(db, self.home, "alice", name, args)
+
+    def test_editor_pages_use_neutral_controls_and_text(self):
+        inspector = Path(task_server.__file__).with_name("inspector.html")
+        for page in [self.request("/").decode(), inspector.read_text()]:
+            css = page.split("<style>", 1)[1].split("</style>", 1)[0]
+            colors = re.findall(r"#([0-9a-fA-F]{3,8})\b", css)
+            self.assertTrue(colors)
+            for color in colors:
+                width = 1 if len(color) <= 4 else 2
+                channels = {color[i:i + width] for i in range(0, 3 * width, width)}
+                self.assertEqual(len(channels), 1, color)
 
     def test_offline_agent_to_human_review(self):
         self.assertIn(b"Work queue", self.request("/"))

@@ -11,7 +11,7 @@ from . import store, tasks, task_feed
 
 def server(home, port, context, execute):
     repo = context()["repo"]
-    page = Path(__file__).with_name("tasks.html").read_bytes()
+    page = Path(__file__).with_name("tasks.html")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -39,7 +39,7 @@ def server(home, port, context, execute):
                 return self.reply(dict(error="Local access only"), 403)
             path = urlsplit(self.path).path
             if path == "/":
-                return self.reply(page)
+                return self.reply(page.read_bytes())
             if path != "/tasks" and not path.startswith("/history/"):
                 return self.reply(dict(error="Unknown path"), 404)
             try:
