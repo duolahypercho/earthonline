@@ -154,6 +154,7 @@ pub(super) struct Drawer {
     pointer: VecDeque<PointerAction>,
     displayed: Option<RowIntent>,
     check_step: usize,
+    check_setting: Option<String>,
     look: LookReturn,
     pub(super) launch: launch::Launch,
     pub(super) logs: crate::devlog::LogView,
@@ -562,11 +563,65 @@ impl Session {
                     _ => {
                         expect("Clear buffer", "Clear…")?;
                         ensure!(self.scene.values["fov"].is_null(), "Log input changed the camera");
-                        &[Escape]
+                        &[PageDown]
                     }
                 };
                 for &key in keys {
                     ensure!(self.key(key, false), "Logs refused {key:?}");
+                }
+            }
+            n if n == logs + 11 => {
+                ensure!(page == Some("Technology"), "Navigation missed Technology");
+                ensure!(self.key(PageDown, false), "Renderer tab refused");
+            }
+            n if n <= logs + 17 => {
+                ensure!(page == Some("Renderer"), "Navigation missed Renderer");
+                let p = panel.context("Renderer disappeared")?;
+                let first = launch::PAGE.len();
+                let filter = p.rows.get(launch::FILTER).context("Missing renderer categories")?;
+                let first_control = || p.rows.get(first).context("No renderer control");
+                let keys: &[KeyCode] = match n - (logs + 12) {
+                    0 => {
+                        // The first presentation requests the capability survey.
+                        ensure!(filter.value == "All" && p.selected == 0, "Unexpected renderer selection");
+                        &[ArrowDown, ArrowDown]
+                    }
+                    1 => {
+                        ensure!(p.selected == launch::FILTER, "Renderer category missed");
+                        let entry = first_control()?;
+                        self.drawer.check_setting = Some(entry.label.clone());
+                        &[ArrowDown, ArrowRight]
+                    }
+                    2 => {
+                        let entry = first_control()?;
+                        ensure!(p.selected == first && entry.value.ends_with("→ On"), "No staged launch edit");
+                        &[ArrowUp, ArrowRight]
+                    }
+                    3 => {
+                        let entry = first_control()?;
+                        ensure!(filter.value == "Staged" && p.rows.len() == first + 1
+                            && Some(&entry.label) == self.drawer.check_setting.as_ref()
+                            && entry.value.ends_with("→ On"), "Staged renderer identity changed");
+                        &[ArrowDown]
+                    }
+                    4 => {
+                        // Never confirm an action row in this check.
+                        ensure!(filter.value == "Staged" && p.selected == first && self.drawer.row == first
+                            && Some(&first_control()?.label) == self.drawer.check_setting.as_ref(),
+                            "Staged renderer selection changed");
+                        &[Enter]
+                    }
+                    _ => {
+                        ensure!(filter.value == "Staged" && p.rows.len() == first
+                            && p.selected == launch::FILTER && !self.dir.join("restart.request").exists(),
+                            "Clearing a launch edit changed focus or queued a restart");
+                        eprintln!("Renderer input confirmed on frame {}: {:?} staged and cleared", self.frame,
+                            self.drawer.check_setting.take().context("No selected renderer setting")?);
+                        &[ArrowLeft, Escape]
+                    }
+                };
+                for &key in keys {
+                    ensure!(self.key(key, false), "Renderer refused {key:?}");
                 }
             }
             _ => {
