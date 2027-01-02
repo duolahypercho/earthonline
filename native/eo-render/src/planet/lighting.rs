@@ -637,7 +637,7 @@ impl Renderer {
             "submissions_since_attach":submitted.report(),
             "sun_shadow":{
                 "selected":self.rt_shadow().is_some(), "active":primary.is_some() && submitted.shadow > 0,
-                "needs":"--shadows and --rt-shadows with an active daylight key",
+                "needs":"Enable shadows and use --rt-shadows with an active daylight key",
                 "configuration":primary.map(|s|s.config.for_view(true).json())
             },
             "input_bytes": input.map(Lighting::bytes),
