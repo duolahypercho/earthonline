@@ -131,14 +131,17 @@ impl Work {
         }
     }
 
+    pub(super) fn page_ready(&self) -> bool {
+        self.requested == self.snapshot["page"].as_u64().unwrap_or(0) as usize
+    }
+
     pub(super) fn accepts_pointer(&self) -> bool {
-        self.displayed == Some(self.presentation())
-            && self.requested == self.snapshot["page"].as_u64().unwrap_or(0) as usize
+        self.displayed == Some(self.presentation()) && self.page_ready()
     }
 
     // Select by task identity, independent of header rows and priority changes.
     pub(super) fn select(&mut self, index: usize, len: usize) {
-        if self.requested != self.snapshot["page"].as_u64().unwrap_or(0) as usize {
+        if !self.page_ready() {
             return;
         }
         self.selected = self.snapshot["tasks"].as_array().and_then(|tasks| {
@@ -237,7 +240,7 @@ impl Work {
         if !events && self.has_pages() {
             let page = self.snapshot["page"].as_u64().unwrap_or(0) as usize;
             let pages = page_count(&self.snapshot);
-            let hint = if self.requested != page {
+            let hint = if !self.page_ready() {
                 format!("Loading page {} · showing the last received tasks", self.requested + 1)
             } else {
                 "← → or click either half to change pages".to_owned()
@@ -316,6 +319,66 @@ impl Work {
         }
         out
     }
+}
+
+#[test]
+fn engine_dock_keeps_task_focus_stable_while_turning_pages() {
+    use winit::keyboard::KeyCode::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+
+    let page = |number: usize, ids: [&str; 2]| json!({
+        "version": 1, "time": 0, "page_size": 2, "page": number, "total": 6,
+        "tasks": ids.map(|id| json!({"id": id})), "activity": []
+    });
+    let start_read = |work: &mut Work| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        work.pending = Some((work.requested, rx));
+        tx
+    };
+    // Feed the normal update path synchronously without starting a filesystem read.
+    let finish_read = |work: &mut Work, tx: mpsc::SyncSender<Result<Value>>, data: Value| {
+        tx.send(Ok(data)).unwrap();
+        work.next = Some(Instant::now() + std::time::Duration::from_secs(60));
+        work.update(Path::new("."));
+    };
+    let mut drawer = super::panel::Drawer::new();
+    let mut work = Work { snapshot: page(0, ["A", "B"]), ..Default::default() };
+    work.present_tasks(true);
+    drawer.task_input(&mut work, ArrowUp, -1);
+    assert_eq!(work.selected.as_deref(), Some("B"));
+    drawer.task_input(&mut work, ArrowRight, 1);
+    let late = start_read(&mut work);
+    assert_eq!(work.requested, 1);
+    for (key, step) in [(ArrowDown, 1), (ArrowDown, 1), (ArrowUp, -1)] {
+        drawer.task_input(&mut work, key, step);
+        assert_eq!(drawer.row, 0);
+        assert!(work.selected.is_none());
+        assert!(!work.accepts_pointer());
+    }
+    drawer.task_input(&mut work, ArrowRight, 1);
+    assert_eq!(work.requested, 2);
+    drawer.task_input(&mut work, ArrowLeft, -1);
+    assert_eq!(work.requested, 1);
+    drawer.task_input(&mut work, ArrowRight, 1);
+    finish_read(&mut work, late, page(1, ["C", "D"]));
+    assert_eq!(work.snapshot["page"], 0);
+    assert_eq!(work.requested, 2);
+    assert!(!work.page_ready());
+
+    let current = start_read(&mut work);
+    finish_read(&mut work, current, page(2, ["E", "F"]));
+    work.present_tasks(true);
+    assert!(work.accepts_pointer());
+    assert_eq!(drawer.row, 0);
+
+    // A refresh of the current page still permits selection by identity.
+    let refresh = start_read(&mut work);
+    drawer.task_input(&mut work, ArrowUp, -1);
+    assert_eq!(work.selected.as_deref(), Some("F"));
+    finish_read(&mut work, refresh, page(2, ["F", "E"]));
+    let count = work.rows(false).len();
+    assert_eq!(work.selected_row(count), Some(count - 2));
+    drawer.task_input(&mut work, ArrowDown, 1);
+    assert_eq!(work.selected.as_deref(), Some("E"));
 }
 
 #[test]

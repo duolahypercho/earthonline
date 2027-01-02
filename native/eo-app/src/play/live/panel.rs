@@ -305,6 +305,25 @@ impl Drawer {
         self.launch.edit(dir, self.row, diff, matches!(key, Enter | Backspace))
     }
 
+    pub(super) fn task_input(&mut self, work: &mut work::Work, key: KeyCode, diff: i32) {
+        use KeyCode::*;
+        match key {
+            // A turn leaves the previous rows visible until the requested page arrives.
+            // Keep focus on the page selector while allowing further turns.
+            ArrowUp | ArrowDown if work.page_ready() => {
+                let count = work.rows(false).len();
+                let current = work.selected_row(count).unwrap_or(self.row);
+                self.row = cycle(current, count, diff);
+                work.select(self.row, count);
+            }
+            ArrowLeft | ArrowRight | Enter if work.has_pages() => {
+                work.turn(diff);
+                self.row = 0;
+            }
+            _ => {}
+        }
+    }
+
     fn log_input(&mut self, key: KeyCode, target: &str, diff: i32, editable: bool) -> Result<()> {
         if key == KeyCode::Backspace {
             self.logs.dismiss();
@@ -788,22 +807,13 @@ impl Session {
                 "panel".into(),
                 json!(PAGES[cycle(idx, PAGES.len(), diff)].0),
             ),
-            ArrowUp | ArrowDown => {
-                let count = self.rows(idx).len();
-                if PAGES[idx].0 == "Tasks" {
-                    let current = self.work.selected_row(count).unwrap_or(self.drawer.row);
-                    self.drawer.row = cycle(current, count, diff);
-                    self.work.select(self.drawer.row, count);
-                } else {
-                    self.drawer.row = cycle(self.drawer.row, count, diff);
-                }
+            _ if PAGES[idx].0 == "Tasks" => {
+                self.drawer.task_input(&mut self.work, key, diff);
                 return Ok(());
             }
-            _ if PAGES[idx].0 == "Tasks" => {
-                if self.work.has_pages() && matches!(key, ArrowLeft | ArrowRight | Enter) {
-                    self.work.turn(diff);
-                    self.drawer.row = 0;
-                }
+            ArrowUp | ArrowDown => {
+                let count = self.rows(idx).len();
+                self.drawer.row = cycle(self.drawer.row, count, diff);
                 return Ok(());
             }
             _ if PAGES[idx].0 == "Logs" => {
