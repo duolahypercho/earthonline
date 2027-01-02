@@ -290,6 +290,40 @@ class LightingReceipts(unittest.TestCase):
         with self.assertRaises(ValueError):
             read()
 
+    def test_source_probes_use_one_mover_encoding_for_all_receivers(self):
+        lamp = dict(raw_slot=0, position=[0, 0, 0], kind=0, unshadowed_rgb=[1, 0, 0], centre_visible=True)
+        points = [[0, 0], [1, 0]]
+        taps = [dict(half_xy=xy, full_xy=[xy[0]*2, 0], state="measured", world=[0, 0, 1],
+                     normal=[0, 1, 0], evaluated_slots=1, sources=[lamp], unshadowed_rgb=[1, 0, 0],
+                     centre_visible_rgb=[1, 0, 0], prefilter_rgba=[1, 0, 0, 2.25],
+                     current_share=.25, filtered_rgba=[.25, 0, 0, 1]) for xy in points]
+        record = dict(state="measured", scene_frame=1, roster_slots=1, samples=taps,
+                      prefilter="unshadowed_rgb_and_encoded_share")
+        di = dict(final_list=dict(kept=1, eligible_words=[1]), shadow_history=True, source_probes=record)
+
+        def read():
+            return check.source_probes(di, bytes(64), 0, 1, points)["samples"]
+
+        self.assertEqual(read()[0]["current_share"], .25)
+        taps[0]["prefilter_rgba"][3] = -.25
+        with self.assertRaisesRegex(ValueError, "legacy DI share"):
+            read()
+        record["mover_encoding"] = "signed"
+        with self.assertRaisesRegex(ValueError, "signed DI share"):
+            read()
+        taps[1]["prefilter_rgba"][3] = 2
+        taps[1]["current_share"] = 0
+        self.assertEqual([t["current_share"] for t in read()], [.25, 0])
+        taps[0]["prefilter_rgba"][3] = -(2**-24)
+        taps[0]["current_share"] = 0
+        with self.assertRaisesRegex(ValueError, "current share"):
+            read()
+        taps[0]["current_share"] = 2**-24
+        self.assertEqual(read()[0]["current_share"], 2**-24)
+        taps[1]["mover_encoding"] = "offset"
+        with self.assertRaisesRegex(ValueError, "mover encoding"):
+            read()
+
     def test_composite_energy_requires_matching_even_pixel_and_material_gain(self):
         tap = dict(full_xy=[4, 8], state="accepted_lit", response_gain=[.5, .25, .25],
                    upsampled_rgb=[2, 1, 0], contribution_rgb=[1, .25, 0])
@@ -1095,7 +1129,7 @@ def di_motion_fixture(folder, history):
         free = [int(supported), 0, 0]
         shaded = [int(supported and i != 3), 0, 0]
         tap = dict(cell=[0,0], surface=[0,1,0,4], ranks=[0] if supported else [],
-                   free=free, raw=shaded+[1], resolved=shaded+[1])
+                   free=free, raw=shaded+[-2 if supported else -1], resolved=shaded+[1])
         if history:
             carry = int(i in (1, 4, 6))
             tap.update(raw=free+[shaded[0]], carried=[carry, carry, carry, int(supported)],
@@ -1177,9 +1211,6 @@ class EditorLampReceipts(unittest.TestCase):
                 source_slot=10 if on else None, receivers=rows)
             frame["restir_receivers"]["fog"] = dict(owner="atmosphere", active=True, fallback_reason=None)
             frame["restir_receivers"]["history_validation"] = "fresh_shadow_share" if run["history"] else "fresh_only"
-            if not run["history"]:
-                for tap in samples["di_clip"]["taps"]:
-                    tap["raw"][3] = -2 if tap["ranks"] else -1
 
     def paired(self):
         history = self.make_series(self.root / "history", True)
@@ -1455,6 +1486,65 @@ class MotionLighting(unittest.TestCase):
         self.assertEqual(clip["resolved_vs_raw"]["peak_absolute"], 0)
         self.assertEqual(clip["adjacent_error_change"]["count"], 16)
         self.assertIn("no_history_off_reference",check.verify_motion(self.on)["gaps"])
+
+    def test_motion_reference_requires_empty_and_supported_sentinels_even_for_black_taps(self):
+        path = self.off / "road.json"
+        original = path.read_bytes()
+        # Tick 2 has no emitter. Tick 3 has a supported, blocked emitter.
+        for tick, alpha, raw, output in [(2, -2, 0, 0), (2, 0, 0, 0), (3, -1, 0, 0), (3, 1, 0, 0),
+                                         (2, -1, .25, 0), (2, -1, 0, .25)]:
+            def change(run):
+                samples = run["frames"][tick]["light_samples"]
+                tap = samples["di_clip"]["taps"][0]
+                tap["raw"] = [raw, 0, 0, alpha]
+                tap["resolved"][0] = output
+                samples["layers"]["restir_diffuse"]["patches"][0]["rgba"][0] = output
+
+            path.write_bytes(original)
+            replace(path, change)
+            with self.subTest(tick=tick, alpha=alpha, raw=raw, output=output), self.assertRaisesRegex(
+                    ValueError, "invalid fresh reference support"):
+                self.verify()
+
+    def test_motion_signed_mover_preserves_low_shares_and_rejects_invalid_history(self):
+        path = self.on / "road.json"
+        original = path.read_bytes()
+        tiny = 2**-12
+
+        def write(alpha, share, hold=512):
+            path.write_bytes(original)
+
+            def change(run):
+                for row in run["frames"]:
+                    row["light_samples"]["di_clip"]["mover_encoding"] = "signed"
+                tap = run["frames"][1]["light_samples"]["di_clip"]["taps"][0]
+                tap.update(raw=[1, 0, 0, alpha], kept=[share, share, 1, hold])
+            replace(path, change)
+
+        for alpha, share in [(-tiny, tiny), (-1, 1), (2, 0)]:
+            write(alpha, share)
+            row = self.verify()["clips"]["road"]
+            self.assertEqual(row["counts"]["mover_hits"], 1)
+            self.assertAlmostEqual(row["current_vs_raw"]["peak_absolute"], (1 - share)*check.LW[0])
+        for alpha, share, hold in [(2.25, .25, 512), (1.5, 0, 512), (-2, 0, 512),
+                                   (-tiny, 0, 512), (-tiny, tiny, 1), (2, 1, 512)]:
+            write(alpha, share, hold)
+            with self.subTest(alpha=alpha, share=share, hold=hold), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_motion_rejects_unknown_and_changing_mover_encoding(self):
+        path = self.on / "road.json"
+        original = path.read_bytes()
+        for marker in ("signed", "unknown", None):
+            path.write_bytes(original)
+            replace(path, lambda r: r["frames"][2]["light_samples"]["di_clip"].update(mover_encoding=marker))
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "mover encoding"):
+                self.verify()
+        replace(self.off / "road.json", lambda r: r["frames"][0]["light_samples"]["di_clip"].update(
+            mover_encoding="signed"))
+        path.write_bytes(original)
+        with self.assertRaisesRegex(ValueError, "mover encoding"):
+            self.verify()
 
     def test_rejects_history_leaks_changed_sources_wrong_owner_or_stale_bank(self):
         path = self.on / "road.json"

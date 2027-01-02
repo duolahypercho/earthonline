@@ -99,7 +99,7 @@ def lighting(serial, history, lamp):
         lit = int(bool(sources) and not taps)
         rgb = [lit, 0, 0]
         tap = dict(cell=pixel, surface=[0, 1, 0, 1], ranks=[0] if lit else [], free=rgb,
-                   raw=rgb+[lit], resolved=rgb+[1])
+                   raw=rgb+[lit if history else (-2 if lit else -1)], resolved=rgb+[1])
         if history:
             tap.update(carried=[0, 0, 0, lit], kept=[lit]*4)
         taps.append(tap)
@@ -194,9 +194,6 @@ class Editor:
             point_range=light["position"] + [light["range"]] if active else None, receivers=rows)
         route = data["rendering"]["gpu_passes"]["restir_receivers"]
         route["history_validation"] = "fresh_shadow_share" if self.history else "fresh_only"
-        if not self.history:
-            for tap in samples["di_clip"]["taps"]:
-                tap["raw"][3] = -2 if tap["ranks"] else -1
 
 
 class Series(unittest.TestCase):

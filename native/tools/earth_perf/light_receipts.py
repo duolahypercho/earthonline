@@ -198,6 +198,23 @@ def census(row):
     return {k: row[k] for k in ("attempted", "kept", "overflow", "eligible", "eligible_by_kind")}
 
 
+def mover_encoding(record, history):
+    # Before signed shares, history captures had no marker and added two
+    # to a mover's share. Never infer the format from individual pixels.
+    if "mover_encoding" not in record:
+        return "offset" if history else None
+    require(history and record["mover_encoding"] == "signed", "invalid DI mover encoding")
+    return "signed"
+
+
+def mover_share(alpha, encoding):
+    if encoding == "signed":
+        require(-1 <= alpha <= 1 or alpha == 2, "invalid signed DI share")
+        return alpha < 0 or alpha == 2, 0 if alpha == 2 else abs(alpha)
+    require(encoding == "offset" and (0 <= alpha <= 1 or 2 <= alpha <= 3), "invalid legacy DI share")
+    return alpha >= 2, alpha - 2 if alpha >= 2 else alpha
+
+
 def source_probes(di, data, base, frame, points):
     """Join centre-ray probes to the last raw light prefix, before rank remapping."""
     if "source_probes" not in di:
@@ -210,13 +227,17 @@ def source_probes(di, data, base, frame, points):
             and probes["roster_slots"] == n and type(history) is bool
             and probes["prefilter"] == encoding and len(probes["samples"]) == len(points),
             "stale DI source probes")
+    movers = mover_encoding(probes, history)
     samples = []
     for xy, tap in zip(points, probes["samples"]):
+        require("mover_encoding" not in tap, "DI mover encoding belongs to the source record")
         slots, full = tap["evaluated_slots"], [2*x for x in xy]
         raw, filtered = tap["prefilter_rgba"], tap["filtered_rgba"]
         require(tap["half_xy"] == xy and tap["full_xy"] == full and count(slots) and slots <= n
                 and len(raw) == len(filtered) == 4 and all(map(finite, raw + filtered)),
                 "wrong source probe address or range")
+        if history:
+            _, decoded = mover_share(raw[3], movers)
         if tap["state"] == "no_primary_receiver":
             require(not set(tap).intersection(("sources", "unshadowed_rgb", "centre_visible_rgb", "current_share")),
                     "DI sources without receiver")
@@ -226,8 +247,10 @@ def source_probes(di, data, base, frame, points):
                 "missing DI source receiver")
         if history:
             share = tap["current_share"]
+            # Signed shares are copied directly from the same half-float.
+            # Even the smallest positive share must survive this check.
             require(finite(share) and 0 <= share <= 1
-                    and math.isclose(share, raw[3] - (2 if raw[3] >= 2 else 0), abs_tol=1e-6),
+                    and math.isclose(share, decoded, abs_tol=0. if movers == "signed" else 1e-6),
                     "invalid DI current share")
         else:
             require("current_share" not in tap, "DI share without history")
@@ -444,6 +467,8 @@ def inputs(path, di, routes, size, uv, frame, check):
         at += 212 + min(raw, 1024) * (68 if ordered else 64)
     require(di["sample_from"] == FRAMES-7 and len(data) == at + 8*len(uv)*(32 if fresh else 64),
             "DI probe record length")
+    if "source_probes" in di:
+        require(di["shadow_history"] is routes["shadow_history"], "DI probe history disagrees with route")
     final = census(di["final_list"])
     require(final["attempted"] == counts[-1], "DI final light census")
     return final, source_probes(di, data, base, frame, points)
@@ -1381,6 +1406,7 @@ def motion_hold(tag, ranks):
 
 
 def motion_tap(d, tap, sources, gaps):
+    require("mover_encoding" not in tap, "DI mover encoding belongs to the frame")
     ranks, free, raw, result = (tap[k] for k in ("ranks", "free", "raw", "resolved"))
     require(xyz(free) and min(free) >= 0 and bool(ranks) == (max(free) > 0)
             and len(ranks) <= (4 if d["top"] else 2) and len(set(ranks)) == len(ranks)
@@ -1399,8 +1425,10 @@ def motion_tap(d, tap, sources, gaps):
     sample = dict(surface=tap["surface"], cell=tap["cell"], ranks=ranks, lamps=[sources[r] for r in ranks],
                   free=free, output=luma(result), supported=bool(ranks))
     if not d["history"]:
-        require("kept" not in tap and "carried" not in tap and (ranks or not any(raw[:3])),
-                "history or unsupported raw light on reference")
+        # A blocked lamp still has support. Only the empty sentinel
+        # forbids RGB in both the raw and bilateral output.
+        require("kept" not in tap and "carried" not in tap and raw[3] == (-2 if ranks else -1)
+                and (ranks or not any(raw[:3] + result[:3])), "invalid fresh reference support")
         return dict(sample, current=luma(raw))
     carried, kept = tap["carried"], tap["kept"]
     if not ranks:
@@ -1411,12 +1439,11 @@ def motion_tap(d, tap, sources, gaps):
     require(all(0 <= x <= 1 for x in carried[:2]) and 0 <= carried[2] <= cap, "invalid carried share")
     if not d["history_input"] or not all(d["sources"][str(r)]["matches_previous"] for r in ranks):
         require(not any(carried[:3]) and old == 0, "history crossed a cut or changed source")
+    moved, share = mover_share(raw[3], mover_encoding(d, True))
     if not any(raw[:3]):
         require(not any(kept + result[:3]), "stale history under incident precision floor")
         gaps.add("incident_underflow")
         return dict(sample, current=0, age=0, carry=carried[2], moved=False)
-    moved = raw[3] >= 1.5
-    share = raw[3] - (2 if moved else 0)
     hold = motion_hold(kept[3], ranks)
     require(0 <= share <= 1 and all(0 <= x <= 1 for x in kept[:2]) and 1 <= kept[2] <= cap
             and hold in (max(0, old-1), 9) and (not moved or hold == 9)
@@ -1442,10 +1469,13 @@ def motion_frame(row, size, history, previous, step, gaps, uv=UV):
                 for got, pair, cell in zip(samples["uv"], uv, expected)), "wrong DI clip serial or UV")
     if previous:
         require(serial == previous["serial"] + step, "stale sampled frame")
+    prior_encoding = previous.get("mover_encoding") if previous else None
     if d["state"] == "unavailable":
         require(d["reason"] and "taps" not in d, "unavailable clip contains DI data")
         gaps.add("unavailable_"+d["reason"])
-        return dict(serial=serial, taps=[])
+        return dict(serial=serial, taps=[], mover_encoding=prior_encoding)
+    encoding = mover_encoding(d, history)
+    require(prior_encoding is None or prior_encoding == encoding, "mixed DI mover encodings")
     half = [max(1, k//2) for k in size]
     require(d["state"] == "measured" and route["active"] is True and route["fallback_reason"] is None
             and route["path"] == "split_direct" and route["ordered"] is True and route["fresh_pick"] is True
@@ -1477,7 +1507,8 @@ def motion_frame(row, size, history, previous, step, gaps, uv=UV):
         taps.append(motion_tap(d, tap, sources, gaps))
         used.update(tap["ranks"])
     require(used == set(sources), "unused rank evidence")
-    return dict(serial=serial, dispatch=d["dispatch"], parity=d["parity"], taps=taps, sources=sources)
+    return dict(serial=serial, dispatch=d["dispatch"], parity=d["parity"], taps=taps, sources=sources,
+                mover_encoding=encoding)
 
 
 def motion_run(folder, spec, commit, vsm, history, gaps):
@@ -1856,10 +1887,6 @@ def lamp_pair_step(index, history, reference, previous_cells, gaps):
             and all(route.get(k) == baseline.get(k) for k in ("source_list", "top_shadows", "tube_shadows",
                     "opaque", "people", "fog", "hair", "sources_suppressed", "sky_lights_enabled")),
             f"{name} unmatched DI receiver routes")
-    # The native fresh bilateral control marks empty cells with -1 and
-    # supported cells with -2. A neighbour cannot light an empty cell.
-    require(all(t["raw"][3] == (-2 if t["ranks"] else -1) and (t["ranks"] or not any(t["resolved"][:3]))
-                for t in ref["light_samples"]["di_clip"]["taps"]), f"{name} invalid fresh reference support")
     active = action in ("on", "move")
     lane = "hero_skin" if history.inputs["lamp_series"].get("live_pose") else "people"
     if any(f["stages"]["state"] != "recorded" for f in (frame, other)):
