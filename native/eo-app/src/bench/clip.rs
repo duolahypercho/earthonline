@@ -174,6 +174,14 @@ pub(super) fn still_walker(shot: &serde_json::Map<String, Value>) -> Result<Opti
     Ok(eye.map(|h| (h, open.into_iter().map(|part| PartMove { at_s: 0.0, part, open: true }).collect())))
 }
 
+/// Waiting for a floor or door can take any number of upload ticks.
+/// Keep draw stamps for the warm-up and recorded frames.
+pub(super) fn submit_loading_tick(io: &Io, cam: &Camera) {
+    io.renderer.update_streaming(&io.ctx.queue, cam);
+    eo_render::pace::submit_tick(&io.ctx.device, &io.ctx.queue);
+    let _ = io.ctx.device.poll(eo_render::wgpu::PollType::Poll);
+}
+
 /// No ground: the walker's height is the camera's.
 struct NoGround;
 
@@ -262,9 +270,7 @@ impl Walker {
             self.before(io, cam, if arrived { 0.0 } else { -1.0 }, moves);
             io.models.pump(io.ctx, io.renderer, io.world, cam)?;
             self.after(io);
-            io.renderer.update(&io.ctx.queue, cam);
-            eo_render::pace::submit_tick(&io.ctx.device, &io.ctx.queue);
-            let _ = io.ctx.device.poll(eo_render::wgpu::PollType::Poll);
+            submit_loading_tick(io, cam);
             let moving = self.doors.moving() || self.hands.as_ref().is_some_and(|h| h.parts_moving());
             at_rest = if arrived && !moving { at_rest + 1 } else { 0 };
             if Instant::now() > end {

@@ -388,9 +388,7 @@ impl Foot {
             }
             io.models.pump(io.ctx, io.renderer, io.world, &cam)?;
             foot.after_pump(io);
-            io.renderer.update(&io.ctx.queue, &cam);
-            eo_render::pace::submit_tick(&io.ctx.device, &io.ctx.queue);
-            let _ = io.ctx.device.poll(eo_render::wgpu::PollType::Poll);
+            super::clip::submit_loading_tick(io, &cam);
             std::thread::sleep(std::time::Duration::from_millis(2));
             Ok(io.models.kit.is_some() && io.models.furniture_in().is_none_or(|there| there))
         })?;
