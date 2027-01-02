@@ -25,6 +25,45 @@ def select(m, bits):
              footprint_selected=not (m["ready"] and m["detailed"]) and bits == 0)
 
 
+def capture_parts(row, enabled, serial, offset=0):
+    tracked = row["tracked_models"]
+    m, = tracked["models"]
+    row["near"] = 0.1
+    row["camera_projection"] = dict(near=row["near"],
+                                    view_projection_columns=deepcopy(tracked["camera_view_proj"]))
+    issued = tracked["opaque_draws"] = dict(status="measured", commands=[],
+        lists=[dict(word=0, count=int(m["detailed"]), bound=1, copied=1)])
+    m["upload"] = None
+    if not m["ready"]:
+        return
+    # The two arms allocate the same placed model independently.
+    key = hashlib.sha256(m["record"].encode()).digest()[:8][::-1].hex()
+    base = (20 if enabled else 50) + offset
+    first = (0 if enabled else 600) + 6 * offset
+    u = m["upload"] = dict(object=key, base_object=base, base_index=first, base_vertex=base+44,
+        parts=[dict(part=i, scene_id=base+i, group=m["group"], resolved_material=7+i,
+                    registered_original_material=i if enabled else None,
+                    index_offset=6*i, first_index=first+6*i, index_count=6,
+                    upload_sha256=digest*64, exclusion=None) for i, digest in enumerate("abd")])
+    if not m["detailed"]:
+        return
+    part = u["parts"][2]
+    command = dict(word=0, slot=0, scene_id=part["scene_id"], instance_count=1,
+                   base_vertex=u["base_vertex"], first_index=part["first_index"],
+                   index_count=part["index_count"])
+    issued["commands"].append(command)
+    if enabled:
+        c = row["cluster_geometry"]
+        bank, = c["roster"]["active"]
+        limit, start, stride = 8192, 12288, 49152
+        delta = start + c["roster"]["banks"]*stride - limit
+        issued["camera_origins"] = dict(serial=serial, source_limit=limit, bank_base=start,
+            stride=stride, material_delta=delta, object_count=4096, index_capacity=limit+2*delta,
+            banks=[dict(bank=bank["bank"], object=bank["object"], first_serial=serial, material_owner=4098)])
+        if bank["object"] == part["scene_id"]:
+            command.update(first_index=start+delta, index_count=3)
+
+
 def fixture(folder, enabled, reverse=False):
     clip_fixture(folder)
     (folder / "result.log").write_text("capture complete")
@@ -78,6 +117,8 @@ def fixture(folder, enabled, reverse=False):
                 a["active"][0].update(pages=0, resident_pages=0, ray_model_triangles=None)
             roster["active"][0]["model_cook"]["path"] = "exact_replay"
             c["visible_samples"][0].update(min=[4, 0, -1], max=[6, 1, 1])
+            c["rejected_samples"] = [dict(id=0, object=22, reason="outside frustum")]
+        capture_parts(row, enabled, serial)
     save(folder / "road.json", doc)
     return doc
 
@@ -195,6 +236,9 @@ class HlodPair(unittest.TestCase):
         c = self.a["frames"][2]["cluster_geometry"]
         c["roster"]["active"][0]["model_cook"]["asset"]["object"] = "1"*16
         c["nanite_pages"]["coverage"]["active"][0]["asset"]["object"] = "1"*16
+        # A different model occupies this bank. The tracked placement is
+        # elsewhere in the scene and retains its ordinary draw.
+        capture_parts(self.a["frames"][2], True, c["submitted_serial"], offset=10)
         self.assertEqual(self.check()["state"], "incomplete")
 
     def test_reject_mismatched_native_inputs_and_controls(self):
