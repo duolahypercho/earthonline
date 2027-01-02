@@ -95,6 +95,136 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     }
 }
 
+#[test]
+fn direct_room_scene_binding_follows_shader_features() {
+    use wgpu::naga;
+    for interior_volumes in [false, true] {
+        let flags = ShaderFeatures { restir_di: true, interior_volumes, ..ShaderFeatures::NONE };
+        with_shader_features(flags, || {
+            for src in [
+                super::identity_source(false, false, false, false, ""),
+                super::specialized_source(true, true, true),
+                super::penumbra::source(super::penumbra::Mode { fresh: true, history: true, tube: false, top: false }),
+            ] {
+                let src = crate::true_sources::enforced(src, true);
+                let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                let room = module.global_variables.iter().find_map(|(h, v)| {
+                    v.binding.as_ref().filter(|b| b.group == 0 && b.binding == 18).map(|_| h)
+                });
+                assert_eq!(room.is_some(), interior_volumes);
+                if let Some(h) = room {
+                    for name in ["restir_initial", "restir_spatial"] {
+                        let i = module.entry_points.iter().position(|p| p.name == name).unwrap();
+                        assert!(!info.get_entry_point(i)[h].is_empty(), "{name} must read the scene volume table");
+                    }
+                }
+            }
+        });
+    }
+}
+
+// No shadow geometry in this probe. Exercise the actual proposal, split
+// donor exchange and incident RGB before the independent occlusion ray.
+#[test]
+#[ignore = "requires a native GPU"]
+fn direct_room_irradiance_and_split_reuse_gpu() {
+    use crate::interior_volumes::{IV_PORTAL_RIGHT, IV_SEAL_SKY, InteriorVolume};
+    let room = |x| InteriorVolume::from_basis(
+        [x, 0.], [1., 0.], [0., 1.], [4., 4.], 0., 3., IV_SEAL_SKY | crate::room_base::IV_ROOM_BASE,
+    ).unwrap();
+    let mut entry = room(0.).with_portal(0., 0., IV_PORTAL_RIGHT, 0.);
+    // Right wall, middle half along z and the bottom two metres in height.
+    entry.haze_params[3] = ((1024 << 12) | 3071) as f32;
+    entry.probe_box_max[3] = 2730.;
+    let mut invalid = room(6.);
+    invalid.origin_extent[2] = 0.;
+    let volumes = [entry, room(8.), invalid];
+    let flags = ShaderFeatures {
+        restir_di: true, interior_volumes: true, rt_interior_emitters: true,
+        source_lighting: true, supermarket: true, ..ShaderFeatures::NONE
+    };
+    let (common, trace) = crate::car_lamp_master::with_car_lamp_master(false, || {
+        with_shader_features(flags, || (crate::look::look_common_source(), super::specialized_source(true, true, true)))
+    });
+    let section = |start: &str, end: &str| {
+        let rest = &trace[trace.find(start).unwrap()..];
+        &rest[..rest.find(end).unwrap()]
+    };
+    let types = section("struct DiReservoir {", "const RDI_INVALID_LIGHT:");
+    let lamp = section("struct RtLocalLight {", "};");
+    let bay = ["sky_bay_factor", "sky_bay_response"].map(|name| function(&trace, name)).join("\n");
+    let rooms = section("const IV_MAX_VOLUMES:", "fn iv_eval(");
+    let eval = section("fn rdi_light_eligible(", "fn rdi_initial_random(");
+    let reuse = function(&trace, "rdi_split_reuse");
+    let probe = format!(r#"
+{common}
+{types}
+{lamp}}};
+{bay}
+var<private> look: Look;
+var<private> rdi: RestirUniform;
+var<private> lights: array<RtLocalLight, 2>;
+const RT_NEON_LIGHT_KIND = 9u;
+fn rt_headlight_shape(a: vec3f, b: vec3f, outer: f32, inner: f32, d: f32) -> f32 {{ return 0.; }}
+fn rdi_light_count() -> u32 {{ return 2u; }}
+fn rdi_light_at(i: u32) -> RtLocalLight {{ return lights[i]; }}
+fn rdi_rank_history_matches(i: u32) -> bool {{ return true; }}
+@group(0) @binding(18) var<storage, read> rt_interiors: array<InteriorVolume>;
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+{rooms}
+{eval}
+{reuse}
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {{
+    let i = id.x;
+    look.lx[20].w = select(3., 0., i == 5u);
+    look.lx[21].w = select(1., 0., i == 6u);
+    rdi.params.z = 20u;
+    let up = vec3f(0., 1., 0.);
+    let z = select(2., .25, i == 0u || i >= 5u);
+    let p = vec3f(2., select(1., 2.25, i == 2u), z);
+    let q = vec3f(select(select(6., -2., i == 3u), 10., i == 4u), p.y, z);
+    let tube = RtLocalLight(p + .5*up, 200., vec3f(1.), 20., -up, -.3, .45,
+        select(4u, 11u, i % 2u != 0u), .5, 0.);
+    let street = RtLocalLight(q + .5*up, 200., vec3f(1.), 20., -up, 0., .45, 3u, 0., 0.);
+    lights[0] = tube;
+    lights[1] = street;
+    lights[1].pos = tube.pos;
+    // Both exchange candidates reach p. Only the tube needs an exit
+    // opening to reach an outdoor donor at q. Force an exchange if legal.
+    let here = DiReservoir(0u, 1., 1u, 2., 1., p.x, p.y, p.z);
+    let donor = DiReservoir(1u, 1., 1u, 2., 1., q.x, q.y, q.z);
+    let mixed = rdi_split_reuse(here, donor, up, up, true, vec2f(0.));
+    results[2u*i] = vec4f(rdi_eval_irradiance(p, up, street).x, rdi_eval_p_hat(p, up, 1., street),
+        rdi_eval_irradiance(q, up, tube).x, rdi_eval_p_hat(q, up, 1., tube));
+    let face = vec3f(3.9999, 1., .25);
+    var outside = street;
+    outside.pos = vec3f(7., 2., .25);
+    results[2u*i+1u] = vec4f(rdi_eval_irradiance(p, up, tube).x, f32(mixed.light_idx),
+        rdi_eval_irradiance(face, vec3f(1., 0., 0.), outside).x,
+        rdi_eval_irradiance(vec3f(6., 1., .25), up, outside).x);
+}}
+"#);
+    for on in [true, false] {
+        let src = crate::true_sources::enforced(probe.clone(), on);
+        let rows = crate::metal_energy_tests::read_grid_with_input(
+            src, 7, 1, Some((18, bytemuck::cast_slice(&volumes))),
+        ).expect("GPU readback required");
+        assert_eq!(rows.len(), 7);
+        for (i, row) in rows.iter().enumerate() {
+            // Wall, aperture, lintel, sealed side, second closed room, empty, disabled.
+            let open = !on || matches!(i, 1 | 5 | 6);
+            for &v in &row[..4] {
+                assert!(if open { v > 0. } else { v == 0. }, "true sources {on}, case {i}: {row:?}");
+            }
+            assert_eq!(row[5], u8::from(open) as f32, "split donor {i}: {row:?}");
+            assert!(row[4] > 0. && row[6] > 0. && row[7] > 0., "own room, outer face and street {i}: {row:?}");
+        }
+    }
+}
+
 // Probe the production target and final irradiance on either side of an
 // authored shop floor. The other light families have no role in this probe.
 #[test]

@@ -319,6 +319,12 @@ fn rdi_light_eligible(li: RtLocalLight) -> bool {
     return lk_di_support(li.kind, li.range, li.intensity, li.cos_outer);
 }
 
+// sf:INTERIOR_VOLUMES_ALL+
+// Reuse the room mask across the light list in one invocation. A split donor
+// tests the opposite direction at its own position and surface normal.
+var<private> rdi_receiver: IvLightReceiver;
+// sf:end
+
 // car-beam-fns
 
 // Physical local-light diffuse irradiance (lux = cd / m^2) at `(world, n)` for `li`.
@@ -421,6 +427,18 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
 // sf:end
         return vec3<f32>(0.0);
     }
+// sf:INTERIOR_VOLUMES_ALL+
+    if (TRUE_SOURCES) {
+        let air = iv_air(world, n);
+        var receiver = rdi_receiver;
+        if (!receiver.enabled || any(receiver.world != air)) {
+            receiver = iv_light_receiver(air, true);
+            if (!rdi_receiver.enabled) { rdi_receiver = receiver; }
+        }
+        let practical = (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.;
+        if (!iv_receives_lamp(receiver, li.pos, practical)) { return vec3f(0.); }
+    }
+// sf:end
     let u = dist / rng;
     let u2 = u * u;
     let win = clamp(1.0 - u2 * u2, 0.0, 1.0);

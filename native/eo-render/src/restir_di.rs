@@ -337,8 +337,10 @@ fn rdi_rank_history_matches(i: u32) -> bool {{ return false; }}
     };
     // Only the split layout reads two banks during spatial reuse.
     let bank = if split { "rdi_res_in_b" } else { "rdi_res_in_a" };
+    // The traced scene binds the same volume table as the clustered lamp loop.
+    let rooms = crate::interior_volumes::wgsl_all().replace("lx_interiors", "rt_interiors");
     crate::rt_scene::module_source(&format!(
-        "const RDI_ORDERED: bool = {ordered};\nconst RDI_FINAL_VISIBILITY: bool = {check};\nconst RDI_SPLIT_DIRECT: bool = {split};\n{body}\n\
+        "const RDI_ORDERED: bool = {ordered};\nconst RDI_FINAL_VISIBILITY: bool = {check};\nconst RDI_SPLIT_DIRECT: bool = {split};\n{rooms}\n{body}\n\
         fn rdi_spatial_donor(i: u32) -> DiReservoir {{ return {bank}[i]; }}\n{extra}"
     ))
 }
