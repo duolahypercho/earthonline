@@ -6139,7 +6139,7 @@ impl Renderer {
                     pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                     pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                 }
-                b.draw(&mut pass, frame);
+                b.draw(&mut pass, frame, self.cluster_draw.as_ref());
                 // Cut-outs have no face there: the classes that can have some once more.
                 lists.clear();
                 lists.extend(classes.into_iter().flat_map(|c| b.again(c)).map(|(p, region, word)| (p, region * n * DRAW_ARGS_BYTES, 4 * word)));

@@ -124,10 +124,18 @@ pub(crate) fn source(src: String) -> String {
 /// replay or a split writer may process the same winners a second time.
 /// Read-only VT entry points must have no static storage writes either.
 pub(crate) fn camera_source(src: String) -> String {
-    owned_source(
-        src,
-        !crate::city_probe::enabled() && !crate::virtual_texture::visible::on(),
-    )
+    owned_source(src, camera_accounting())
+}
+
+pub(crate) fn camera_accounting() -> bool {
+    !crate::city_probe::enabled() && !crate::virtual_texture::visible::on()
+}
+
+/// The bin draw already selected its face with bin_owns. Only join
+/// that face to the original compacted draw for paint and attribution.
+/// The face pass, split writers and old-light replays cannot earn credit.
+pub(crate) fn bin_source(src: String) -> String {
+    material_source(src, true, true)
 }
 
 /// The culler routes every kit object to GENERAL or GLASS. A mask-only
@@ -172,6 +180,10 @@ fn guard_entries(src: &mut String) {
 
 fn owned_source(mut src: String, paint_counts: bool) -> String {
     guard_entries(&mut src);
+    material_source(src, paint_counts, false)
+}
+
+fn material_source(src: String, paint_counts: bool, binned: bool) -> String {
     // Keep the ordinary expression in unguarded shaders. The optional kit
     // paint branch can be absent from specialized material variants.
     // Sign paint comes from its field. Never evaluate the encoded UV
@@ -219,9 +231,19 @@ fn owned_source(mut src: String, paint_counts: bool) -> String {
             "vcol = field_paint.rgb; nanite_compare_paint(field_color, field_paint);",
             1,
         );
+        original.push_str("\nfn shade(in: VOut) -> vec4<f32> {");
+        if binned {
+            // bin_owns already accepted this pixel. A stale source key
+            // must not suppress its color or receive completion credit.
+            original.push_str(
+                r#"
+    if (!nanite_owns_fragment(in.object, in.bin_triangle, in.clip.xy)) {
+        nanite_paint_key = 0u;
+    }"#,
+            );
+        }
         original.push_str(
             r#"
-fn shade(in: VOut) -> vec4<f32> {
     nanite_begin_kit(in.clip.xy);
     let result = nanite_shade_original(in);
     nanite_finish_kit();
@@ -233,7 +255,12 @@ fn shade(in: VOut) -> vec4<f32> {
     } else {
         src
     };
-    format!(
-        "enable primitive_index;\n{src}\n{head}nanite_paint_key = hit.x;{tail}{begin}{account}{end}"
-    )
+    let owners = format!("{head}nanite_paint_key = hit.x;{tail}{begin}{account}{end}");
+    if binned {
+        // Group 2 holds the bin index and vertex stream.
+        let owners = owners.replace("@group(2)", "@group(3)");
+        format!("{src}\n{owners}")
+    } else {
+        format!("enable primitive_index;\n{src}\n{owners}")
+    }
 }

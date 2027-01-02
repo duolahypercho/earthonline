@@ -32,6 +32,7 @@
 //! multisampling, `--city-depth-first` (its shaders and these compute a
 //! position the same way) and page requests that no hidden fragment makes
 //! (`--vt-visible-feedback`, or no virtual textures).
+use crate::cluster_draw::{ClusterDraw, raster::ownership};
 use crate::live_game::CityRecipe;
 use crate::{CLASS_WORD, ClassPipelines, GpuMaterial, GpuObject, NEAR_WORD, look, pipeline_threads};
 use signature::{KINDS, Known};
@@ -48,6 +49,8 @@ pub mod old_light; // (`--drop-replaced-light`)
 pub(crate) mod gpu_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod winner_tests;
 
 pub const SWITCHES: [&str; 2] = ["--city-bins", "--no-city-bins"];
 
@@ -261,6 +264,7 @@ pub(crate) struct CityBins {
     sources: Vec<Option<Arc<str>>>,
     /// The lists whose shader can drop fragments.
     cuts: [bool; LISTS.len()],
+    camera_owners: bool,
     layout: wgpu::PipelineLayout,
     kernels: Kernels,
     sort_layout: wgpu::BindGroupLayout,
@@ -639,6 +643,11 @@ impl CityBins {
             class | u32::from(drop_light && m.flags & (crate::authored::F_GLASS | crate::authored::F_BLEND) != 0) << 31
         }).collect();
         let near_words = if drop_light { size_of::<old_light::Near>() } else { 0 };
+        // The visibility and paint buffers already belong to the camera.
+        // Keep the read-only VT shader and unsupported layouts unchanged.
+        let owners = init.ownership_layout.filter(|_| limits.max_bind_groups >= 4
+            && recipe.requests != Some(true) && ownership::camera_accounting());
+        let groups = [Some(init.draw_layout), Some(init.look_layout), Some(&draw_layout), owners];
         let bins = Self {
             old,
             near: AtomicBool::new(false),
@@ -647,7 +656,8 @@ impl CityBins {
             general: init.classes.general.clone(),
             sources,
             cuts,
-            layout: layout("City by material", &[Some(init.draw_layout), Some(init.look_layout), Some(&draw_layout)]),
+            camera_owners: owners.is_some(),
+            layout: layout("City by material", &groups[..3 + usize::from(owners.is_some())]),
             kernels,
             sort_layout,
             args_group,
@@ -737,7 +747,7 @@ impl CityBins {
     /// Asks for the shader of bin `at`: list `list`'s, for one material if `known`.
     /// `near`: (`--drop-replaced-light`) the material's shader without the replaced light.
     fn ask(&self, c: &mut Choice, at: usize, list: usize, known: Option<(u32, Known)>, near: bool) {
-        let (recipe, materials, layout) = (self.recipe.clone(), self.materials.clone(), self.layout.clone());
+        let materials = self.materials.clone();
         let src = self.sources[list].clone().expect("a list the city has");
         let name = LISTS[list].name;
         let label = label_of(name, known.map(|k| k.1));
@@ -756,7 +766,16 @@ impl CityBins {
             (src, label)
         };
         c.bins[at] = Some(Bin { key: known.map(|k| k.0), pipeline: None });
-        self.build(c, Place::Bin(at), move |d| {
+        self.build_material(c, Place::Bin(at), list, label, src);
+    }
+
+    /// Attach ownership after material, lamp and near-light specialization.
+    /// The old-light replay reads the unmodified source and never counts.
+    fn build_material(&self, c: &Choice, place: Place, list: usize, label: String, src: Arc<str>) {
+        let (recipe, layout) = (self.recipe.clone(), self.layout.clone());
+        let owned = self.camera_owners && matches!(LISTS[list].class, look::CITY_GENERAL | look::CITY_LANDMARK);
+        self.build(c, place, move |d| {
+            let src = if owned { ownership::bin_source(src.to_string()).into() } else { src };
             let module = pipeline_threads::module(d, Some(&crate::early_tests::label(&label, true)), &src);
             bin_pipeline(d, &layout, &module, &label, &recipe.rt_targets)
         });
@@ -814,7 +833,7 @@ impl CityBins {
     fn ask_lamps(&self, c: &mut Choice, key: u32) {
         let (list, kind, class, near) = self.parts(key);
         let known = Known { kind: c.params.kinds[kind].wrapping_sub(1), record: c.one[class] };
-        let (recipe, materials, layout) = (self.recipe.clone(), self.materials.clone(), self.layout.clone());
+        let materials = self.materials.clone();
         let src = self.sources[list].clone().expect("a list the city has");
         let (name, free) = (LISTS[list].name, LISTS[list].free);
         let own = signature::source(&src, known, &materials);
@@ -826,10 +845,7 @@ impl CityBins {
         let near = if near { "-near" } else { "" };
         let label = format!("{}{near}-lamps", label_of(name, Some(known)));
         c.lamps.insert(key, None);
-        self.build(c, Place::Lamps(key), move |d| {
-            let module = pipeline_threads::module(d, Some(&crate::early_tests::label(&label, true)), &src);
-            bin_pipeline(d, &layout, &module, &label, &recipe.rt_targets)
-        });
+        self.build_material(c, Place::Lamps(key), list, label, src.into());
     }
 
     /// The frame's bins, or nothing while the city has to be drawn by class.
@@ -1313,8 +1329,12 @@ impl CityBins {
     }
 
     /// Step 2, in the city's G-buffer pass with groups 0 and 1 bound. Leaves its own group 2.
-    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame: &Frame) {
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, frame: &Frame, camera: Option<&ClusterDraw>) {
         pass.set_bind_group(2, &frame.targets.draw, &[]);
+        if self.camera_owners {
+            let owners = camera.and_then(ClusterDraw::material_bindings).expect("camera layout without its owner");
+            pass.set_bind_group(3, &owners, &[]);
+        }
         for (bin, pipeline) in &frame.bins {
             pass.set_pipeline(pipeline);
             pass.draw_indirect(&self.commands, 16 * bin);
