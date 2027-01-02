@@ -943,10 +943,20 @@ impl ClusterDraw {
     /// final copy of a capture, even after every submitted command finished.
     /// Recover that frame from the intact counters, not an older camera.
     pub fn capture_feedback(&self, ctx: &GpuContext) {
+        self.finish_capture(ctx, false);
+    }
+
+    /// Camera cutout winners before ordinary city depth. Only the final
+    /// accepted copy for this shot can supply counts for its static rows.
+    pub fn capture_cutouts(&self, ctx: &GpuContext) -> Option<(u64, Vec<[u32; 2]>)> {
+        self.finish_capture(ctx, true)
+    }
+
+    fn finish_capture(&self, ctx: &GpuContext, cutouts: bool) -> Option<(u64, Vec<[u32; 2]>)> {
         if self.diagnostics.load(Ordering::Relaxed) {
             let mut stream = self.stream.lock().unwrap();
             if stream.parked {
-                return;
+                return None;
             }
             let serial = stream.stats.submitted_serial;
             let ready = |r: &Readback| r.state.load(Ordering::Acquire) == READY;
@@ -974,7 +984,9 @@ impl ClusterDraw {
                 let _ = ctx.device.poll(wgpu::PollType::wait_indefinitely());
             }
         }
-        self.take_feedback(&ctx.queue);
+        let mut stream = self.stream.lock().unwrap();
+        if stream.parked { return None; }
+        self.consume_ready(&ctx.queue, &mut stream, cutouts)
     }
 
     /// Copy completed frame feedback without stalling the render thread.
@@ -982,11 +994,11 @@ impl ClusterDraw {
     pub fn take_feedback(&self, queue: &wgpu::Queue) {
         let mut stream = self.stream.lock().unwrap();
         if !stream.parked {
-            self.consume_ready(queue, &mut stream);
+            self.consume_ready(queue, &mut stream, false);
         }
     }
 
-    fn consume_ready(&self, queue: &wgpu::Queue, stream: &mut Stream) {
+    fn consume_ready(&self, queue: &wgpu::Queue, stream: &mut Stream, cutouts: bool) -> Option<(u64, Vec<[u32; 2]>)> {
         let next = stream
             .reads
             .iter()
@@ -994,9 +1006,7 @@ impl ClusterDraw {
             .filter(|(_, r)| r.state.load(Ordering::Acquire) == READY)
             .max_by_key(|(_, r)| r.serial)
             .map(|(i, _)| i);
-        let Some(next) = next else {
-            return;
-        };
+        let next = next?;
         let serial = stream.reads[next].serial;
         let slot = &stream.reads[next];
         let words = if serial > stream.stats.consumed_serial
@@ -1015,9 +1025,7 @@ impl ClusterDraw {
                 r.state.store(FREE, Ordering::Release);
             }
         }
-        let Some(words) = words else {
-            return;
-        };
+        let words = words?;
         let (words, winners) = self.split_comparison(&words);
         stream.stats.feedback.winners = winners;
         let (words, bits) = words.split_at(words.len() - (self.camera_bytes() / 4) as usize);
@@ -1163,6 +1171,10 @@ impl ClusterDraw {
         stats.requested_pages = requests.len() as u32;
         stats.missing_pages = missing as u32;
         stats.uploaded_pages = uploads.len() as u32;
+        if cutouts && serial == stats.submitted_serial && stats.accepted_camera_route(serial)?.shading_active {
+            return self.camera_cutouts(words, stream.samples.len(), &stats.nanite).map(|rows| (serial, rows));
+        }
+        None
     }
 
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, height_px: u32) {
@@ -1170,7 +1182,7 @@ impl ClusterDraw {
         {
             let mut stream = self.stream.lock().unwrap();
             stream.parked = false;
-            self.consume_ready(queue, &mut stream);
+            self.consume_ready(queue, &mut stream, false);
             stream.page_origin = (diagnostics && self.streaming.is_some())
                 .then(|| feedback::PageOrigin::new(&stream.stats.nanite));
         }
@@ -2025,6 +2037,7 @@ mod tests {
         assert_eq!((copied.visible, copied.uploaded_pages), (4, 1));
         assert_eq!(capture.snapshot().len(), 4);
         capture.capture_feedback(&ctx);
+        assert!(capture.capture_cutouts(&ctx).is_none(), "a consumed serial cannot supply a second set of owners");
         assert_eq!(capture.stats().uploaded_bytes, copied.uploaded_bytes);
         frame(&capture, 2, 100);
 

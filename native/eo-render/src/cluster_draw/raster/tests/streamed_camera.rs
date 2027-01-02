@@ -808,6 +808,13 @@ fn nanite_streamed_camera_reuses_banks_on_gpu() {
             assert_eq!(measured["visibility_input"], KIT_FACES as u32);
             assert_eq!(measured["shading_triangles"], kit_visible);
             assert_eq!(measured["consumed_serial"], 0);
+            let captured = pass.capture_cutouts(&ctx);
+            if let Some((serial, rows)) = captured {
+                assert_eq!(serial, measured["observed_serial"]);
+                assert_eq!(serde_json::json!(rows), measured["cutout_samples_by_scene_row"]);
+            } else {
+                assert!(measured["cutout_samples_by_scene_row"].is_null());
+            }
             pass.take_feedback(q);
             let runtime = pass.stats().nanite_runtime();
             assert_eq!(runtime["shading_triangles"], measured["shading_triangles"]);

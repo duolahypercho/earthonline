@@ -171,6 +171,21 @@ fn cutout_owners(
 }
 
 impl super::ClusterDraw {
+    /// Both live inspection and fixed captures read this table from the
+    /// same counter copy. A short demand copy carries no row attribution.
+    pub(super) fn camera_cutouts(
+        &self, words: &[u32], samples: usize, n: &super::NaniteStats,
+    ) -> Option<Vec<[u32; 2]>> {
+        if self.counter_words != super::traversal::FEEDBACK || n.cutout_measured == 0
+            || n.overflow != 0 || words.len() as u64 != self.feedback.size() / 4
+        {
+            return None;
+        }
+        let camera = self.raster.as_ref()?.dynamic()?;
+        let first = super::HEADER_WORDS + self.page_count + self.counter_words + 2 * samples;
+        cutout_owners(words, first, &camera.cutout_rows, n.cutout_samples)
+    }
+
     /// Observe only the presented camera counters already mapped. Keep
     /// the slot mapped for the next update, which still owns page demand.
     pub fn observe_nanite(&self, frame: PresentedFrame) -> Option<Value> {
@@ -198,14 +213,9 @@ impl super::ClusterDraw {
             n.read(&counts);
             let (words, winners) = self.split_comparison(bytemuck::cast_slice(&view));
             let full_copy = (self.feedback.size() + self.camera_bytes()) / 4;
-            let cutouts = if r.origin.shading_active && n.cutout_measured != 0 && n.overflow == 0
-                && words.len() as u64 == full_copy
-            {
+            let cutouts = if r.origin.shading_active && words.len() as u64 == full_copy {
                 let end = (self.feedback.size() / 4) as usize;
-                let first = HEADER_WORDS + self.page_count + FEEDBACK + 2 * stream.samples.len();
-                self.raster.as_ref().and_then(|r| r.dynamic()).and_then(|camera| {
-                    cutout_owners(words.get(..end)?, first, &camera.cutout_rows, n.cutout_samples)
-                })
+                self.camera_cutouts(words.get(..end)?, stream.samples.len(), &n)
             } else { None };
             (serial, stream.stats.consumed_serial, stream.stats.retired_through, slot, r.origin, n, winners, cutouts)
         };
