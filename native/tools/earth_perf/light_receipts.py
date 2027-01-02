@@ -273,7 +273,37 @@ def surface(tap):
     return depth, normal, response
 
 
-def clustered_receivers(samples, routes, size, frame):
+def checked_geometry(tap, samples, index, *, glass=False):
+    """Confirm the material tag independently wherever the full-resolution probe coincides."""
+    depth, normal = tap.get("depth"), tap.get("normal_rgb10")
+    require(finite(depth) and 0 <= depth <= 1 and count(normal) and normal < 1 << 30,
+            "invalid stamped receiver geometry")
+    if samples is None:
+        return
+    layers = samples["layers"]
+    require("normal" in layers, "missing stamped normal")
+    patch = layers["normal"]["patches"][index]
+    if patch["pixel"] != tap["full_xy"]:
+        return
+    n = patch["rgba"]
+    packed = sum(round(x*1023) << (10*k) for k, x in enumerate(n[:3]))
+    tag = "glass" if n[3] >= .85 else "opaque" if n[3] >= .5 else "people" if n[3] >= .25 else None
+    expected = "glass" if glass else "people" if tap["class"] == "people" else "opaque"
+    require(tag == expected and packed == normal, "wrong packed receiver tag or normal")
+    if not glass:
+        require(layers["diffuse_factor"]["patches"][index]["rgba"] == tap["response"],
+                "receiver and saved response disagree")
+
+
+def people_supported(command, reference):
+    # The opt-in alone never proves an eligible submitted list or an actual winner.
+    return (flag(command, "rt-people-receivers") is True
+            and flag(command, "physical-materials") is not False
+            and not any(flag(command, k) for k in ("pt-specular", "path-trace", "pt-restir-di"))
+            and (not reference or all(flag(command, k) is not False for k in ("rt-gi", "rt-reflect"))))
+
+
+def clustered_receivers(samples, routes, size, frame, command=()):
     record = samples.get("clustered_receivers")
     if record is None:
         return dict(state="unavailable", reason="not_recorded" if not routes["active"] else "stochastic")
@@ -289,6 +319,11 @@ def clustered_receivers(samples, routes, size, frame):
         state, candidates = tap["state"], tap["candidates"]
         require(tap["full_xy"] == full and all(map(count, tap["full_xy"])) and count(candidates),
                 "wrong clustered cell or candidate count")
+        if state == "glass_excluded" and ("depth" in tap or "normal_rgb10" in tap):
+            require(set(tap) == {"state", "full_xy", "candidates", "depth", "normal_rgb10"},
+                    "glass exclusion carries a clustered contribution")
+            checked_geometry(tap, samples, i, glass=True)
+            continue
         if state in ("no_composite_sample", "unsupported_people", "glass_excluded", "candidate_overflow",
                      "no_matching_fragment", "ambiguous_fragment"):
             require(not (set(tap) - {"state", "full_xy", "candidates"})
@@ -298,16 +333,10 @@ def clustered_receivers(samples, routes, size, frame):
             continue
         identity = surface(tap)
         require(identity is not None and 0 < candidates <= record["capacity"]
-                and tap["class"] in ("opaque", "props", "vehicles")
+                and tap["class"] in ("opaque", "props", "vehicles", "people")
+                and (tap["class"] != "people" or people_supported(command, True))
                 and routes[tap["class"]]["owner"] == "raster", "clustered diffuse owner or surface mismatch")
-        if full == pixel:
-            # The saved full-resolution layers independently address this exact cell.
-            layers = samples["layers"]
-            n = layers["normal"]["patches"][i]["rgba"]
-            packed = sum(round(x*1023) << (10*k) for k, x in enumerate(n[:3]))
-            require(.5 <= n[3] < .85 and packed == identity[1]
-                    and layers["diffuse_factor"]["patches"][i]["rgba"] == identity[2],
-                    "clustered sample and saved surface disagree")
+        checked_geometry(tap, samples, i)
         terms, gain, rgb, applied = (tap[k] for k in ("terms", "gain", "diffuse_rgb", "contribution_rgb"))
         require(count(terms) and finite(gain) and gain >= 0 and xyz(rgb) and xyz(applied)
                 and min(rgb+applied) >= 0 and (terms or not any(rgb))
@@ -327,7 +356,10 @@ def compare_receivers(active, reference):
     for ray, raster in zip(direct["samples"], clustered["samples"]):
         require(ray["full_xy"] == raster["full_xy"], "cross-arm receiver address mismatch")
         row = dict(full_xy=ray["full_xy"], direct_state=ray["state"], clustered_state=raster["state"])
-        if any(tap["state"] not in ("accepted_lit", "accepted_dark") for tap in (ray, raster)):
+        if ray["state"] == raster["state"] == "glass_excluded" and "depth" in raster:
+            same = all(ray[k] == raster[k] for k in ("depth", "normal_rgb10"))
+            row.update(state="matched_glass_exclusion" if same else "different_receiver")
+        elif any(tap["state"] not in ("accepted_lit", "accepted_dark") for tap in (ray, raster)):
             row.update(state="no_pair")
         elif surface(ray) is None:
             row.update(state="unrecorded_surface")
@@ -340,18 +372,29 @@ def compare_receivers(active, reference):
         rows.append(row)
     matched = sum(r["state"] == "matched_surface" for r in rows)
     return dict(state="observed" if matched else "unavailable", matched=matched, samples=rows,
+                matched_glass_exclusions=sum(r["state"] == "matched_glass_exclusion" for r in rows),
                 scope="Saved diffuse samples at matching class, depth, normal and response. "
+                      "Architectural glass exclusions show no diffuse ownership and do not measure forward lighting. "
                       "DI proposals may include additional dynamic lights. No lamp identity, frame total or parity claim.")
 
 
-def composite_probes(record, points):
+def composite_probes(record, points, samples=None):
     require(len(record["samples"]) == len(points), "incomplete composite probes")
-    for tap, xy in zip(record["samples"], points):
+    glass = set()
+    for i, (tap, xy) in enumerate(zip(record["samples"], points)):
         require(tap["full_xy"] == [2*x for x in xy], "wrong composite sample address")
         if tap["state"] == "no_composite_sample":
             require("contribution_rgb" not in tap, "missing composite sample carries light")
             continue
-        surface(tap)  # May be absent on captures predating surface stamps.
+        if tap["state"] == "glass_excluded":
+            require(set(tap) == {"state", "full_xy", "depth", "normal_rgb10"},
+                    "glass exclusion carries a DI contribution")
+            checked_geometry(tap, samples, i, glass=True)
+            glass.add(tuple(xy))
+            require(len(glass) <= record["glass_excluded"], "glass tap without excluded pixels")
+            continue
+        if surface(tap) is not None and tap["class"] == "people":
+            checked_geometry(tap, samples, i)
         gain, received, applied = (tap[k] for k in ("response_gain", "upsampled_rgb", "contribution_rgb"))
         require(all(xyz(v) and min(v) >= 0 for v in (gain, received, applied))
                 and all(math.isclose(x*y, z, rel_tol=1e-5, abs_tol=1e-8) for x, y, z in zip(gain, received, applied)),
@@ -406,7 +449,7 @@ def inputs(path, di, routes, size, uv, frame, check):
     return final, source_probes(di, data, base, frame, points)
 
 
-def receiver_contributions(di, routes, actual, frame, size):
+def receiver_contributions(di, routes, actual, frame, size, samples=None):
     """Saved-frame DI observations are separate from the earlier pre-filter probes."""
     if not routes["active"]:
         return dict(state="unavailable", reason=routes["fallback_reason"])
@@ -461,7 +504,7 @@ def receiver_contributions(di, routes, actual, frame, size):
         require(row["state"] == state, f"wrong DI receiver state for {key}")
     require(total == size[0]*size[1], "incomplete DI composite coverage")
     if "samples" in record:
-        composite_probes(record, di["half_xy"])
+        composite_probes(record, di["half_xy"], samples)
     return record
 
 
@@ -497,6 +540,12 @@ def direct_route(routes, command, reference):
     for key, bit in bits.items():
         require(routes[key]["owner"] == ("megalights" if b & bit else "raster"),
                 f"wrong diffuse owner for {key}")
+    require(routes.get("translucent") == dict(owner="forward", reason="no_opaque_diffuse")
+            and routes.get("hair") == dict(owner="material", reason="strand_lobe", opaque_people_base=routes["people"]),
+            "wrong translucent or strand ownership")
+    people_reason = "opaque_diffuse" if b & 8 else "disabled" if reference else "no_opaque_list"
+    require(routes["people"].get("reason") == people_reason and (not b & 8 or people_supported(command, False)),
+            "unavailable opaque people route or wrong fallback reason")
     require(count(routes["vehicle_slots"]) and bool(routes["vehicle_slots"]) == bool(b & 4),
             "vehicle slots disagree with diffuse ownership")
 
@@ -607,11 +656,14 @@ def lighting(folder, name, shot, frame, size, check, run):
                     "DI and shared sky support differ")
     return dict(requested=not reference, active=active, fallback=reason, path=routes["path"],
                 mode=mode, diffuse_classes={k: ownership[k] for k in ("clustered", "stochastic", "path_trace")},
+                receiver_ownership=dict(people_requested=flag(command, "rt-people-receivers") is True,
+                                        people=routes["people"], translucent=routes["translucent"],
+                                        hair=routes["hair"]),
                 source_status=direct["source_status"], sky=gathered, submitted_di=actual,
                 local_atlas=direct["local_atlas"], receiver_masks=probes_seen,
                 source_probes=dict(state="unavailable", reason=reason) if reference else sources,
-                clustered_receivers=clustered_receivers(shot["light_samples"], routes, size, frame),
-                receiver_contributions=receiver_contributions(di, routes, actual, frame, size))
+                clustered_receivers=clustered_receivers(shot["light_samples"], routes, size, frame, command),
+                receiver_contributions=receiver_contributions(di, routes, actual, frame, size, shot["light_samples"]))
 
 
 def plan(folder):

@@ -37,7 +37,8 @@ def fixture(root, reference=False, *, vsm=True, defaults=(), contact=None):
             "--no-restir-di" if reference else "--restir-di"]
     if contact is not None:
         args.extend(["--devlogs", "--no-room-contact-shade", "--gi-contact" if contact else "--no-gi-contact"])
-    command = ["app", *defaults, "--shots", str(camera), *args[2:], "--out", str(root)]
+    command = ["app", "--rt-people-receivers", "--physical-materials", "--rt-gi", "--rt-reflect",
+               *defaults, "--shots", str(camera), *args[2:], "--out", str(root)]
     save(root / "inputs.json", dict(args=args, commits={"test": "a"*40},
          camera=dict(path="capture/shots.json", sha256=hashlib.sha256(camera.read_bytes()).hexdigest()),
          light_check=dict(reference=reference, frames=72, poses=["street", "shop"], probes="renderer defaults")))
@@ -82,7 +83,10 @@ def fixture(root, reference=False, *, vsm=True, defaults=(), contact=None):
         routes["eligible_diffuse_routes"]["bits"] = bits
         for key in bits:
             routes[key] = dict(owner="raster" if reference else "megalights")
-        routes.update(vehicle_slots=0 if reference else 1,
+        routes["people"]["reason"] = "disabled" if reference else "opaque_diffuse"
+        routes.update(translucent=dict(owner="forward", reason="no_opaque_diffuse"),
+                      hair=dict(owner="material", reason="strand_lobe", opaque_people_base=routes["people"]),
+                      vehicle_slots=0 if reference else 1,
                       history_validation="unavailable" if reference else "raw_slot_payload",
                       shadow_history=False, tube_shadows=False, top_shadows=False)
         if reference:
@@ -337,6 +341,125 @@ class LightingReceipts(unittest.TestCase):
         for tap in result["samples"]:
             self.assertEqual(tap["state"], "different_receiver")
             self.assertNotIn("direct_minus_clustered_rgb", tap)
+
+    def test_opaque_people_transfer_uses_non_gray_saved_surface_on_both_arms(self):
+        self.install_clustered_pair()
+
+        def person(shot):
+            samples = shot["light_samples"]
+            for patch in samples["layers"]["normal"]["patches"]:
+                patch["rgba"][3] = 1/3
+            response = [.75, .125, .25, .5]
+            for patch in samples["layers"]["diffuse_factor"]["patches"]:
+                patch["rgba"] = response
+            if "clustered_receivers" in samples:
+                rows = samples["clustered_receivers"]["samples"]
+                for tap in rows:
+                    tap.update(diffuse_rgb=[2, .5, 1], contribution_rgb=[1, .25, .5])
+            else:
+                record = shot["taa"]["restir_inputs"]["receiver_contributions"]
+                classes = record["classes"]
+                classes["people"], classes["opaque"] = classes["opaque"], classes["people"]
+                classes["people"]["sample"]["linear_rgb"] = [1.5, .125, 1]
+                rows = record["samples"]
+                for tap in rows:
+                    tap.update(response_gain=response[:3], upsampled_rgb=[2, 1, 4], contribution_rgb=[1.5, .125, 1])
+            for tap in rows:
+                tap["class"] = "people"
+                tap["response"] = response
+
+        pair = self.path, self.off / "shop.json"
+        for path in pair:
+            replace(path, person)
+        report = check.verify(self.on, self.off)["poses"][1]["receiver_comparison"]
+        self.assertEqual(report["matched"], 4)
+        self.assertEqual(report["samples"][3]["receiver"], "people")
+        self.assertEqual(report["samples"][3]["direct_minus_clustered_rgb"], [.5, -.125, .5])
+        for path in pair:
+            old = path.read_bytes()
+            for layer, patch in (("normal", [1, 0, 0, 2/3]), ("diffuse_factor", [.75, .25, .125, .5])):
+                replace(path, lambda shot: shot["light_samples"]["layers"][layer]["patches"][3].update(rgba=patch))
+                with self.assertRaises(ValueError):
+                    check.verify(self.on, self.off)
+                path.write_bytes(old)
+
+    def test_people_fallback_and_forward_owners_follow_actual_split(self):
+        record = json.loads(self.path.read_text())
+        routes = record["direct_lighting"]["routes"]
+        command = record["command_line"]
+        for disabled in ("--no-rt-people-receivers", "--no-physical-materials", "--pt-specular",
+                         "--path-trace", "--pt-restir-di"):
+            with self.assertRaises(ValueError):
+                check.direct_route(routes, command + [disabled], False)
+        for disabled in ("--no-rt-gi", "--no-rt-reflect"):
+            self.assertFalse(check.people_supported(command + [disabled], True))
+            self.assertTrue(check.people_supported(command + [disabled], False))
+        routes["people"] = dict(owner="raster", reason="no_opaque_list")
+        routes["eligible_diffuse_routes"].update(clustered=8, stochastic=7)
+        with self.assertRaises(ValueError):
+            check.direct_route(routes, command, False)  # The strand base cannot keep DI.
+        routes["hair"]["opaque_people_base"] = routes["people"]
+        for controls in (command, command + ["--no-rt-people-receivers"]):
+            check.direct_route(routes, controls, False)
+        for channel in ("translucent", "hair"):
+            with self.assertRaises(ValueError):
+                check.direct_route(dict(routes, **{channel: dict(routes[channel], owner="megalights")}), command, False)
+        routes["people"]["reason"] = "opaque_diffuse"
+        with self.assertRaises(ValueError):
+            check.direct_route(routes, command, False)
+        report = check.verify(self.on, self.off)["poses"][1]
+        self.assertEqual(report["against"]["lights"]["receiver_ownership"]["people"]["reason"], "disabled")
+        self.assertEqual(report["shot"]["lights"]["receiver_ownership"]["translucent"]["owner"], "forward")
+
+    def test_architectural_glass_records_exclusion_only_at_the_same_winner(self):
+        self.install_clustered_pair()
+
+        def glass(shot):
+            samples = shot["light_samples"]
+            for patch in samples["layers"]["normal"]["patches"]:
+                patch["rgba"][3] = 1
+            shot["direct_lighting"]["receiver_probes"].update(opaque=0, opaque_with_response=0, glass=15)
+            reference = "clustered_receivers" in samples
+            if reference:
+                record = samples["clustered_receivers"]
+            else:
+                record = shot["taa"]["restir_inputs"]["receiver_contributions"]
+                record.update(glass_excluded=4)
+                record["classes"]["opaque"] = record["classes"]["props"]
+            for tap in record["samples"]:
+                pixel = tap["full_xy"]
+                tap.clear()
+                tap.update(full_xy=pixel, state="glass_excluded", depth=.2, normal_rgb10=1023)
+                if reference:
+                    tap.update(candidates=2)
+
+        off = self.off / "shop.json"
+        for path in self.path, off:
+            replace(path, glass)
+        report = check.verify(self.on, self.off)["poses"][1]["receiver_comparison"]
+        self.assertEqual((report["state"], report["matched"], report["matched_glass_exclusions"]), ("unavailable", 0, 4))
+        self.assertTrue(all("direct_minus_clustered_rgb" not in tap for tap in report["samples"]))
+        for path in self.path, off:
+            old = path.read_bytes()
+
+            def first(shot):
+                record = (shot["light_samples"]["clustered_receivers"] if path == off else
+                          shot["taa"]["restir_inputs"]["receiver_contributions"])
+                return record["samples"][3]
+
+            for fields in (dict(contribution_rgb=[0, 0, 0]), dict(depth=-1), dict(normal_rgb10=777)):
+                replace(path, lambda shot: first(shot).update(fields))
+                with self.assertRaises(ValueError):
+                    check.verify(self.on, self.off)
+                path.write_bytes(old)
+        replace(off, lambda shot: shot["light_samples"]["clustered_receivers"]["samples"][1].update(depth=.8))
+        rows = json.loads(off.read_text())
+        older = rows["light_samples"]["clustered_receivers"]["samples"][0]
+        del older["depth"], older["normal_rgb10"]
+        save(off, rows)
+        report = check.verify(self.on, self.off)["poses"][1]["receiver_comparison"]
+        self.assertEqual(report["matched_glass_exclusions"], 2)
+        self.assertEqual([s["state"] for s in report["samples"][:2]], ["no_pair", "different_receiver"])
 
     def test_clustered_rejects_stale_or_inconsistent_light(self):
         self.install_clustered_pair()
