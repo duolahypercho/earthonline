@@ -1696,6 +1696,9 @@ impl Io<'_> {
                     };
                     if candidate {
                         self.renderer.prepare_light_field_candidate();
+                        self.renderer.prepare_clustered_light_candidate(
+                            self.ctx, [self.color.width(), self.color.height()],
+                        );
                         if observe_path {
                             path_before = pt.map(|p| p.stats().traced_frames);
                         }

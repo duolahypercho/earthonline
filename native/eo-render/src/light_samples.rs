@@ -34,6 +34,7 @@ pub(crate) fn moving_gold_requested() -> bool {
 }
 mod gi;
 pub(crate) mod lamp_receivers;
+pub(crate) mod clustered;
 mod reflection;
 pub(crate) mod ao;
 const STATE: u64 = 256;
@@ -102,6 +103,7 @@ pub struct Samples {
     buffer: wgpu::Buffer,
     clip_base: Option<u64>,
     lamp_base: Option<u64>,
+    clustered_issue: Option<Mutex<Option<&'static str>>>,
     frame: Mutex<Frame>,
 }
 
@@ -274,9 +276,11 @@ impl Samples {
         let clip_base = motion::enabled().then_some(base.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64));
         let end = clip_base.map_or(base, |offset| offset + motion::bytes(uv.len()));
         let lamp_base = (clip_base.is_some() && lamp_receivers::requested()).then_some(end);
+        let reference = clip_base.is_none() && clustered::requested();
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("linear lighting samples"),
-            size: lamp_base.map_or(end, |offset| offset + lamp_receivers::BYTES),
+            size: if reference { end + clustered::READBACK }
+                else { lamp_base.map_or(end, |offset| offset + lamp_receivers::BYTES) },
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -288,6 +292,7 @@ impl Samples {
             buffer,
             clip_base,
             lamp_base,
+            clustered_issue: reference.then(|| Mutex::new(Some("not_armed"))),
             frame: Mutex::new(Frame::default()),
         })
     }
@@ -524,6 +529,13 @@ impl Samples {
                     None => lamp_receivers::decode(&bytes[end..], f.serial)?,
                 };
             }
+        }
+        if let Some(issue) = &self.clustered_issue {
+            result["clustered_receivers"] = match *issue.lock().unwrap() {
+                Some(reason) => json!({"state":"unavailable","scene_frame":f.serial,"reason":reason}),
+                None => clustered::decode(&bytes[bytes.len() - clustered::READBACK as usize..],
+                    f.serial, &self.uv, f.layers.first().map_or([0,0], |l| l.size))?,
+            };
         }
         result["ao_producers"] = ao::report(&f, &self.uv, &bytes);
         Ok(result)

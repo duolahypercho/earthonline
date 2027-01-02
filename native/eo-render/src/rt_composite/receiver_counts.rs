@@ -9,7 +9,7 @@ pub(super) const BINDING: u32 = 21;
 const SUMS: usize = 4 + 4 * 10 + 2;
 const SCALE: f64 = (1u32 << 24) as f64;
 const INPUT: usize = SUMS + 4 * 2;
-const SAMPLES: usize = INPUT + 65;
+pub(crate) const SAMPLES: usize = INPUT + 65;
 pub(crate) const BYTES: u64 = (SAMPLES + 32 * 11) as u64 * 4;
 
 // K carries traced direct sun. These secondary receivers shade the sun
@@ -37,9 +37,16 @@ pub(super) fn instrument(source: String) -> String {
     shader
 }
 
+pub(super) struct Capture {
+    frame: u64,
+    dst: Buffer,
+    coords: Vec<u32>,
+    clustered: Option<Buffer>,
+}
+
 pub(crate) struct Counts {
     pub(super) buffer: Buffer,
-    target: Mutex<Option<(u64, Buffer, Vec<u32>)>>,
+    target: Mutex<Option<Capture>>,
 }
 
 impl Counts {
@@ -64,10 +71,16 @@ impl Counts {
     }
 
     pub(crate) fn arm(&self, frame: u64, dst: &Buffer, uv: &[[f32; 2]]) {
+        self.arm_with_clustered(frame, dst, uv, None);
+    }
+
+    pub(crate) fn arm_with_clustered(
+        &self, frame: u64, dst: &Buffer, uv: &[[f32; 2]], clustered: Option<Buffer>,
+    ) {
         assert!(uv.len() <= 32);
         let mut coords = vec![uv.len() as u32];
         coords.extend(uv.iter().flatten().map(|v| v.to_bits()));
-        *self.target.lock().unwrap() = Some((frame, dst.clone(), coords));
+        *self.target.lock().unwrap() = Some(Capture { frame, dst: dst.clone(), coords, clustered });
     }
 
     pub(crate) fn cancel(&self) {
@@ -76,22 +89,28 @@ impl Counts {
 
     // Before display, recorded_frame() names the previous image. The
     // recorder independently verifies the completed frame and DI dispatch.
-    pub(super) fn begin(&self, queue: &wgpu::Queue, tagged: bool) -> Option<Buffer> {
+    pub(super) fn begin(&self, queue: &wgpu::Queue, tagged: bool) -> Option<Capture> {
         let mut target = self.target.lock().unwrap();
-        let frame = target.as_ref()?.0;
+        let frame = target.as_ref()?.frame;
         if crate::scene_light::recorded_frame()?.checked_add(1)? != frame {
             return None;
         }
         let mode = if tagged { 2u32 } else { 1 };
         let header = [mode, frame as u32, (frame >> 32) as u32];
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&header));
-        let (_, dst, coords) = target.take()?;
-        queue.write_buffer(&self.buffer, INPUT as u64 * 4, bytemuck::cast_slice(&coords));
-        Some(dst)
+        let capture = target.take()?;
+        queue.write_buffer(&self.buffer, INPUT as u64 * 4, bytemuck::cast_slice(&capture.coords));
+        Some(capture)
     }
 
-    pub(super) fn finish(&self, enc: &mut wgpu::CommandEncoder, dst: &Buffer) {
-        enc.copy_buffer_to_buffer(&self.buffer, 0, dst, dst.size() - BYTES, BYTES);
+    pub(super) fn finish(&self, enc: &mut wgpu::CommandEncoder, capture: &Capture) {
+        let dst = &capture.dst;
+        let offset = dst.size() - BYTES;
+        if let Some(source) = &capture.clustered {
+            enc.copy_buffer_to_buffer(source, 0, dst, offset - source.size(), source.size());
+            enc.clear_buffer(source, 0, None);
+        }
+        enc.copy_buffer_to_buffer(&self.buffer, 0, dst, offset, BYTES);
         enc.clear_buffer(&self.buffer, 0, None);
     }
 }
@@ -348,6 +367,10 @@ mod tests {
                 };
                 let shader = with_shader_features(f, crate::rt_composite::shader_source);
                 crate::cache_visibility_test::validate(&instrument(shader));
+                let reference = with_shader_features(ShaderFeatures { rt_gi:true, restir_di:false, ..f },
+                    crate::rt_composite::shader_source);
+                crate::cache_visibility_test::validate(
+                    &crate::light_samples::clustered::composite(instrument(reference)));
             }
         }
     }

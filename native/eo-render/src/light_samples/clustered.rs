@@ -1,0 +1,456 @@
+//! Sparse forward diffuse samples for a fixed --light-reference still.
+//! The ordinary opaque draw exports candidates. Only the existing composite
+//! knows which fragment won. Join the two in the existing sample readback.
+use super::lamp_receivers;
+use crate::rt_composite::receiver_counts;
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+
+const LIMIT: usize = 16;
+const TAP: usize = 3 + LIMIT * 8;
+pub(super) const BYTES: u64 = (3 + 32 * TAP) as u64 * 4;
+pub(super) const READBACK: u64 = BYTES + receiver_counts::BYTES;
+
+// The proof launcher explicitly sets 0 on --light-reference and 1 on the
+// stochastic capture. Unset, arbitrary shots and the editor do not opt in.
+pub(super) fn requested() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("EO_RESTIR_EVIDENCE").as_deref() == Ok("0")
+            && std::env::var_os("EO_SHOT_FRAMES").is_some()
+            && !lamp_receivers::requested()
+            && [
+                "--shots",
+                "--no-restir-di",
+                "--light-samples",
+                "--scene-light-capture",
+            ]
+            .iter()
+            .all(|key| std::env::args().any(|arg| arg == *key))
+    })
+}
+
+// Set while allocating the shared look bindings, before composing shaders.
+pub(super) static BOUND: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn bound() -> bool {
+    BOUND.load(Ordering::Acquire)
+}
+
+// A VT split reader is required to be storage-write free. Never invalidate
+// that contract to collect a tap, or force a different texture path.
+pub(crate) fn supported_view() -> bool {
+    bound()
+        && !crate::city_probe::vt_control()
+        && !crate::city_probe::vt_null()
+        && !(crate::virtual_texture::enabled()
+            && crate::pbr_pipeline::vt_split_feedback()
+            && !crate::virtual_texture::visible::on())
+}
+
+// The city, props and car modules share this operand. Do not infer people
+// from geometry that merely went through an agent entry point.
+pub(crate) fn instrument(mut src: String, class: u32) -> String {
+    if !src.contains("fn sky_local_lights_ao(")
+        || !src.contains("out.b = rtg_b;")
+        || !src.contains("fn fs_rtg(")
+        || !src.contains("// cl:proof ")
+    {
+        return src;
+    }
+    let mut taps = 0;
+    for (power, indoor) in [
+        ("li.color * e", "!has_shadow_map"),
+        ("li_col * e", "false"),
+        ("ph_col * ph_e", "false"),
+    ] {
+        for d in [
+            "sky_source_diffuse(diffuse, l, v, li.kind != 5u) / LK_PI",
+            "diffuse / LK_PI",
+        ] {
+            let accumulation = if indoor == "false" {
+                "out = out + "
+            } else {
+                "let contrib = "
+            };
+            let old = format!("{accumulation}{power} * ({d} + ");
+            if !src.contains(&old) {
+                continue;
+            }
+            let replacement = format!(
+                "let cl_power = {power}; {accumulation}cl_power * (cl_operand({d}, cl_power, {indoor}, cl_inside && d2_raw < li.range * li.range && lk_di_support(li.kind, li.range, li.intensity, li.cos_outer)) + "
+            );
+            src = src.replace(&old, &replacement);
+            taps += 1;
+        }
+    }
+    if taps == 0 {
+        return src;
+    }
+    src = src.replace("// cl:proof ", "")
+        .replace("    rtg_init();", "    rtg_init();\n    cl_start(in.clip);")
+        .replace("        var rg_keep_s = rg_keep;",
+                 "        cl_scale *= rg_keep * lk_portal_weight;\n        cl_submitted = true;\n        var rg_keep_s = rg_keep;");
+    // Share the exact local caps and wet-surface gain with the saved summand.
+    for prefix in ["local_lit = local_lit * ", "local_lit *= "] {
+        let mut rest = 0;
+        while let Some(at) = src[rest..].find(prefix) {
+            let begin = rest + at + prefix.len();
+            let end = begin + src[begin..].find(';').expect("local light attenuation");
+            src.insert(end, ')');
+            src.insert_str(begin, "cl_gain(");
+            rest = end + "cl_gain()".len() + 1;
+        }
+    }
+    let start = src.find("fn rtg_pack(").expect("G-buffer export");
+    let at = start
+        + src[start..]
+            .find("    return out;")
+            .expect("G-buffer return");
+    src.insert_str(at, &format!("    cl_export(out.n, {class}u);\n"));
+    src.push('\n');
+    src.push_str(include_str!("clustered.wgsl"));
+    src
+}
+
+pub(crate) fn composite(source: String) -> String {
+    let marker = "let d = textureLoad(rc_depth, p, 0);";
+    assert_eq!(source.matches(marker).count(), 1);
+    source.replacen(marker, r#"let d = textureLoad(rc_depth, p, 0);
+    if (rc_counts.mode != 0u && (p.x & 1) == 0 && (p.y & 1) == 0) {
+        for (var i = 0u; i < rc_counts.probes[0]; i++) {
+            let uv_cl = bitcast<vec2f>(vec2u(rc_counts.probes[2u*i+1u], rc_counts.probes[2u*i+2u]));
+            let hp = min(vec2i(floor(uv_cl * dims + vec2f(0.5))) / 2, max(vec2i(dims) / 2 - vec2i(1), vec2i(0)));
+            if (any(2 * hp != p)) { continue; }
+            let off = 11u * i;
+            let n_cl = vec3u(round(gn.xyz * 1023.));
+            atomicStore(&rc_counts.samples[off], u32(round(gn.a * 3.)));
+            atomicStore(&rc_counts.samples[off+1u], u32(p.y) * u32(dims.x) + u32(p.x));
+            atomicStore(&rc_counts.samples[off+2u], bitcast<u32>(d));
+            atomicStore(&rc_counts.samples[off+3u], n_cl.x | (n_cl.y << 10u) | (n_cl.z << 20u));
+            let response_cl = textureLoad(rc_gb_b, p, 0);
+            for (var j = 0u; j < 4u; j++) {
+                atomicStore(&rc_counts.samples[off+4u+j], bitcast<u32>(response_cl[j]));
+            }
+        }
+    }"#, 1)
+}
+
+fn probe_xy(uv: [f32; 2], size: [u32; 2]) -> [u32; 2] {
+    [0, 1].map(|j| {
+        2 * (((uv[j] * size[j] as f32).round() as u32 / 2).min((size[j] / 2).saturating_sub(1)))
+    })
+}
+
+fn controls(uv: &[[f32; 2]], size: [u32; 2], frame: u64) -> Vec<u32> {
+    let mut words = vec![0; BYTES as usize / 4];
+    words[..3].copy_from_slice(&[uv.len() as u32, frame as u32, (frame >> 32) as u32]);
+    for (tap, &coord) in words[3..].chunks_exact_mut(TAP).zip(uv) {
+        tap[..2].copy_from_slice(&probe_xy(coord, size));
+    }
+    words
+}
+
+impl crate::Renderer {
+    /// Arm only the final draw of a fixed reference still. The ordinary
+    /// sample map and the final composite transfer belong to that same draw.
+    pub fn prepare_clustered_light_candidate(&self, ctx: &crate::GpuContext, size: [u32; 2]) {
+        let Some(samples) = self.light_samples.get() else {
+            return;
+        };
+        let Some(issue) = &samples.clustered_issue else {
+            return;
+        };
+        let arm = || -> Result<(), &'static str> {
+            let buffer = self.look.lamp_receivers.as_ref().ok_or(
+                self.look
+                    .lamp_receivers_unavailable
+                    .unwrap_or("no_clustered_binding"),
+            )?;
+            if !supported_view() {
+                return Err("read_only_texture_feedback");
+            }
+            let composite = self.rt_composite.as_ref().ok_or("no_composite")?;
+            if composite.restir_di
+                || composite.pt_restir_di
+                || !composite.gi
+                || composite.compact_ab
+            {
+                return Err("unsupported_reference_layout");
+            }
+            let counts = composite
+                .receiver_counts
+                .as_ref()
+                .ok_or("no_composite_binding")?;
+            let frame = crate::scene_light::recorded_frame()
+                .and_then(|n| n.checked_add(1))
+                .ok_or("no_scene_frame")?;
+            let words = controls(&samples.uv, size, frame);
+            ctx.queue
+                .write_buffer(buffer, 0, bytemuck::cast_slice(&words));
+            counts.arm_with_clustered(frame, &samples.buffer, &samples.uv, Some(buffer.clone()));
+            Ok(())
+        };
+        *issue.lock().unwrap() = arm().err();
+    }
+}
+
+pub(super) fn decode(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2]) -> Result<Value> {
+    ensure!(
+        bytes.len() == READBACK as usize && size.iter().all(|&n| n > 0),
+        "clustered sample extent"
+    );
+    let words = bytemuck::pod_collect_to_vec::<_, u32>(bytes);
+    let (draw, saved) = words.split_at(BYTES as usize / 4);
+    if saved[0] == 0 {
+        return Ok(
+            json!({"state":"unavailable","scene_frame":frame,"reason":"no_saved_composite"}),
+        );
+    }
+    ensure!(
+        matches!(saved[0], 1 | 2)
+            && draw[0] as usize == uv.len()
+            && draw[1..3] == saved[1..3]
+            && draw[1] == frame as u32
+            && draw[2] == (frame >> 32) as u32,
+        "stale clustered frame"
+    );
+    let mut samples = Vec::new();
+    for (i, &coord) in uv.iter().enumerate() {
+        let tap = &draw[3 + i * TAP..][..TAP];
+        let winner = &saved[receiver_counts::SAMPLES + 11 * i..][..11];
+        let xy = probe_xy(coord, size);
+        ensure!(tap[..2] == xy, "wrong clustered tap");
+        let seen = tap[2] as usize;
+        let mut sample = json!({"full_xy":xy, "candidates":seen});
+        if winner[0] != 0 {
+            ensure!(
+                winner[1] == xy[1] * size[0] + xy[0] && (1..=3).contains(&winner[0]),
+                "wrong clustered winner"
+            );
+        }
+        let mut candidates = tap[3..]
+            .chunks_exact(8)
+            .take(seen)
+            .filter(|row| row[0] == winner[2] && row[7] == winner[3]);
+        let first = candidates.next();
+        let state = match winner[0] {
+            0 => "no_composite_sample",
+            1 => "unsupported_people",
+            3 => "glass_excluded",
+            _ if seen > LIMIT => "candidate_overflow",
+            _ if first.is_none() => "no_matching_fragment",
+            _ if candidates.next().is_some() => "ambiguous_fragment",
+            _ => {
+                let row = first.unwrap();
+                let class = match row[1] {
+                    1 => "opaque",
+                    2 => "props",
+                    3 => "vehicles",
+                    _ => anyhow::bail!("unknown clustered class"),
+                };
+                let scale = f32::from_bits(row[3]);
+                let rgb = [4, 5, 6].map(|k| f32::from_bits(row[k]));
+                let contribution = rgb.map(|v| v * scale);
+                let depth = f32::from_bits(row[0]);
+                let response = [4, 5, 6, 7].map(|k| f32::from_bits(winner[k]));
+                ensure!(
+                    (0.0..=1.0).contains(&depth)
+                        && scale.is_finite()
+                        && scale >= 0.
+                        && rgb
+                            .iter()
+                            .chain(&contribution)
+                            .chain(&response)
+                            .all(|v| v.is_finite() && *v >= 0.)
+                        && (row[2] > 0 || rgb == [0.; 3]),
+                    "invalid clustered contribution"
+                );
+                sample["class"] = class.into();
+                sample["depth"] = depth.into();
+                sample["normal_rgb10"] = row[7].into();
+                sample["response"] = json!(response);
+                sample["terms"] = row[2].into();
+                sample["diffuse_rgb"] = json!(rgb);
+                sample["gain"] = scale.into();
+                sample["contribution_rgb"] = json!(contribution);
+                if row[2] == 0 {
+                    "no_supported_term"
+                } else if contribution.iter().any(|v| *v > 0.) {
+                    "accepted_lit"
+                } else {
+                    "accepted_dark"
+                }
+            }
+        };
+        sample["state"] = state.into();
+        samples.push(sample);
+    }
+    Ok(
+        json!({"state":"recorded","scene_frame":frame,"size":size,"capacity":LIMIT,
+        "samples":samples,"scope":"Sparse clustered diffuse from supported sky lamps, with local caps and the receiver base gain. Depth and normal matched to the saved composite. Excludes specular, pools, rare surface overrides, independent actor lamps, and any later processing. No frame sum."}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet() -> Vec<u32> {
+        let mut values = controls(&[[0.5, 0.5]], [10, 10], 72);
+        values.resize(READBACK as usize / 4, 0);
+        let (draw, saved) = values.split_at_mut(BYTES as usize / 4);
+        // The hidden candidate is brighter, appears first and has the same normal.
+        draw[5] = 2;
+        draw[6..14].copy_from_slice(&[
+            0.3f32.to_bits(),
+            1,
+            1,
+            1f32.to_bits(),
+            9f32.to_bits(),
+            0,
+            0,
+            77,
+        ]);
+        draw[14..22].copy_from_slice(&[
+            0.6f32.to_bits(),
+            2,
+            1,
+            0.5f32.to_bits(),
+            2f32.to_bits(),
+            0,
+            0,
+            77,
+        ]);
+        saved[..3].copy_from_slice(&[2, 72, 0]);
+        saved[receiver_counts::SAMPLES..][..8].copy_from_slice(&[
+            2,
+            44,
+            0.6f32.to_bits(),
+            77,
+            1f32.to_bits(),
+            0,
+            0,
+            0,
+        ]);
+        values
+    }
+
+    fn read(values: &[u32]) -> Result<Value> {
+        decode(bytemuck::cast_slice(values), 72, &[[0.5, 0.5]], [10, 10])
+    }
+
+    #[test]
+    fn clustered_reference_uses_only_the_winning_fragment() {
+        let mut values = packet();
+        let tap = &read(&values).unwrap()["samples"][0];
+        assert_eq!(tap["state"], "accepted_lit");
+        assert_eq!(tap["full_xy"], json!([4, 4]));
+        assert_eq!(tap["class"], "props");
+        assert_eq!(tap["contribution_rgb"], json!([1., 0., 0.]));
+        values[14] = 0.1f32.to_bits();
+        assert_eq!(
+            read(&values).unwrap()["samples"][0]["state"],
+            "no_matching_fragment"
+        );
+        values[14] = 0.6f32.to_bits();
+        values[6] = values[14];
+        assert_eq!(
+            read(&values).unwrap()["samples"][0]["state"],
+            "ambiguous_fragment"
+        );
+        values[5] = LIMIT as u32 + 1;
+        assert_eq!(
+            read(&values).unwrap()["samples"][0]["state"],
+            "candidate_overflow"
+        );
+    }
+
+    #[test]
+    fn clustered_reference_rejects_old_frames_and_reports_unobserved_receivers() {
+        let base = BYTES as usize / 4;
+        let winner = base + receiver_counts::SAMPLES;
+        for (offset, bad) in [
+            (1, 71),
+            (base + 1, 73),
+            (3, 5),
+            (winner + 1, 45),
+            (18, f32::NAN.to_bits()),
+            (16, 0),
+        ] {
+            let mut values = packet();
+            values[offset] = bad;
+            assert!(read(&values).is_err(), "accepted invalid word {offset}");
+        }
+        for (tag, state) in [
+            (0, "no_composite_sample"),
+            (1, "unsupported_people"),
+            (3, "glass_excluded"),
+        ] {
+            let mut values = packet();
+            values[winner] = tag;
+            let tap = &read(&values).unwrap()["samples"][0];
+            assert_eq!(tap["state"], state);
+            assert!(tap.get("contribution_rgb").is_none());
+        }
+    }
+
+    #[test]
+    fn clustered_reference_validates_the_real_receiver_variants() {
+        use crate::{agents, look, props};
+        for base in [look::ShaderFeatures::NONE, look::ShaderFeatures::ALL] {
+            let features = look::ShaderFeatures {
+                rt_gi: true,
+                rt_reflect: true,
+                rt_shadows: true,
+                restir_di: false,
+                path_trace: false,
+                pt_restir_di: false,
+                ..base
+            };
+            look::with_shader_features(features, || {
+                let city = look::city_shader_source();
+                let objects = props::prop_receiver_source(&props::prop_draw_source_split(
+                    &props::pr_types_src(),
+                    true,
+                ));
+                let cars = agents::opaque_receiver_source(
+                    &agents::physical_materials_test_source(),
+                    "AgOut",
+                    "ag_shade(in)",
+                );
+                for (class, raw) in [(1, city), (2, objects), (3, cars)] {
+                    let source = instrument(raw, class);
+                    let module = wgpu::naga::front::wgsl::parse_str(&source).unwrap();
+                    let info = wgpu::naga::valid::Validator::new(
+                        wgpu::naga::valid::ValidationFlags::all(),
+                        wgpu::naga::valid::Capabilities::all(),
+                    )
+                    .validate(&module)
+                    .unwrap();
+                    let (buffer, _) = module
+                        .global_variables
+                        .iter()
+                        .find(|(_, v)| {
+                            v.binding.is_some_and(|b| {
+                                b.group == 1 && b.binding == lamp_receivers::DRAW_BINDING
+                            })
+                        })
+                        .expect("clustered draw binding");
+                    let entry = module
+                        .entry_points
+                        .iter()
+                        .position(|e| e.name == "fs_rtg")
+                        .unwrap();
+                    assert!(info.get_entry_point(entry)[buffer].intersects(
+                        wgpu::naga::valid::GlobalUse::WRITE | wgpu::naga::valid::GlobalUse::ATOMIC
+                    ));
+                }
+            });
+        }
+    }
+}

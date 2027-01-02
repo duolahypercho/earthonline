@@ -1669,6 +1669,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
     if (dom_e > select(0.02, 0., SF_SOURCE_LIGHTING) && !is_thin_glass_loc) {
         let sh_int = sky_interior_shadow(world, n, dom_l, dom_dist, rough);
         out = out + int_out * mix(1.0, sh_int, 0.78);
+        // cl:proof if (cl_inside) { cl_base += cl_interior * mix(1.0, sh_int, 0.78); }
 // sf:INTERIOR_PBR+
         if (LK_INTERIOR_PBR && sm_coat > 0.001) {
             sm_coat_lights = sm_coat_lights * mix(1.0, sh_int, 0.65);
@@ -1680,6 +1681,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES+
     } else if (dom_e > 0.0) {
         out = out + int_out;
+        // cl:proof if (cl_inside) { cl_base += cl_interior; }
     }
 // sf:end
 // sf:PT_RESTIR_DI+
@@ -1703,6 +1705,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
     }
     if (EO_LIGHT_ENV_ACTIVE) {
         out = out * EO_LIGHT_LOCAL_GAIN;
+        // cl:proof if (cl_inside) { cl_scale *= EO_LIGHT_LOCAL_GAIN; }
         sky_coat_lights = sky_coat_lights * (EO_LIGHT_LOCAL_GAIN * EO_SURFACE_SPEC_GAIN);
 // sf:HOUSE_CYCLES_PBR+
         hc_coat_lights = hc_coat_lights * (EO_LIGHT_LOCAL_GAIN * EO_SURFACE_SPEC_GAIN);

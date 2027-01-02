@@ -33,7 +33,8 @@ fn unsupported(limits: &wgpu::Limits, fragment: bool) -> Option<&'static str> {
 }
 
 pub(crate) fn allocate(ctx: &crate::GpuContext) -> Result<Option<Buffer>, &'static str> {
-    if !requested() {
+    let clustered = super::clustered::requested();
+    if !requested() && !clustered {
         return Ok(None);
     }
     let fragment = ctx
@@ -44,9 +45,14 @@ pub(crate) fn allocate(ctx: &crate::GpuContext) -> Result<Option<Buffer>, &'stat
     if let Some(reason) = unsupported(&ctx.device.limits(), fragment) {
         return Err(reason);
     }
+    let size = if clustered { super::clustered::BYTES } else { BYTES };
+    if size > ctx.device.limits().max_storage_buffer_binding_size as u64 || size > ctx.device.limits().max_buffer_size {
+        return Err("lamp_receiver_buffer_limits");
+    }
+    super::clustered::BOUND.store(clustered, std::sync::atomic::Ordering::Release);
     Ok(Some(ctx.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("editor lamp receivers"),
-        size: BYTES,
+        label: Some("lamp receiver samples"),
+        size,
         mapped_at_creation: false,
         usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
     })))
@@ -177,7 +183,7 @@ fn add_probe(mut src: String, lane: u32) -> String {
 }
 
 pub(crate) fn fog(src: String, enabled: bool) -> String {
-    if !enabled {
+    if !enabled || super::clustered::bound() {
         return src;
     }
     let src = src.replace("let space = lf_room(p);", "lr_visit(p); let space = lf_room(p);")
@@ -191,7 +197,7 @@ const TRACK: &str = "lr_slot = sky_clusters[cl.x + k]; let li = sky_lights[lr_sl
 
 pub(crate) fn people(src: String, enabled: bool) -> String {
     let test = "iv_receives_lamp(receiver, li.pos, is_int_tube)";
-    if !enabled || !src.contains(test) {
+    if !enabled || super::clustered::bound() || !src.contains(test) {
         return src;
     }
     let src = src
@@ -212,7 +218,7 @@ pub(crate) fn people(src: String, enabled: bool) -> String {
 }
 
 pub(crate) fn hero(src: String, enabled: bool, strands: bool) -> String {
-    if !enabled {
+    if !enabled || super::clustered::bound() {
         return src;
     }
     let test = "iv_receives_lamp(hero_lamp_receiver, li.pos, is_int_tube)";

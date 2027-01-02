@@ -303,6 +303,9 @@ pub(crate) fn receiver_source_with_lamps(src: &str, input: &str, shade: &str, cl
     if f.restir_di && !f.pt_restir_di && f.rt_shadows && crate::restir_di::evidence::enabled() {
         src = receiver_counts::tag_receiver(src, clustered);
     }
+    if crate::light_samples::clustered::supported_view() && (clustered || input == "AgOut") {
+        src = crate::light_samples::clustered::instrument(src, if clustered { 2 } else { 3 });
+    }
     finish_receiver(src)
 }
 
@@ -708,7 +711,9 @@ impl RtComposite {
         if restir_di {
             bgl_entries.push(f(17, tex));
         }
-        let receiver_counts = if restir_di && !pt_restir_di && crate::restir_di::evidence::enabled() {
+        let reference = !restir_di && !pt_restir_di && gi && !compact_ab
+            && crate::light_samples::clustered::supported_view();
+        let receiver_counts = if reference || (restir_di && !pt_restir_di && crate::restir_di::evidence::enabled()) {
             receiver_counts::Counts::new(device)
         } else { None };
         if receiver_counts.is_some() {
@@ -747,6 +752,9 @@ impl RtComposite {
         let mut source = crate::shade_fix::with_enabled(shade_fix, shader_source);
         if receiver_counts.is_some() {
             source = receiver_counts::instrument(source);
+            if reference {
+                source = crate::light_samples::clustered::composite(source);
+            }
         }
         // (`--drop-replaced-light`) not where A is compact: it has no sign
         let kept_source = (crate::city_bins::old_light::requested() && !sf.path_trace && !compact_ab && !rc_compact)
@@ -1404,7 +1412,7 @@ impl RtComposite {
             end_of_pass_write_index: Some(b + lighting::Q_RT_COMPOSITE + 1),
         });
         st.replacing = debug.0 > 0 || debug.1 > 0 || debug.2 > 0 || rc_dbg_active > 0;
-        let observation = self.receiver_counts.as_ref().filter(|_| restir_active && !st.replacing)
+        let observation = self.receiver_counts.as_ref().filter(|_| (restir_active || !self.restir_di) && !st.replacing)
             .and_then(|c| c.begin(&self.queue, self.shadows).map(|dst| (c, dst)));
         let kept_view = st.kept.as_ref().filter(|_| st.kept_on).map(|k| &k.1);
         let kept = self.kept.as_ref().zip(kept_view);

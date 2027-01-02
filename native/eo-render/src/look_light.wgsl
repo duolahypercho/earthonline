@@ -4674,6 +4674,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     sky_rdi_diffuse = !rdi_skip;
 // sf:end
     // CAR_DI_COVERAGE
+    // cl:proof cl_inside = cl_index != 0u; cl_base = vec3f(0.); cl_interior = vec3f(0.); cl_terms = 0u; cl_scale = 1.;
 // sf:INTERIOR_VOLUMES+
     var loc_diff = diffuse;
     if (glass && ((m.flags & F_THIN_GLASS) != 0u || iv_clear_glass)) {
@@ -4693,6 +4694,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:PT_RESTIR_DI+
     sky_restir_direct_scale = 1.0;
 // sf:end
+    // cl:proof cl_inside = false;
 // sf:SUPERMARKET+
     sky_loc_ng = vec3<f32>(0.0);
     if (!SF_AAA_BRDF) {
