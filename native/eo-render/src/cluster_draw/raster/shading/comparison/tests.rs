@@ -106,7 +106,12 @@ fn comparison_fixture(binned: bool) {
         (false, true, false, 0),
         (false, false, false, 0),
     ];
-    for (inject, extended, stale, fault) in bin_faults.chain(cases) {
+    // Exercise a mapped draw immediately before the final legacy clear.
+    let draws = bin_faults.chain(cases).flat_map(|case| {
+        let mapped = case == (false, true, false, 0);
+        std::iter::once((case, false)).chain(mapped.then_some((case, true)))
+    });
+    for ((inject, extended, stale, fault), mapped) in draws {
         let mut pixels = full;
         let mut reference = full;
         let mut keys = [[5u32, 77]; 12];
@@ -129,6 +134,11 @@ fn comparison_fixture(binned: bool) {
             if stale {
                 stamps[20] ^= 0x20000000; // wrong path
                 stamps[21] ^= 1; // wrong face
+            } else if mapped {
+                stamps[2] = (7 << 2) | 3;
+                stamps[20] |= 1 << 25; // retained map returned
+                stamps[21] |= 3 << 25; // tiny fallback with a mismatch
+                stamps[25] |= 2 << 25; // retained fallback
             } else {
                 stamps[2] = 1;
                 stamps[20] |= 0x10000000; // retained, consumed
@@ -237,6 +247,15 @@ fn comparison_fixture(binned: bool) {
         let bytes = crate::read_mapped(&ctx, &stage).unwrap();
         let w: &[u32] = bytemuck::cast_slice(&bytes);
         assert_eq!(&w[0..3], &[12, 1, u32::from(inject)]);
+        // The UV0 suffix follows, and never replaces, the invalid bin witness.
+        if mapped {
+            assert_eq!(
+                &w[128..],
+                &[1, 7, 1, 0, 0, u32::from(binned), 0, 0, 2, 1, 1, 0]
+            );
+        } else {
+            assert_eq!(&w[128..], &[0; 12]);
+        }
         if fault != 0 {
             assert_eq!(w[73], 1);
             assert_eq!(&w[108..110], &[fault, 10]);
@@ -268,7 +287,7 @@ fn comparison_fixture(binned: bool) {
                 (1, 6, 2, 0) | (4, 5, 0, 256)
             ));
         } else {
-            assert_eq!(&w[108..], &[0; 20]);
+            assert_eq!(&w[108..128], &[0; 20]);
         }
         assert_eq!(&w[19..22], &[1, 1, 1]);
         assert_eq!(w[23], 1);
@@ -293,7 +312,9 @@ fn comparison_fixture(binned: bool) {
         } else {
             assert_eq!(&w[32..72], &[0; 40]);
         }
-        if extended && !stale {
+        if mapped {
+            assert_eq!(&w[96..108], &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        } else if extended && !stale {
             assert_eq!(
                 &w[96..108],
                 &[1, 2, 0, 0, 2 * u32::from(binned), 0, 0, 1, 0, 1, 0, 0]
