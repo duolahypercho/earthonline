@@ -209,13 +209,11 @@ def selections(doc, row, owners, history):
     return pages, draws
 
 
-def opaque_commands(row, models, ordinary):
-    """Only commands in the copied, actually submitted prefix can name a part."""
-    receipt = (row.get("tracked_models") or {}).get("opaque_draws")
+def issued_commands(receipt):
+    """Validate the actual submitted prefix shared by model and plant watches."""
     if receipt is None:
         return "missing", {}
     status = receipt["status"]
-    require(not ordinary or receipt.get("camera_origins") is None, "camera bank on ordinary control")
     if status in ("ambiguous", "not_issued"):
         require(not receipt.get("commands") and not receipt.get("lists"), "unissued opaque commands")
         return status, {}
@@ -230,8 +228,6 @@ def opaque_commands(row, models, ordinary):
         complete &= min(bound, n) <= copied
     require(lanes and status == ("measured" if complete else "copy_budget"),
             "opaque command coverage disagrees with its copied prefix")
-    registered = {p["scene_id"]: (m["upload"], p) for m in models.values()
-                  if m.get("upload") for p in m["upload"]["parts"]}
     slots, commands = set(), {}
     for command in receipt["commands"]:
         word, slot, obj, n, instances, first, vertex = (
@@ -240,8 +236,23 @@ def opaque_commands(row, models, ordinary):
         require(all(count(v) and v < 2**32 for v in (word, slot, obj, n, instances, first, vertex))
                 and word in lanes and slot < lanes[word] and (word, slot) not in slots
                 and instances == 1 and n % 3 == 0 and first + n < 2**32 and vertex < 2**31
-                and obj not in commands, "invalid, duplicate or unsubmitted opaque model command")
+                and obj not in commands, "invalid, duplicate or unsubmitted opaque command")
         slots.add((word, slot))
+        commands[obj] = command
+    return status, commands
+
+
+def opaque_commands(row, models, ordinary):
+    """Only commands in the copied, actually submitted prefix can name a part."""
+    receipt = (row.get("tracked_models") or {}).get("opaque_draws")
+    require(not ordinary or receipt is None or receipt.get("camera_origins") is None,
+            "camera bank on ordinary control")
+    status, issued = issued_commands(receipt)
+    registered = {p["scene_id"]: (m["upload"], p) for m in models.values()
+                  if m.get("upload") for p in m["upload"]["parts"]}
+    commands = {}
+    for obj, command in issued.items():
+        n, first, vertex = (command[k] for k in ("index_count", "first_index", "base_vertex"))
         if obj not in registered:
             # The observer can still see an issued command when the corresponding
             # placement lacks a valid upload signature. It cannot be credited.
@@ -255,7 +266,7 @@ def opaque_commands(row, models, ordinary):
             require(n == p["index_count"] and first == p["first_index"],
                     "ordinary command differs from resident model part")
         commands[obj] = command
-    return status, commands if complete else {}
+    return status, commands if status == "measured" else {}
 
 
 def camera_commands(row, owners, current, commands):
