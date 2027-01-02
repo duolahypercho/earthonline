@@ -55,11 +55,14 @@ def fixture(root, active):
     (root / "result.log").write_text("ready\n")
     doc = json.loads((root / "fixed.json").read_bytes())
     doc["command_line"][-2:-2] = args + [str(layer)]
+    doc["agents"] = dict(on=True, ready=True, sync_capture=True, feed_late_steps=0, pose_digest="b"*16)
     doc["settle_at_start"] = dict(settled=True, uploads_pending=0, stale_left=0, kit_packs=[], street_packs=[],
         kit_deferred=0, street_deferred=0, lock=dict(locked=True, flushed=True, stable_rounds=8, rounds=10,
         stable_rounds_needed=8, pack_digest="0123456789abcdef"))
     for n, frame in enumerate(doc["frames"]):
         serial = frame["sim_frame"] + 65
+        frame["agent_pose"] = dict(state="submitted", count=1, feed_current=True,
+                                   sim_time_s=frame["sun_sim_time_s"], sha256=check.sun.clip.digest(bytes([n])*64))
         plants = [plant(i, n, active) for i in (0, 1)]
         fb = dict(source_shading_active=True, state="measured", consumed_serial=serial,
                   submitted_serial=serial, retired_through=0, source_serial=serial)
@@ -115,9 +118,16 @@ class PlantPair(unittest.TestCase):
         self.assertEqual(result["state"], "observed")
         clip = result["clips"]["fixed"]
         self.assertEqual(clip["masked_samples"], 27)
+        self.assertEqual(clip["capture_lock"]["agent_poses"]["matched_draws"], len(clip["frames"]))
         for frame in clip["frames"]:
             self.assertEqual(frame["issued_rows"], [15])
             self.assertEqual((frame["clustered_indices"], frame["ordinary_indices"]), (6, 12))
+
+    def test_locked_plant_pair_requires_the_same_submitted_agent_pose(self):
+        self.reject(lambda f: f.pop("agent_pose"))
+        self.reject(lambda f: f["agent_pose"].update(feed_current=False), both=True)
+        self.reject(lambda f: f["agent_pose"].update(sim_time_s=0), both=True)
+        self.reject(lambda f: f["agent_pose"].update(sha256="e"*64), arm=1)
 
     def test_missing_motion_or_wrong_scoped_identity(self):
         for mutation in (dict(scope="asset/" + ASSET), dict(enabled=False), dict(root=[1, 0, -1]),
