@@ -438,6 +438,7 @@ var<private> pbr_scatter: vec4f;
 @group(0) @binding(6) var kit_sampler: sampler;
 "#,
     );
+    src.push_str(crate::wgsl!("gltf_uv_pair.wgsl"));
     src.push_str(crate::wgsl!("gltf_maps.wgsl"));
     src.push_str(
         r#"

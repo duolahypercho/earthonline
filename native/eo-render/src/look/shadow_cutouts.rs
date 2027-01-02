@@ -8,6 +8,7 @@ pub(crate) struct Maps<'a> {
     pub albedo: &'a wgpu::Texture,
     pub sampler: &'a wgpu::Sampler,
     pub layers: Vec<u32>,
+    pub uv_pairs: u32,
 }
 
 pub(crate) fn layers(materials: &[GpuMaterial], capacity: u32) -> Vec<u32> {
@@ -131,7 +132,7 @@ impl super::LookGpu {
             Some("camera cutouts unavailable")
         } else if self.shadow_cutout_layers.is_empty() {
             Some("no opaque UV0 mask layers")
-        } else if !self.sun_shadow_active() {
+        } else if !self.shadows_on() || !self.sun_shadow_active() {
             Some("sun shadows inactive")
         } else {
             None
@@ -216,12 +217,22 @@ mod tests {
                 },
             ]),
         );
+        let mut face = material(0, F_UV0_MAPS | F_ALPHA_MASK);
+        face.emissive[3] = -2.;
+        let rows = [
+            face,
+            material(0, F_ALPHA_MASK),
+            material(-2, 0),
+            material(-1, 0),
+        ];
+        // The last column of one row and first column of the next straddle
+        // the material tail. UV1 is mirrored so reading it reverses the test.
+        let mut pairs = [[0.; 4]; 5];
+        pairs[3] = [0., 0.5, 1., 0.5];
+        pairs[4] = [1., 0.5, 0., 0.5];
         let materials = buffer(
             wgpu::BufferUsages::STORAGE,
-            bytemuck::cast_slice(&[
-                material(0, F_UV0_MAPS | F_ALPHA_MASK),
-                material(0, F_ALPHA_MASK),
-            ]),
+            &crate::material_bytes(&rows, &pairs),
         );
         let map_size = wgpu::Extent3d {
             width: 2,
@@ -239,13 +250,25 @@ mod tests {
             albedo: &albedo,
             sampler: &sampler,
             layers: vec![0],
+            uv_pairs: pairs.len() as u32,
         };
         let verts = [[-1., -1.], [1., -1.], [-1., 1.], [1., 1.]].map(|[x, y]| Vertex {
             pos: [x, y, 0.5],
             normal: 0,
             color: crate::authored::pack_uv0_f16([0.5 * (1. + x), 0.5]),
         });
-        let vb = buffer(wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&verts));
+        let paired = verts.map(|v| Vertex {
+            color: 0x7c00_0000 | if v.pos[0] < 0. { 3 } else { 4 },
+            ..v
+        });
+        let missing = verts.map(|v| Vertex {
+            color: 0x7c00_0005,
+            ..v
+        });
+        let vb = buffer(
+            wgpu::BufferUsages::VERTEX,
+            bytemuck::cast_slice(&[verts, paired, missing]),
+        );
         let ib = buffer(
             wgpu::BufferUsages::INDEX,
             bytemuck::cast_slice(&[0u32, 1, 2, 2, 1, 3]),
@@ -278,7 +301,7 @@ mod tests {
                 d,
                 &layout,
                 std::mem::size_of::<Vertex>() as u64,
-                enabled,
+                enabled.then_some(masks.uv_pairs),
             );
             for (index, pipeline) in pipelines.iter().enumerate() {
                 // Upload into the same resident texture without rebinding. Swap
@@ -315,10 +338,11 @@ mod tests {
                     pass.set_bind_group(0, &bg, &[0]);
                     pass.set_vertex_buffer(0, vb.slice(..));
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.set_scissor_rect(0, 0, 128, 2);
-                    pass.draw_indexed(0..6, 0, 0..1);
-                    pass.set_scissor_rect(0, 2, 128, 2);
-                    pass.draw_indexed(0..6, 0, 1..2);
+                    // Direct UV0, glass transmittance, UV pair, invalid ID.
+                    for (row, base, instance) in [(0, 0, 0), (1, 0, 1), (2, 4, 0), (3, 8, 0)] {
+                        pass.set_scissor_rect(0, row, 128, 1);
+                        pass.draw_indexed(0..6, base, instance..instance + 1);
+                    }
                 }
                 enc.copy_texture_to_buffer(
                     wgpu::TexelCopyTextureInfo {
@@ -340,7 +364,7 @@ mod tests {
                 assert_eq!(pixels.len(), 1024);
                 for (i, pixel) in pixels.chunks_exact(2).enumerate() {
                     let z = u16::from_le_bytes([pixel[0], pixel[1]]);
-                    if enabled && i < 256 && (i % 128) / 64 == index {
+                    if enabled && (i / 128) % 2 == 0 && (i % 128) / 64 == index {
                         assert_eq!(z, u16::MAX, "hole at {i}");
                     } else {
                         assert!((32767..=32768).contains(&z), "solid at {i} was {z}");

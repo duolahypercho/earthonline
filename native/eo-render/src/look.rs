@@ -2220,6 +2220,7 @@ pub struct LookGpu {
     depth_pipeline_sloped: wgpu::RenderPipeline,
     depth_bg: wgpu::BindGroup,
     shadow_cutout_layers: Vec<u32>,
+    shadow_uv_pairs: Option<u32>,
     pub(crate) sky_pipeline: wgpu::RenderPipeline,
     sky_bg: wgpu::BindGroup,
     pub(crate) post_pipeline: wgpu::RenderPipeline,
@@ -6265,6 +6266,7 @@ fn props_base(virtual_textures: bool) -> String {
         crate::light_shadow::use_wgsl(shader_features().light_shadows()),
         crate::cc0::wgsl_constants(crate::cc0::scoring_pitch_m()),
     ) + if shader_features().pbr.materials() { crate::wgsl!("pbr_glass.wgsl") } else { "" }
+        + if shader_features().pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_uv_pair.wgsl") } else { "" }
         + if shader_features().pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_maps.wgsl") } else { "" }
         + if shader_features().pbr.has(crate::brdf::PbrFeatures::MAPS) && crate::pbr_pipeline::material_parallax() { crate::wgsl!("gltf_parallax.wgsl") } else { "" }
         + &crate::garage_lights::consts_wgsl(); // (`--garage-lights`) the constants sky_light.wgsl's garage blocks read (the city's come with the rooms')
@@ -6562,6 +6564,7 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
         crate::shader_src::live_wgsl!("facade_age.wgsl"),             // facade
         crate::facade::facade_constants_wgsl()        // facade
     ) + if f.pbr.materials() { crate::wgsl!("pbr_glass.wgsl") } else { "" }
+        + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_uv_pair.wgsl") } else { "" }
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_maps.wgsl") } else { "" }
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) && crate::pbr_pipeline::material_parallax() { crate::wgsl!("gltf_parallax.wgsl") } else { "" }
         + "\n" + &crate::rooms::wgsl_constants() + &crate::true_sources_rooms::rooms(crate::far_wear::rooms_wgsl(crate::shader_src::live_wgsl!("rooms.wgsl")).into())
@@ -6790,13 +6793,14 @@ fn shadow_cull_source(model_lods: bool, views: bool) -> String {
 /// The sun casters' depth pipelines (plain, slope bias) over `layout`, from the sources in force.
 pub(crate) mod shadow_cutouts;
 
-fn shadow_depth_make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, vertex_stride: u64, masks: bool) -> [wgpu::RenderPipeline; 2] {
+fn shadow_depth_make(device: &wgpu::Device, layout: &wgpu::PipelineLayout, vertex_stride: u64, uv_pairs: Option<u32>) -> [wgpu::RenderPipeline; 2] {
+    let masks = uv_pairs.is_some();
     let depth_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("look_shadow_draw.wgsl"),
-        source: wgpu::ShaderSource::Wgsl(if masks {
-            format!("{}\nconst SUN_MASK_BITS: u32 = {}u;\nconst SUN_BLEND_BIT: u32 = {}u;\n{}",
+        source: wgpu::ShaderSource::Wgsl(if let Some(pairs) = uv_pairs {
+            format!("{}\nconst SUN_MASK_BITS: u32 = {}u;\nconst SUN_BLEND_BIT: u32 = {}u;\nconst SUN_UV_PAIRS: u32 = {pairs}u;\n{}\n{}",
                 crate::wgsl!("look_shadow_draw.wgsl"), crate::authored::F_UV0_MAPS | crate::authored::F_ALPHA_MASK,
-                crate::authored::F_BLEND, crate::wgsl!("look_shadow_mask.wgsl")).into()
+                crate::authored::F_BLEND, crate::wgsl!("look_shadow_mask.wgsl"), crate::wgsl!("gltf_uv_pair.wgsl")).into()
         } else {
             crate::wgsl!("look_shadow_draw.wgsl").into()
         }),
@@ -6884,7 +6888,7 @@ impl LookGpu {
                 shadow_depth: {
                     let bgl = self.depth_pipeline.get_bind_group_layout(0);
                     let l = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-depth-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
-                    shadow_depth_make(device, &l, std::mem::size_of::<crate::scene::Vertex>() as u64, !self.shadow_cutout_layers.is_empty())
+                    shadow_depth_make(device, &l, std::mem::size_of::<crate::scene::Vertex>() as u64, self.shadow_uv_pairs)
                 },
             }
         })
@@ -7470,7 +7474,8 @@ impl LookGpu {
         // Shadow depth.
         let (depth_bgl, depth_bg) = shadow_cutouts::bind(device, &view_buf, init.object_buf, cutouts.as_ref());
         let depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-depth-layout"), bind_group_layouts: &[Some(&depth_bgl)], immediate_size: 0 });
-        let [depth_pipeline, depth_pipeline_sloped] = shadow_depth_make(device, &depth_layout, init.vertex_stride, cutouts.is_some());
+        let shadow_uv_pairs = cutouts.as_ref().map(|m| m.uv_pairs);
+        let [depth_pipeline, depth_pipeline_sloped] = shadow_depth_make(device, &depth_layout, init.vertex_stride, shadow_uv_pairs);
 
         // Sky (inside the city pass: same targets and sample count).
         // + the sky uniform (moon, stars).
@@ -7590,6 +7595,7 @@ impl LookGpu {
             depth_pipeline,
             depth_pipeline_sloped,
             depth_bg,
+            shadow_uv_pairs,
             shadow_cutout_layers: cutouts.map(|m| m.layers).unwrap_or_default(),
             sky_pipeline,
             sky_bg,

@@ -2431,6 +2431,7 @@ impl Renderer {
                 let ids = look::shadow_cutouts::layers(init.materials, init.kit_layers);
                 (!ids.is_empty()).then_some(look::shadow_cutouts::Maps {
                     materials: &material_buf, albedo: &albedo_tex, sampler: &sampler, layers: ids,
+                    uv_pairs: if gltf_maps.is_some() { uv_pairs.len() as u32 } else { 0 },
                 })
             } else { None },
         );

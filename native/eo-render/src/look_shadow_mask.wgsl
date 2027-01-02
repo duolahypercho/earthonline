@@ -6,9 +6,10 @@ struct SunMaterial {
     params: vec4f,
     layer: i32,
     flags: u32,
-    finish: vec2f,
+    rough_flatten: f32,
+    thin_absorption: f32,
 }
-@group(0) @binding(2) var<storage, read> sun_materials: array<SunMaterial>;
+@group(0) @binding(2) var<storage, read> materials: array<SunMaterial>;
 @group(0) @binding(3) var sun_albedo: texture_2d_array<f32>;
 @group(0) @binding(4) var sun_sampler: sampler;
 
@@ -24,10 +25,22 @@ fn shadow_mask_vs(@location(0) pos: vec3f, @location(1) packed: u32, @builtin(in
     let obj = objects[inst];
     var v = SunVertex(shadow_clip(pos, obj.copy), vec2f(0.), -1, 0.);
     let kind = obj.kind & 255u;
-    if ((kind == 4u || kind == 9u || kind == 10u) && obj.material < arrayLength(&sun_materials)) {
-        let m = sun_materials[obj.material];
+    if ((kind == 4u || kind == 9u || kind == 10u) && obj.material < arrayLength(&materials)) {
+        let m = materials[obj.material];
         if ((m.flags & SUN_MASK_BITS) == SUN_MASK_BITS && (m.flags & SUN_BLEND_BIT) == 0u && m.layer >= 0) {
-            v.uv = unpack2x16float(packed);
+            // Positive half-float infinities and NaNs encode UV0+UV1
+            // pair IDs. A missing atlas must never become a nonfinite UV.
+            if ((packed & 0xfc000000u) == 0x7c000000u) {
+                let id = packed & 0x03ffffffu;
+                let record = u32(max(0., -m.emissive.w));
+                if (id >= SUN_UV_PAIRS || record == 0u || record >= arrayLength(&materials) - 1u
+                    || materials[record].layer >= -1 || materials[record + 1u].emissive.w == 21.) {
+                    return v;
+                }
+                v.uv = pbr_uv_pair(id).xy;
+            } else {
+                v.uv = unpack2x16float(packed);
+            }
             v.layer = m.layer;
             v.cutoff = m.base.a;
         }

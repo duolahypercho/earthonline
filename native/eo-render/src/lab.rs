@@ -707,6 +707,8 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "yards.wgsl",
     "pane_weather.wgsl", // under `--pane-weather`
     "pbr_glass.wgsl",
+    "gltf_uv_pair.wgsl",
+    "look_shadow_mask.wgsl",
     "gltf_maps.wgsl",
     "gi_visible_bilinear.wgsl",
     "surf.wgsl",
