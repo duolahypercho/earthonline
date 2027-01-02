@@ -6989,7 +6989,7 @@ mod window {
             #[cfg(unix)]
             if let Some(live) = &self.live {
                 let placed = g.agents.extras.len();
-                live.append(&mut g.agents.extras, g.agents.sim_time);
+                live.append(&mut g.agents);
                 g.agents.see_placed_cars(placed);
             }
             g.agents.set_traffic_obstacle(&self.player, &self.cw);

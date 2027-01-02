@@ -94,7 +94,7 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
         &["Prefix", "Turn all on", "Turn all off", "Toggle all"],
     ),
     ("Camera", &["fov", "Reset lens"]),
-    ("Animation", &["Select", "Clip", "Phase", "Play clip"]),
+    ("Animation", &["Select", "Clip", "Phase", "Play clip", "Live pose"]),
     ("Audio", &["master", "music"]),
     ("Simulation", &["paused"]),
     (
@@ -375,6 +375,23 @@ fn cycle(i: usize, n: usize, diff: i32) -> usize {
 
 fn confirms(target: &str, key: KeyCode) -> bool {
     !is_button(target) || matches!(key, KeyCode::Enter | KeyCode::Backspace)
+}
+
+fn live_pose_label(obj: &editor::Object, status: &Value) -> &'static str {
+    if !obj.asset.starts_with("person/") { return "People only"; }
+    if !obj.live_pose { return "Off"; }
+    if obj.hidden { return "Hidden"; }
+    if status["state"] == "live" { return "On"; }
+    match status["reason"].as_str() {
+        Some("unsupported_model") => "Baked, no live rig",
+        Some("unsupported_scale") => "Baked, below 0.5x",
+        Some("live_pose_disabled") => "Baked, posing off",
+        Some("hero_renderer_unavailable") => "Baked, no renderer",
+        Some("no_character_feed") => "Baked, no feed",
+        Some("agents_unavailable") => "Agents off",
+        Some("not_selected_or_filtered") => "Baked, unselected",
+        _ => "Baked, awaiting pose",
+    }
 }
 
 fn is_button(target: &str) -> bool {
@@ -765,7 +782,7 @@ impl Session {
                     json!(!s.values["paused"].as_bool().unwrap()),
                 ),
                 "X" | "Y" | "Z" | "Yaw" | "Scale" | "Paint" | "Finish" | "Hidden" | "Clip" | "Phase"
-                | "Play clip" | "Duplicate" | "Remove" => {
+                | "Play clip" | "Live pose" | "Duplicate" | "Remove" => {
                     let (id, obj) = self.selected().context("Create an object first")?;
                     let mut o = obj.clone();
                     let mut id = id.clone();
@@ -785,6 +802,10 @@ impl Session {
                                 Some((o.phase.unwrap_or(0.) + diff as f32 * 0.05).clamp(0., 1.))
                         }
                         "Play clip" => o.phase = None,
+                        "Live pose" => {
+                            ensure!(o.asset.starts_with("person/"), "Select a person for live posing");
+                            o.live_pose = !o.live_pose;
+                        }
                         "Y" => o.nudge(1, diff as f32 * 0.1, s),
                         "Z" => o.nudge(2, diff as f32 * 0.25, s),
                         "Yaw" => o.yaw = (o.yaw + diff as f32 * 5.).rem_euclid(360.),
@@ -943,12 +964,13 @@ impl Session {
                     _ => "Default".into(),
                 },
                 "Select" | "X" | "Y" | "Z" | "Yaw" | "Scale" | "Paint" | "Finish" | "Hidden" | "Clip"
-                | "Phase" => match self.selected() {
+                | "Phase" | "Live pose" => match self.selected() {
                     None => "—".into(),
                     Some((id, obj)) => match f {
                         "Select" => id[7..].chars().take(18).collect(),
                         "X" => format!("{:.2}", obj.position[0]),
                         "Hidden" => if obj.hidden { "Yes" } else { "No" }.to_owned(),
+                        "Live pose" => live_pose_label(obj, &s.placed_poses[id]).into(),
                         "Clip" => obj.clip.clone().unwrap_or_else(|| "idle".into()),
                         "Phase" => obj
                             .phase
@@ -1073,6 +1095,17 @@ mod tests {
 
     fn page(title: &str) -> usize {
         PAGES.iter().position(|(name, _)| *name == title).unwrap()
+    }
+
+    #[test]
+    fn placed_live_pose_shows_resolved_state_in_animation() {
+        let mut person: editor::Object = serde_json::from_value(json!({"asset":"person/actor"})).unwrap();
+        assert_eq!(live_pose_label(&person, &Value::Null), "Off");
+        person.live_pose = true;
+        assert_eq!(live_pose_label(&person, &json!({"state":"ordinary","reason":"unsupported_model"})), "Baked, no live rig");
+        assert_eq!(live_pose_label(&person, &json!({"state":"live"})), "On");
+        person.hidden = true;
+        assert_eq!(live_pose_label(&person, &json!({"state":"live"})), "Hidden");
     }
 
     #[test]

@@ -89,6 +89,9 @@ pub(super) struct Object {
     pub clip: Option<String>,
     #[serde(default)]
     pub phase: Option<f32>,
+    /// Share the bounded character queue. False preserves baked clip playback.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live_pose: bool,
     /// (plants and planters) the height to stand at (m); the scale follows from the model's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_m: Option<f32>,
@@ -120,6 +123,8 @@ fn white() -> String {
 #[derive(Default)]
 pub(super) struct Catalog {
     pub models: BTreeMap<String, u32>,
+    /// Verified live models, with a usable source groom when true.
+    pub live_models: BTreeMap<u32, bool>,
     pub missing: Vec<String>,
     pub duration: [f64; 4],
     /// The plants and planters the props library holds, by asset; empty until it is loaded.
@@ -233,6 +238,13 @@ impl Catalog {
                 }));
             }
         }
+        for key in &keys[start..end] {
+            if key.starts_with("person/") && let Some(model) = self.models.get(*key) {
+                details.insert((**key).clone(), json!({"model":model,
+                    "live_pose":self.live_models.contains_key(model),
+                    "strand_groom":self.live_models.get(model).copied().unwrap_or(false)}));
+            }
+        }
         let mut page = json!({"assets":&keys[start..end],"total":keys.len(),"next":(end<keys.len()).then_some(end)});
         if !details.is_empty() {
             page["details"] = Value::Object(details);
@@ -245,6 +257,11 @@ impl Catalog {
             return;
         }
         self.missing.clone_from(&lib.meta.missing);
+        self.live_models = lib.meta.hero_models.iter().map(|m| {
+            let groom = m.default_grooms.iter().any(|&id| lib.strand_grooms.get(id as usize)
+                .is_some_and(|g| !g.strands.is_empty()));
+            (m.model, groom)
+        }).collect();
         self.part_names = car_parts::part_names();
         self.parts = choose::body_parts(lib).into_iter().map(|(name, p)| (format!("vehicle/{name}"), p)).collect();
         self.duration = std::array::from_fn(|i| lib.meta.clip_seconds[i].max(0.1) as f64);
@@ -358,6 +375,7 @@ impl Object {
     }
 
     fn validate(&self, catalog: &Catalog) -> Result<()> {
+        ensure!(!self.live_pose || self.asset.starts_with("person/"), "live_pose is for people");
         if is_prop(&self.asset) {
             return self.validate_prop(catalog);
         }
@@ -647,6 +665,8 @@ pub(super) struct Scene {
     /// A planted area came, went or changed: the ground plants are to be told.
     pub plantings_dirty: bool,
     pub objects: BTreeMap<String, Object>,
+    /// Status of requested poses on the last presented frame.
+    pub placed_poses: Value,
     pub lights: BTreeMap<String, Light>,
     pub light_limit: usize,
     pub lights_dirty: bool,

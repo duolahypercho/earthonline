@@ -662,6 +662,34 @@ fn animation_scrubs_and_resumes_using_the_simulation_clock() {
 }
 
 #[test]
+fn placed_live_pose_is_opt_in_scoped_and_reversible() {
+    let mut s = scene();
+    s.catalog.models.insert("person/example".into(), 7);
+    s.catalog.models.insert("vehicle/test".into(), 8);
+    s.catalog.live_models.insert(7, true);
+    let info = s.catalog.page("person/", 0);
+    assert_eq!(info["details"]["person/example"]["live_pose"], true);
+    assert_eq!(info["details"]["person/example"]["strand_groom"], true);
+    let actor = json!({"asset":"person/example","position":[1,2,3],"clip":"walk","phase":0.25});
+    for k in ["object.a", "object.b"] {
+        s.apply("owner", &s.revision(), &set(k, actor.clone())).unwrap();
+        assert!(!s.objects[k].live_pose);
+    }
+    let mut edit = actor.clone();
+    edit["live_pose"] = json!(true);
+    s.apply("owner", &s.revision(), &set("object.a", edit.clone())).unwrap();
+    assert!(s.objects["object.a"].live_pose && !s.objects["object.b"].live_pose);
+    assert_eq!(s.objects["object.a"].instance(&s.catalog, 4.), s.objects["object.b"].instance(&s.catalog, 4.));
+    s.revert("owner", &s.revision(), false, None).unwrap();
+    assert!(!s.objects["object.a"].live_pose);
+    assert!(s.apply("owner", &s.revision(), &set("object.car", json!({"asset":"vehicle/test","live_pose":true}))).is_err());
+    s.catalog.live_models.clear();
+    assert_eq!(s.catalog.page("person/", 0)["details"]["person/example"]["live_pose"],false);
+    s.apply("owner", &s.revision(), &set("object.a", edit)).unwrap();
+    assert_eq!(s.objects["object.a"].instance(&s.catalog, 4.).clip_phase, 0.25);
+}
+
+#[test]
 fn editor_pause_and_audio_use_validated_state_and_undo() {
     let mut s = scene();
     s.values.insert("paused".into(), json!(false));

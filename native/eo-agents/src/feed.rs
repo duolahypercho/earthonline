@@ -90,6 +90,15 @@ impl Default for PlayerHeroInput {
     }
 }
 
+/// An existing person asset placed by an author, without a simulated citizen or contacts.
+/// The object key stays stable as the author moves the person or changes the clip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedPerson {
+    pub id: String,
+    pub body: GpuAgent,
+    pub frozen: bool,
+}
+
 /// (`--npc-hero`) The camera and the air the live poses and the facial controller read.
 #[derive(Clone, Debug)]
 pub struct FeedContext {
@@ -101,6 +110,8 @@ pub struct FeedContext {
     /// Sorted spawn IDs for named roles in the local population.
     /// Explicit portrait shots leave this unset for camera selection.
     pub local_cast: Option<Arc<[u64]>>,
+    /// Optional explicit placements that share live slots with the player and residents.
+    pub placed: Option<Arc<[PlacedPerson]>>,
     pub ev100: f32,
     pub cold_fog: f32,
     pub rain_wetness: f32,
@@ -121,7 +132,7 @@ pub const GROUND_EYE_M: f64 = 1.65;
 
 impl Default for FeedContext {
     fn default() -> Self {
-        Self { cam_pos: [0.0; 3], cam_planes: None, live_pose_limit: None, local_cast: None, ev100: 13.0, cold_fog: 0.0, rain_wetness: 0.0, wind_world: [0.0; 3], player: None, cam_on_ground: false, struck: Vec::new() }
+        Self { cam_pos: [0.0; 3], cam_planes: None, live_pose_limit: None, local_cast: None, placed: None, ev100: 13.0, cold_fog: 0.0, rain_wetness: 0.0, wind_world: [0.0; 3], player: None, cam_on_ground: false, struck: Vec::new() }
     }
 }
 
@@ -3988,9 +3999,27 @@ impl Feeder {
         }
         // (`--npc-hero`) the live poses: the player among the people, then the pool.
         let mut posed: HashMap<usize, EvaluatedHero> = HashMap::new();
+        let mut placed_start = None;
         if live {
             if let Some(p) = self.context.player.clone().filter(|p| p.visible) {
                 self.add_player(&lib, p, out, &mut pending);
+            }
+            // Pose the authored bodies in the same bounded selection. Their permanent
+            // rows follow held items and drivers, so neither owns a simulation slot.
+            if let Some(people) = &self.context.placed {
+                use std::hash::{Hash, Hasher};
+                placed_start = Some(out.len());
+                for person in people.iter() {
+                    let mut key = std::collections::hash_map::DefaultHasher::new();
+                    (&person.id, person.body.model).hash(&mut key);
+                    pending.push(PendingPerson {
+                        citizen_key: key.finish() | (1 << 63),
+                        speaker: None, agent_index: out.len(), rich: None,
+                        region_origin: [0.; 2], seated_wheel_local: None,
+                        seated_steer_rad: 0., pose_override: None,
+                    });
+                    out.push(person.body);
+                }
             }
             if !pending.is_empty() {
                 // The draw-ordered emission list includes ambient errands
@@ -3999,6 +4028,9 @@ impl Feeder {
                 posed = self.pose_live(&lib, frame, out, &pending, cam_ref, &held);
                 self.last_live_pose_ms = start.map(|t| t.elapsed().as_secs_f64() * 1e3);
             }
+        }
+        if let Some(first) = placed_start {
+            out.truncate(first);
         }
         // (one line a person, once) who sits or stands still below ground, and what it was given.
         if self.walk_map.is_some() {
@@ -4076,6 +4108,20 @@ impl Feeder {
             } else {
                 self.walkers.clear();
             }
+        }
+        // Append exactly one ordinary row per placement. The renderer suppresses
+        // that row only after accepting its posed mesh. Keep the range at the
+        // end so an edit can retire it without renumbering any simulation owner.
+        if let (Some(first), Some(people)) = (placed_start, &self.context.placed) {
+            let delta = (out.len() - first) as u32;
+            for index in self.hero_output.instances.iter_mut().map(|h| &mut h.mesh_slice[3])
+                .chain(&mut self.hero_output.crowd_dedup_indices)
+            {
+                if *index >= first as u32 {
+                    *index += delta;
+                }
+            }
+            out.extend(people.iter().map(|p| p.body));
         }
         self.last_build_time = Some(frame.time);
         self.last_origin = cur_origin;
@@ -4288,6 +4334,8 @@ pub struct FeedThread {
 }
 
 pub struct FeedOutput {
+    /// These exact requests own the final rows in `agents`.
+    pub placed: Option<Arc<[PlacedPerson]>>,
     pub portrait: Option<PortraitFeed>,
     pub landed_drivers: Vec<u64>,
     pub drivers: HashMap<u64, usize>,
@@ -4366,6 +4414,7 @@ impl FeedThread {
                         continue; // the world changed while this frame was building
                     }
                     m.output = Some(FeedOutput {
+                        placed: feeder.context.placed.clone().filter(|_| feeder.hero.live_pose),
                         portrait: feeder.portraits.first().copied(),
                         agents: Arc::new(buf.clone()),
                         walkers: feeder.walker_slots.clone(),
@@ -5093,6 +5142,47 @@ mod resident_people_tests {
             feed.walker_slots.iter().find(|s| s.index == agent).unwrap().id
         };
         assert_eq!([posed(&[]), posed(&[8]), posed(&[9]), posed(&[])], [7, 8, 7, 7]);
+    }
+
+    #[test]
+    fn placed_live_pose_shares_the_budget_and_has_one_ordinary_owner() {
+        let mut lib = library();
+        lib.meta.motion.group_bind.push(vec![[0., 1., 0.]; crate::pose_pool::LIVE_POSE_JOINTS]);
+        let mut feed = Feeder::new(Arc::new(lib), Ground::Flat, None, 42).unwrap();
+        feed.corridor_life = false;
+        feed.hero.live_pose = true;
+        feed.context.live_pose_limit = Some(1);
+        feed.context.cam_pos = [0., 1.6, 0.];
+        feed.context.cam_planes = Some([glam::Vec4::new(0., 0., -1., 0.); 6]);
+        let make = |id: &str, z| PlacedPerson {
+            id: id.into(), frozen: true,
+            body: GpuAgent { model: 1, pos: [0., 0., z], scale: 1., rot: [0., 0., 0., 1.],
+                color: u32::MAX, clip: crate::CLIP_WALK, anim: 0.25, clip_phase: 0.25, ..Default::default() },
+        };
+        let first = make("a", -2.);
+        let second = make("b", 3.);
+        let mut region = AgentBuffer::default();
+        region.walkers = vec![AgentInstance { id: 7, kind: KIND_WALKER_BASE, pos: [0., 0., -6.], ..Default::default() }];
+        let mut frame = Frame { regions: vec![region], ..Default::default() };
+        for placed in [Some(Arc::<[PlacedPerson]>::from([first.clone(), second.clone()])), None] {
+            feed.context.placed = placed;
+            frame.time += 1. / 60.;
+            let mut out = Vec::new();
+            feed.build(&frame, &mut out);
+            assert_eq!(feed.walker_slots.len(), 1);
+            assert_eq!(feed.hero_output.instances.len(), 1);
+            let winner = feed.hero_output.instances[0].mesh_slice[3] as usize;
+            if feed.context.placed.is_some() {
+                assert_eq!(out[winner], first.body);
+                assert_eq!(out[out.len()-1], second.body);
+                assert_eq!(out.iter().filter(|p| **p == first.body).count(), 1);
+                assert_eq!(feed.hero_output.crowd_dedup_indices, [winner as u32]);
+                assert_ne!(feed.walker_slots[0].index, winner);
+            } else {
+                assert!(!out.contains(&first.body) && !out.contains(&second.body));
+                assert_eq!(feed.walker_slots[0].index, winner);
+            }
+        }
     }
 
     #[test]

@@ -718,7 +718,7 @@ impl Session {
                     "controller":"set flags to on, off or toggle, or {action, prefix}; expands to the live boolean fields in one undoable change",
                     "parameters":"actual CLI parameter keys are accepted too: --fog / --no-fog, --contact-shadows / --no-contact-shadows, ... with a boolean value"},
                 "paused":"boolean, suspend local simulation while editing","master":"0-1","music":"0-1",
-                "model_options":{"hidden":"boolean","clip":"person only, walk/idle/talk/phone","phase":"person only, 0 to 1 freezes clip, null to play"},
+                "model_options":{"hidden":"boolean","live_pose":{"scope":"object","default":false,"type":"boolean","requires":"person/* with live_pose in earth_assets, --npc-hero and --people-live-pose","fallback":"ordinary clip when the renderer cannot claim the pose. See rendering.placed_poses."},"clip":"person only, walk/idle/talk/phone","phase":"person only, 0 to 1 freezes clip, null to play"},
                 "light.<id>":{"position":"[x,y,z] metres","candela":"0-100000","kelvin":"2000-12000","range":"0.5-100 metres","limit":self.scene.light_limit,
                     "kind":"point, existing night-light gather. Delete with null."},
                 "object.<id>":{"asset":"exact earth_assets key","position":"[x,y,z] metres, see placement_m","yaw":"optional degrees +/-360","scale":"optional 0.1 .. 10","color":"optional RRGGBB, not on plants","finish":"vehicles, optional metallic, gloss, pearl or satin","lamps":"vehicles, optional list of brake, headlamps, left, right, reverse, warning"},
@@ -1225,14 +1225,18 @@ impl Session {
         props.set_placed(&placements);
     }
 
-    pub(super) fn append(&self, out: &mut Vec<eo_agents::GpuAgent>, time: f64) {
-        out.extend(
-            self.scene
-                .objects
-                .values()
-                .filter(|obj| !obj.hidden && !editor::is_prop(&obj.asset))
-                .map(|obj| obj.instance(&self.scene.catalog, time)),
-        );
+    pub(super) fn append(&self, agents: &mut crate::agents::AgentRuntime) {
+        let mut posed = Vec::new();
+        for (id, obj) in &self.scene.objects {
+            if obj.hidden || editor::is_prop(&obj.asset) { continue; }
+            let body = obj.instance(&self.scene.catalog, agents.sim_time);
+            if obj.live_pose && self.scene.catalog.live_models.contains_key(&body.model) && body.scale >= 0.5 {
+                posed.push(eo_agents::feed::PlacedPerson { id: id.clone(), body, frozen: obj.phase.is_some() });
+            } else {
+                agents.extras.push(body);
+            }
+        }
+        agents.place_people(posed);
     }
 
     pub(super) fn outputs(
@@ -1319,6 +1323,20 @@ impl Session {
             self.scene.catalog.window_screens = screens.clone();
         }
         self.scene.presented(frame);
+        if !self.pending.is_empty() || self.drawer.page(&self.scene).is_some() {
+            let mut states = agents.placed_poses(renderer);
+            for (id, obj) in &self.scene.objects {
+                if obj.live_pose && states.get(id).is_none() {
+                    states[id] = if obj.hidden {
+                        json!({"state":"hidden"})
+                    } else {
+                        let reason = if obj.scale < 0.5 { "unsupported_scale" } else { "unsupported_model" };
+                        json!({"state":"ordinary","reason":reason})
+                    };
+                }
+            }
+            self.scene.placed_poses = states;
+        }
         if let Some(i) = self.drawer.page(&self.scene) {
             self.drawer.pin_selection(&self.scene);
             let page = PAGES[i].0;
@@ -1410,7 +1428,7 @@ impl Session {
                 }),
                 Err(err) => json!({"state":"unavailable","reason":err.to_string()}),
             };
-            json!({"frame":frame,"revision":self.scene.revision(),"values":values,"samples":samples,
+            json!({"frame":frame,"revision":self.scene.revision(),"values":values,"samples":samples,"placed_poses":self.scene.placed_poses,
                 "player":{"feet":self.player["feet"],"first_person":self.player["first_person"]}})
         });
         let written = self.materials.take().map(materials::Upload::finish);
@@ -1422,6 +1440,7 @@ impl Session {
             match &p.request.command {
                 Command::Status { .. } | Command::Frame { .. } => {
                     p.data["rendering"] = rendering(self.grove_frames.as_ref(), &self.coverage.sample, &self.diagnostics.query_device);
+                    p.data["rendering"]["placed_poses"] = self.scene.placed_poses.clone();
                     if let Some(receipt) = lamp_series.take() {
                         p.data["rendering"]["lamp_series"] = receipt;
                     }
@@ -1468,6 +1487,7 @@ impl Session {
             if let Some(key) = survey {
                 p.data[key] = crate::flags::rendering(renderer, &self.scene.catalog.models);
                 p.data[key]["query_device"] = self.diagnostics.query_device.clone();
+                p.data[key]["placed_poses"] = self.scene.placed_poses.clone();
                 // Use the setting the UI consumed on this submission. A later
                 // read from the editor may already describe the next frame.
                 p.data[key]["context_hud"] = json!({"configured": context_hud});

@@ -55,6 +55,7 @@ pub(crate) mod bus_livery;
 mod dents;
 pub(crate) mod parked;
 mod struck;
+mod placed;
 pub(crate) mod one_car;
 mod vehicle_ground_evidence;
 pub(crate) mod headlamps;
@@ -862,6 +863,7 @@ fn hero_feed_context(renderer: &Renderer, focus: [f64; 3], last_hour: f64, playe
         cam_planes: camera.filter(|_| collection || live_pose_limit.is_some()).map(|(vp, ..)| eo_render::camera::frustum_planes(vp)),
         live_pose_limit,
         local_cast: None,
+        placed: None,
         ev100: 4.0 + 9.5 * sun,
         cold_fog: (w.profile.marine / eo_sky::weather::MARINE_FOG_SIGMA).clamp(0.0, 1.0) as f32,
         rain_wetness: w.wetness.clamp(0.0, 1.0) as f32,
@@ -3373,6 +3375,7 @@ pub struct AgentRuntime {
     hero_on_gpu: bool,
     /// Pose the player with other visible characters.
     player_hero_input: Option<eo_agents::feed::PlayerHeroInput>,
+    placed: placed::Placements,
     last_steps: u64,
     last_corridor_steps: u64,
     scratch: Vec<GpuAgent>,
@@ -4667,6 +4670,7 @@ impl AgentRuntime {
             last_portrait_log: None,
             hero_on_gpu: false,
             player_hero_input: None,
+            placed: Default::default(),
             last_steps: 0,
             last_corridor_steps: 0,
             scratch: vec![],
@@ -5229,6 +5233,7 @@ impl AgentRuntime {
             feed.replace_world();
         }
         self.last = None;
+        self.placed = Default::default();
         self.interp_drawn.clear();
         self.posed_agents.clear();
         self.scratch.clear();
@@ -5652,6 +5657,7 @@ impl AgentRuntime {
         self.last_hero = last_hero;
         self.hero_on_gpu = false;
         self.last = Some(last);
+        self.placed = Default::default();
     }
 
     fn sync_people_bodies(&mut self, people: &mut eo_player::people_contact::PeopleBodies,
@@ -6245,8 +6251,9 @@ impl AgentRuntime {
         let mut struck: Vec<u64> = self.struck.poses.keys().copied().collect();
         struck.sort_unstable();
         let local_cast = self.local_cast.clone();
+        let placed = self.placed.requested.clone().filter(|_| self.opts.npc.live_pose);
         let feed_ctx = || needs_context.then(|| eo_agents::feed::FeedContext {
-            struck: struck.clone(), local_cast: local_cast.clone(),
+            struck: struck.clone(), local_cast: local_cast.clone(), placed: placed.clone(),
             ..hero_feed_context(renderer, focus, last_hour, player.clone(), collection, live_pose_limit, view)
         });
         if let Some(sim) = &mut self.sim {
@@ -6329,6 +6336,7 @@ impl AgentRuntime {
         if let Some(feed) = &self.feed {
             let (out, ms) = feed.take_with_walkers();
             if let Some((mut o, seq)) = out {
+                self.placed.accept(&mut o);
                 portrait_feed = o.portrait.map(|p| (o.time, p));
                 self.feed_taken = seq;
                 let plazas = self.plazas.lock().unwrap().clone();
@@ -6397,6 +6405,11 @@ impl AgentRuntime {
             if self.last.as_ref().is_some_and(|l| self.interp.holds(l)) {
                 let lib = self.lib.as_deref();
                 drawn_interp = self.interp.draw(|m| lib.and_then(|l| l.models.get(m as usize)).is_some_and(|m| m.class == eo_agents::CLASS_VEHICLE), &mut self.interp_drawn);
+                // An authored move or scrub is a cut. The nearby simulation row
+                // the interpolator paired by distance may be a different actor.
+                if drawn_interp && let Some(rows) = &self.last {
+                    self.placed.restore_rows(rows, &mut self.interp_drawn);
+                }
             }
         } else {
             self.interp.clear();
@@ -6567,7 +6580,8 @@ impl AgentRuntime {
                 let night_headlight_cull_on = eo_landmarks::features::corridor_plaza_arch()
                     && (tod_now < 6.5 || tod_now > 17.5);
                 let mut driver_extras_start = None;
-                let list: &[GpuAgent] = if self.extras.is_empty() && self.driver_pose.is_none() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && !night_headlight_cull_on && self.remap_people.is_empty() && !dolores_on && !corridor_on && !water_visitors && !subway_extra_on && !subway_capture_on && self.trains.is_none() && incoming.is_none() && self.clip_extras.is_empty() { // + parked; + hide_near; + lens_clear; + night_headlight_cull; + remap_people; + dolores_visitors; + corridor_life; + water_life; + subway_life; + trains
+                let waiting = self.placed.waiting();
+                let list: &[GpuAgent] = if waiting.is_empty() && self.extras.is_empty() && self.driver_pose.is_none() && self.parked.is_empty() && self.hide_near.is_empty() && !lens_clear_on && !night_headlight_cull_on && self.remap_people.is_empty() && !dolores_on && !corridor_on && !water_visitors && !subway_extra_on && !subway_capture_on && self.trains.is_none() && incoming.is_none() && self.clip_extras.is_empty() { // + parked; + hide_near; + lens_clear; + night_headlight_cull; + remap_people; + dolores_visitors; + corridor_life; + water_life; + subway_life; + trains
                     base
                 } else {
                     self.scratch.clear();
@@ -6592,6 +6606,9 @@ impl AgentRuntime {
                     // the actual prefix before appending owned vehicle rows.
                     driver_extras_start = Some(self.scratch.len());
                     self.scratch.extend_from_slice(&self.extras);
+                    if !self.hide_people {
+                        self.scratch.extend(waiting.iter().map(|p| p.body).filter(visible));
+                    }
                     if let Some((_, body, _)) = self.driver_pose {
                         self.scratch.push(body);
                     }
@@ -9944,6 +9961,7 @@ mod tests {
             last_portrait_log: None,
             hero_on_gpu: false,
             player_hero_input: None,
+            placed: Default::default(),
             last_steps: 0,
             last_corridor_steps: 0,
             scratch: vec![],
