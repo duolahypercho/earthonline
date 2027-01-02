@@ -456,7 +456,8 @@ const RC_GLASS_ALPHA = 0.85;
 fn response(p: vec2i, level: i32) -> vec4f {{
     if (test >= 10u) {{
         var out: Out;
-        let rtg_b = vec4f(.25, .125, .0625, 1.);
+        let rtg_b = vec4f(bitcast<f32>(rc_counts.probes[56]), bitcast<f32>(rc_counts.probes[57]),
+                         bitcast<f32>(rc_counts.probes[58]), bitcast<f32>(rc_counts.probes[59]));
         {compact_b}
         return unpack4x8unorm(pack4x8unorm(out.b));
     }}
@@ -478,7 +479,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     for (var i=0u; i<14u; i++) {{
         if (i == 11u || i == 13u) {{ continue; }}
         test = i;
-        rc_view.restir.x = select(1., 2., i >= 10u);
+        rc_view.restir.x = bitcast<f32>(rc_counts.probes[select(60u, 61u, i >= 10u)]);
         // di:proof if (i == 10u) {{ rc_counts.mode = 1u; }}
         let p = vec2i(i32(i), 0);
         let gn = vec4f(.5, .5, 1., select(select(.67, 1. / 3., i == 3u || i >= 10u), 1., i == 4u));
@@ -535,9 +536,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         if mark {
             kernel = instrument(kernel);
         } else {
-            // Both arms read the same incident light from GPU memory, as in the
-            // composite. A literal blue 3 lets Metal fold it into the 1/3 decode
-            // only when the gain itself is not observed.
+            // Both arms use the production buffer layout. The fixture's material,
+            // view mode and lighting are inputs to both compiled kernels.
             let source = crate::wgsl!("receiver_counts.wgsl");
             let (declaration, _) = source.split_once("var<private> rc_positive_tap").unwrap();
             kernel.push_str(declaration);
@@ -547,8 +547,11 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
             .replace("textureLoad(rc_gb_b, ", "response(");
         let mut words = [0u32; BYTES as usize / 4];
         words[0] = 2;
-        // The last three input words are outside this fixture's five tap coordinates.
-        words[INPUT + 62..SAMPLES].copy_from_slice(&[1f32, 2., 3.].map(f32::to_bits));
+        // Unused coordinate slots after the five taps hold the receiver,
+        // the two runtime view modes and incident radiance, respectively.
+        words[INPUT + 56..SAMPLES].copy_from_slice(
+            &[0.25f32, 0.125, 0.0625, 1., 1., 2., 1., 2., 3.].map(f32::to_bits),
+        );
         let pixels = [2u32, 6, 4, 10, 12];
         words[INPUT] = pixels.len() as u32;
         for (i, x) in pixels.into_iter().enumerate() {
