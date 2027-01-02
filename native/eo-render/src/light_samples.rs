@@ -299,6 +299,7 @@ impl Samples {
     /// Called on a saved clip draw after the renderer, before submission.
     /// These copies share the ordinary samples map and leave all other taps in place.
     pub fn capture_clip_di(&self, enc: &mut wgpu::CommandEncoder, renderer: &crate::Renderer) {
+        self.stamp_clip_gi(renderer);
         if let Some(base) = self.clip_base {
             let capture = motion::capture(renderer, enc, &self.buffer, base, &self.uv);
             let mut frame = self.frame.lock().unwrap();

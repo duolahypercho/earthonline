@@ -8,9 +8,28 @@ pub(super) struct Capture {
     frame: u32,
     full: [u32; 2],
     start: Option<usize>,
+    contact: Option<Value>,
 }
 
 impl Samples {
+    /// Called only on the selected draw, after both the GI and the composite.
+    /// A GI history reset can change the half-rate frame independently of the
+    /// cumulative trace clock. Save both, never equate them to the clip tick.
+    pub(super) fn stamp_clip_gi(&self, renderer: &crate::Renderer) {
+        if !crate::rt_scene::lumen_evidence::enabled() {
+            return;
+        }
+        let Some(gi) = renderer.rt_gi() else { return };
+        let stats = gi.stats();
+        let field = renderer.look.compiled_features().light_field;
+        let room = renderer.rt_contact.as_ref().and_then(|pass| pass.room_shade()).is_some();
+        let mut f = self.frame.lock().unwrap();
+        let serial = f.serial;
+        if let Some(gather) = &mut f.gi {
+            gather.stamp(serial, stats, field, room);
+        }
+    }
+
     pub(crate) fn capture_gi(
         &self,
         enc: &mut wgpu::CommandEncoder,
@@ -26,7 +45,7 @@ impl Samples {
         let aligned = f.layers.first().is_some_and(|l| l.name == "raster" && l.size == full)
             && views.iter().all(|v| [v.texture().width(), v.texture().height()] == half);
         let start = aligned.then_some(f.layers.len());
-        f.gi = Some(Capture { frame, full, start });
+        f.gi = Some(Capture { frame, full, start, contact: None });
         drop(f);
         if aligned {
             for (name, view) in NAMES.into_iter().zip(views) {
@@ -64,6 +83,14 @@ fn owns(mask: u32, p: [u32; 2], hp: [u32; 2]) -> bool {
 }
 
 impl Capture {
+    fn stamp(&mut self, serial: u64, stats: crate::rt_gi::RtGiStats, field: bool, room: bool) {
+        self.contact = Some(json!({
+            "scene_frame":serial, "gi_trace":stats.traced_frames, "gi_frame":stats.frames,
+            "submitted_frames":stats.gi_contact_frames, "active":stats.gi_contact_last,
+            "light_field":field, "room_shade_made":room
+        }));
+    }
+
     pub(super) fn read(&self, layers: &[Layer], uv: &[[f32; 2]], bytes: &[u8]) -> Result<Value> {
         let Some(start) = self.start else {
             return Ok(json!({"status":"unaligned_extent","frame":self.frame,"active":self.full}));
@@ -122,11 +149,15 @@ impl Capture {
             }
             patches.push(center);
         }
-        Ok(json!({
+        let mut result = json!({
             "status":"recorded", "frame":self.frame, "active":self.full,
             "scope":"Half-rate filtered GI before upsampling. Ownership permits a tap, subject to full-rate depth, material and fade. Counts cover the sampled half-rate patch. Effective history is capped. Black includes stored RGB zero only. The composite may add environment light through the open share.",
             "patches":patches
-        }))
+        });
+        if let Some(contact) = &self.contact {
+            result["contact"] = contact.clone();
+        }
+        Ok(result)
     }
 }
 
@@ -162,7 +193,7 @@ mod tests {
 
     #[test]
     fn light_samples_gi_distinguishes_black_history_and_smallest_half() {
-        let read = Capture { frame: 95, full: [4, 4], start: Some(1) };
+        let mut read = Capture { frame: 95, full: [4, 4], start: Some(1), contact: None };
         let layer = |name, format| Layer { name, format, size:[2, 2], side:2 };
         let layers = [
             layer("raster", F::Rgba16Float),
@@ -186,7 +217,20 @@ mod tests {
                 bytes[at..at+4].copy_from_slice(&v.to_le_bytes());
             }
         }
+        assert!(read.read(&layers, &uv, &bytes).unwrap().get("contact").is_none());
+        let stats = crate::rt_gi::RtGiStats {
+            frames: 131, traced_frames: 126, gi_contact_frames: 115, gi_contact_last: true,
+            ..Default::default()
+        };
+        read.stamp(160, stats, true, false);
         let record = read.read(&layers, &uv, &bytes).unwrap();
+        assert_eq!(record["frame"], 95);
+        assert_eq!(record["contact"], json!({
+            "scene_frame":160, "gi_trace":126, "gi_frame":131, "submitted_frames":115,
+            "active":true, "light_field":true, "room_shade_made":false
+        }));
+        read.start = None;
+        assert!(read.read(&layers, &uv, &bytes).unwrap().get("contact").is_none());
         assert_eq!(record["patches"][0]["gather"], "invalid_depth");
         let patch = &record["patches"][1];
         assert_eq!(patch["gather"], "per_receiver");
