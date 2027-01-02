@@ -147,6 +147,9 @@ function select(id,reset=false){
  if(batch.size&&!batch.has(id)){window.open('/#'+encodeURIComponent(id),'_blank','noopener');return}
  current=id;if(reset)clearFilters();history.replaceState(null,'','#'+id);render()}
 function render(){
+ // Native filtering and background updates share this path. Remember a control
+ // by its task or command, never by an index that another worker can change.
+ const focus=document.activeElement?.dataset.focus
  const q=$('query').value.trim().toLowerCase()
  const group=batch.size?all.filter(r=>batch.has(r.id)):all
  if(batch.size){
@@ -166,6 +169,7 @@ function render(){
  let n=state?pool.filter(r=>r.state===state).length:pool.length
  if(!n&&state&&state!==filter)continue
  let b=button(state?state[0].toUpperCase()+state.slice(1):'All',()=>{filter=state;render()},state===filter?'selected':'')
+ b.dataset.focus='state/'+state
  b.setAttribute('aria-pressed',String(state===filter));b.append(element('b',n));counts.append(b)
  }
  let shown=pool.filter(r=>!filter||r.state===filter)
@@ -182,10 +186,16 @@ function render(){
  let title=element('td'),status=element('td')
  const waiting=r.waiting.length>2?' · '+r.waiting.length+' dependencies left':r.waiting.length?' · needs '+r.waiting.join(', '):''
  title.append(button(r.title,()=>{}),element('small',r.area+waiting))
+ title.firstChild.dataset.focus='task/'+r.id
  status.append(tag(r.state))
  tr.append(element('td',r.id),title,status,element('td',r.assignee||'—'));list.append(tr)
  }
  details(row)
+ if(focus){
+ const replacement=[...document.querySelectorAll('[data-focus]')].find(el=>el.dataset.focus===focus)
+ const fallback=focus.startsWith('state/')?counts.querySelector('.selected'):list.querySelector('.focused button')
+ ;(replacement||fallback||$('query')).focus({preventScroll:true})
+ }
 }
 function details(t){
  const d=$('detail'),ops=$('choices');d.replaceChildren();ops.replaceChildren()
@@ -209,6 +219,9 @@ function details(t){
  info(t.state==='blocked'?'Blocker':t.state==='accepted'?'Reviewed by '+t.by:'Latest update',t.note)
  let actions=({ready:['claim','assign'],expired:['claim','assign'],active:['progress','submit','block','release'],review:['accept','reject'],waiting:['assign'],blocked:['reopen'],deferred:['reopen'],available:['reopen'],accepted:['reopen']})[t.state]||[]
  for(let [i,key] of actions.entries())ops.append(button(names[key],()=>openForm(key,t),i===0?'primary':''))
+ for(const b of [...d.querySelectorAll('button'),...ops.querySelectorAll('button')]){
+ b.dataset.focus=t.id+'/'+b.textContent.split(' · ')[0]
+ }
  let serial=t.id+'-'+t.seq
  if(historyID===serial)return
  historyID=serial
