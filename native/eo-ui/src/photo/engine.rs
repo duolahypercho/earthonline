@@ -4,11 +4,20 @@ use super::*;
 use theme::Color;
 pub(super) mod host;
 
-const PAPER: Color = rgba(15, 21, 28, 0.97);
-const MUTED: Color = rgba(160, 177, 193, 1.);
-const TEXT: Color = rgba(237, 244, 251, 1.);
-const ACTIVE: Color = rgba(103, 224, 192, 1.);
-const LINE: Color = rgba(60, 73, 86, 1.);
+// Keep the editor independent of the project's color grade and HUD theme.
+// Opaque surfaces prevent the game underneath from tinting the controls.
+const fn gray(level: u8) -> Color {
+    theme::rgb(level, level, level)
+}
+
+const PAPER: Color = gray(23);
+const TOOLBAR: Color = gray(29);
+const CONTROL: Color = gray(49);
+const SELECTED: Color = gray(57);
+const MUTED: Color = gray(190);
+const TEXT: Color = gray(241);
+const ACTIVE: Color = gray(255);
+const LINE: Color = gray(62);
 const BAR: f32 = 38.;
 const STEP: f32 = 49.;
 
@@ -119,8 +128,8 @@ fn line(p: &mut Painter, x: f32, y: f32, width: f32, text: &str, size: f32, colo
 
 pub(super) fn draw(p: &mut Painter, vp: Viewport, panel: &PhotoPanel) {
     let d = layout(panel, vp);
-    p.rect(Rect::new(0., 0., vp.w, BAR), PAPER);
-    p.rect(d.strip, PAPER);
+    p.rect(Rect::new(0., 0., vp.w, BAR), TOOLBAR);
+    p.rect(d.strip, TOOLBAR);
     p.rect(d.right, PAPER);
     p.rect(Rect::new(d.right.x, BAR, 1., d.right.h), LINE);
     p.rect(Rect::new(0., BAR - 1., vp.w, 1.), LINE);
@@ -129,23 +138,25 @@ pub(super) fn draw(p: &mut Painter, vp: Viewport, panel: &PhotoPanel) {
         p.rect(Rect::new(0., BAR, d.left, d.right.h), PAPER);
         p.rect(Rect::new(d.left - 1., BAR, 1., d.right.h), LINE);
     }
-    line(p, 14., 10., 112., "ENGINE", 14., ACTIVE);
-    line(p, 121., 10., vp.w - 220., &panel.summary, 14., TEXT);
-    line(p, vp.w - 88., 10., 80., "F2  Close", 13., MUTED);
+    line(p, 15., 10., 74., "Engine", 15., ACTIVE);
+    p.rect(Rect::new(88., 11., 1., 16.), LINE);
+    line(p, 104., 10., vp.w - 208., &panel.summary, 14., TEXT);
+    p.rrect(Rect::new(vp.w - 94., 8., 30., 22.), 6., CONTROL);
+    line(p, vp.w - 87., 11., 22., "F2", 12., TEXT);
+    line(p, vp.w - 56., 10., 48., "Close", 13., MUTED);
     for (idx, r) in d.tabs {
         let on = panel.tab == idx;
         if on {
-            p.rect(r, rgba(33, 57, 63, 1.));
-            p.rect(Rect::new(r.x, r.y, 3., r.h), ACTIVE);
+            p.rrect(Rect::new(r.x + 6., r.y + 2., r.w - 12., r.h - 4.), 7., TEXT);
         }
         line(
             p,
             r.x + 14.,
             r.y + r.h * 0.5 - 8.,
-            r.w - 19.,
+            r.w - 27.,
             &panel.tabs[idx],
             13.,
-            if on { ACTIVE } else { MUTED },
+            if on { PAPER } else { MUTED },
         );
     }
     let x = d.right.x;
@@ -159,7 +170,7 @@ pub(super) fn draw(p: &mut Painter, vp: Viewport, panel: &PhotoPanel) {
         TEXT,
     );
     for (dir, r) in d.arrows {
-        p.rrect(r, 5., rgba(40, 51, 64, 1.));
+        p.rrect(r, 8., CONTROL);
         line(
             p,
             r.x + 10.,
@@ -174,8 +185,8 @@ pub(super) fn draw(p: &mut Painter, vp: Viewport, panel: &PhotoPanel) {
         let active = idx == panel.selected;
         let row = &panel.rows[idx];
         if active {
-            p.rrect(r, 5., rgba(35, 58, 68, 1.));
-            p.rect(Rect::new(r.x, r.y + 4., 2., r.h - 8.), ACTIVE);
+            p.rrect(r, 9., SELECTED);
+            p.rrect(Rect::new(r.x, r.y + 12., 3., r.h - 24.), 1.5, ACTIVE);
         } else {
             p.rect(Rect::new(r.x + 9., r.bottom(), r.w - 18., 1.), LINE);
         }
@@ -228,7 +239,7 @@ pub(super) fn draw(p: &mut Painter, vp: Viewport, panel: &PhotoPanel) {
         status,
         13.,
         if panel.toast.is_some() {
-            rgba(255, 186, 126, 1.)
+            ACTIVE
         } else {
             MUTED
         },
@@ -238,7 +249,7 @@ pub(super) fn draw(p: &mut Painter, vp: Viewport, panel: &PhotoPanel) {
         vp.w - 88.,
         d.strip.y + 11.,
         80.,
-        &format!("{} / {}", panel.selected + 1, panel.rows.len()),
+        &format!("{} / {}", panel.selected.saturating_add(1).min(panel.rows.len()), panel.rows.len()),
         13.,
         ACTIVE,
     );
@@ -247,6 +258,20 @@ pub(super) fn draw(p: &mut Painter, vp: Viewport, panel: &PhotoPanel) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn engine_dock_is_neutral_and_keeps_labels_legible_over_selection() {
+        for c in [PAPER, TOOLBAR, CONTROL, SELECTED, MUTED, TEXT, ACTIVE, LINE] {
+            assert_eq!((c.r, c.g, c.a), (c.b, c.b, 1.));
+        }
+        let luminance = |color: Color| {
+            let v = color.r as f32 / 255.;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        for (label, surface) in [(MUTED, SELECTED), (TEXT, CONTROL), (TEXT, PAPER), (MUTED, TOOLBAR)] {
+            assert!((luminance(label) + 0.05) / (luminance(surface) + 0.05) >= 4.5);
+        }
+    }
+
     #[test]
     fn engine_dock_hits_visible_rows_and_leaves_play_uncovered() {
         let panel = PhotoPanel {
