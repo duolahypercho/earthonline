@@ -33245,9 +33245,11 @@
     "native/eo-data/src/drive_next.rs",
     "native/eo-render/src/agents.rs",
     "native/eo-render/src/light_samples/clustered/sun.rs",
+    "native/eo-render/src/lumen/final_gather.rs",
     "native/eo-render/src/restir_di/evidence/motion.rs",
     "native/eo-render/src/rt_composite/receiver_counts/contact.rs",
     "native/eo-render/src/rt_scene/lumen_evidence.rs",
+    "native/eo-render/src/rt_scene/lumen_evidence/probe/trace.rs",
     "native/eo-render/src/rt_scene/lumen_evidence/projected.rs"
    ],
    "read": true,
@@ -54157,8 +54159,10 @@
     "native/eo-app/src/play.rs",
     "native/eo-render/src/agents/people_receiver.rs",
     "native/eo-render/src/light_samples/clustered.rs",
+    "native/eo-render/src/lumen/final_gather.rs",
     "native/eo-render/src/rt_composite/receiver_counts/contact.rs",
-    "native/eo-render/src/rt_reflect.rs"
+    "native/eo-render/src/rt_reflect.rs",
+    "native/eo-render/src/rt_scene/lumen_evidence/probe/trace.rs"
    ],
    "read": true,
    "read_by": "direct",
