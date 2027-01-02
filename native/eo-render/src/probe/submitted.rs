@@ -92,23 +92,37 @@ impl ProbeGpu {
     }
 }
 
+impl Encoded {
+    /// The single probe owns the source texture for sparse layer copies.
+    /// Its update number is independent of the bounded draw frame.
+    pub(super) fn single_for_capture(
+        self,
+        update: u64,
+        job: Option<(u32, Vec3)>,
+        bounds: &FrameBounds,
+    ) -> Option<Submitted> {
+        let Self::Face(at, draw) = self else { return None; };
+        (at == update && draw.started <= at && draw.owner == Owner::Single
+            && job == Some((draw.face, draw.pos)) && draw.matches_frame(bounds)).then_some(draw)
+    }
+}
+
 impl Submitted {
     /// Associate only a submitted draw with its counter copy. An emulated
     /// list has no planned bound. A count-only pass or a zero limit cannot
     /// attest to any drawn geometry.
-    pub(crate) fn matches(self, frame: &FrameBounds, serial: Option<u64>, read: impl Fn(usize) -> u32) -> bool {
-        if frame.frame == 0
-            || frame.probe_count.is_some()
-            || self.started == 0
-            || self.face >= 6
-            || self.bound == 0
-            || !self.pos.is_finite()
-            || (if self.counted {
-                frame.probe.is_some()
+    fn matches_frame(self, frame: &FrameBounds) -> bool {
+        frame.frame != 0 && frame.probe_count.is_none() && self.started != 0
+            && self.face < 6 && self.bound != 0 && self.pos.is_finite()
+            && if self.counted {
+                frame.probe.is_none()
             } else {
-                self.owner != Owner::Single || frame.probe != Some((self.pos, self.face, self.bound))
-            })
-        {
+                self.owner == Owner::Single && frame.probe == Some((self.pos, self.face, self.bound))
+            }
+    }
+
+    pub(crate) fn matches(self, frame: &FrameBounds, serial: Option<u64>, read: impl Fn(usize) -> u32) -> bool {
+        if !self.matches_frame(frame) {
             return false;
         }
         // The instrumented cull stores the actual planes at command zero.
@@ -354,6 +368,38 @@ mod tests {
         input.encoded = Encoded::Face(5, Submitted { counted: false, ..single() });
         input.native_count = true;
         assert_eq!(input.report()["submitted"]["mode"], "indirect_count");
+    }
+
+    #[test]
+    fn sparse_probe_copy_requires_this_single_face_and_its_actual_bound_mode() {
+        let draw = single();
+        let current = Encoded::Face(15, draw);
+        let frame = FrameBounds { frame: 28, ..Default::default() };
+        let job = Some((draw.face, draw.pos));
+        let valid = |encoded: Encoded| encoded.single_for_capture(15, job, &frame).is_some();
+        assert!(valid(current));
+        for invalid in [
+            Encoded::Idle,
+            Encoded::Ambiguous,
+            Encoded::Face(14, draw),
+            Encoded::Face(15, Submitted { bound: 0, ..draw }),
+            Encoded::Face(15, Submitted { started: 16, ..draw }),
+            Encoded::Face(15, Submitted { face: 5, ..draw }),
+            Encoded::Face(15, Submitted { pos: Vec3::Y, ..draw }),
+            Encoded::Face(15, Submitted { counted: false, ..draw }),
+            Encoded::Face(15, Submitted { owner: Owner::Grid { anchor: 0, slot: 1, interior: false }, ..draw }),
+        ] {
+            assert!(!valid(invalid));
+        }
+        assert!(current.single_for_capture(15, None, &frame).is_none());
+        let count_only = FrameBounds { probe_count: Some(draw.pos), ..frame };
+        assert!(current.single_for_capture(15, job, &count_only).is_none());
+        let planned = FrameBounds { probe: Some((draw.pos, draw.face, draw.bound)), ..frame };
+        assert!(current.single_for_capture(15, job, &planned).is_none());
+        let bounded = Encoded::Face(15, Submitted { counted: false, ..draw });
+        assert!(bounded.single_for_capture(15, job, &planned).is_some());
+        let changed = FrameBounds { probe: Some((draw.pos, draw.face, 1)), ..frame };
+        assert!(bounded.single_for_capture(15, job, &changed).is_none());
     }
 
     #[test]

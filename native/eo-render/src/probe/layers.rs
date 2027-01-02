@@ -79,6 +79,26 @@ impl Drop for Request<'_> {
     }
 }
 
+fn single_requested(
+    face: u32,
+    current: Option<(u32, glam::Vec3)>,
+    counted: bool,
+    bounds: &crate::FrameBounds,
+) -> bool {
+    let Some((scheduled, pos)) = current else {
+        return false;
+    };
+    if bounds.probe_count.is_some() || scheduled != face || !pos.is_finite() {
+        return false;
+    }
+    // The count-emulated list deliberately has no preplanned bound.
+    // Both paths still need an actual single-owner draw before copying.
+    match bounds.probe {
+        None => counted,
+        Some((eye, planned, limit)) => !counted && eye == pos && planned == face && limit > 0,
+    }
+}
+
 /// None means this renderer has no diagnostic capture or the requested
 /// layer is not being refreshed. Never fall back to the last stored layer.
 pub fn prepare(renderer: &Renderer, layer: Layer) -> Result<Option<Request<'_>>> {
@@ -126,11 +146,13 @@ pub fn prepare(renderer: &Renderer, layer: Layer) -> Result<Option<Request<'_>>>
             None
         }
         Layer::Probe(face) => {
-            let Some((eye, planned, _)) = bounds.probe else {
-                return Ok(None);
-            };
             let mut state = renderer.probe.state.lock().unwrap();
-            if planned != face || state.this_frame != Some((face, eye)) {
+            if !single_requested(
+                face,
+                state.this_frame,
+                renderer.probe.in_count_emulation(),
+                &bounds,
+            ) {
                 return Ok(None);
             }
             let ticket = Ticket {
@@ -272,11 +294,13 @@ impl Request<'_> {
     /// Reject skipped draws and do not copy the previous contents.
     pub fn copy(self, ctx: &GpuContext, enc: &mut wgpu::CommandEncoder) -> Result<Option<Pending>> {
         let r = self.renderer;
-        if !r.frame_bounds().is_some_and(|m| m.frame == self.frame)
-            || !r
-                .cluster_draw
-                .as_ref()
-                .is_some_and(|c| c.stats().submitted_serial == self.serial)
+        let Some(bounds) = r.frame_bounds().filter(|m| m.frame == self.frame) else {
+            return Ok(None);
+        };
+        if !r
+            .cluster_draw
+            .as_ref()
+            .is_some_and(|c| c.stats().submitted_serial == self.serial)
         {
             return Ok(None);
         }
@@ -328,14 +352,18 @@ impl Request<'_> {
                 if state.retain_depth.ticket != self.ticket || !state.retain_depth.stored {
                     return Ok(None);
                 }
-                let Some((actual, eye)) = state.this_frame else {
+                let Some(draw) =
+                    state
+                        .encoded
+                        .single_for_capture(state.frame, state.this_frame, &bounds)
+                else {
                     return Ok(None);
                 };
-                if actual != face {
+                if draw.face != face || draw.counted != probe.in_count_emulation() {
                     return Ok(None);
                 }
-                let vp =
-                    super::face_view_proj(eye, face, probe.c.near, probe.c.far).to_cols_array_2d();
+                let vp = super::face_view_proj(draw.pos, face, probe.c.near, probe.c.far)
+                    .to_cols_array_2d();
                 let depth = Input::new(probe.depth.texture(), 0, TextureFormat::Depth32Float)?;
                 let color = Input::new(
                     probe.raw_layers[face as usize].texture(),
@@ -433,6 +461,38 @@ impl Pending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_probe_depth_arms_counted_and_planned_faces_without_substitution() {
+        use crate::FrameBounds;
+        let eye = glam::Vec3::Y;
+        let job = Some((3, eye));
+        let counted = FrameBounds {
+            frame: 28,
+            ..Default::default()
+        };
+        let planned = FrameBounds {
+            probe: Some((eye, 3, 8)),
+            ..counted
+        };
+        let counts = FrameBounds {
+            probe_count: Some(eye),
+            ..counted
+        };
+        assert!(single_requested(3, job, true, &counted));
+        assert!(single_requested(3, job, false, &planned));
+        assert!(!single_requested(3, job, false, &counted));
+        assert!(!single_requested(3, job, true, &planned));
+        assert!(!single_requested(3, job, true, &counts));
+        assert!(!single_requested(3, None, true, &counted));
+        assert!(!single_requested(2, job, true, &counted));
+        assert!(!single_requested(
+            3,
+            Some((3, glam::Vec3::X)),
+            false,
+            &planned
+        ));
+    }
 
     #[test]
     fn clip_probe_depth_is_one_shot_and_does_not_follow_a_skipped_draw() {
