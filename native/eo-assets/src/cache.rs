@@ -23,6 +23,12 @@ pub const MAGIC: &[u8; 4] = b"EOMC";
 // Version 10 corrects winding on reflected glTF nodes. Earlier flattened
 // geometry has no node transforms from which to recover the affected faces.
 pub const VERSION: u32 = 10;
+// Only a posed batch has a different representation. Ordinary files and
+// content hashes (including regional packages) remain byte-identical.
+const POSED_VERSION: u32 = 11;
+fn model_version(m: &CookedModel) -> u32 {
+    if m.posed_parts.is_empty() { VERSION } else { POSED_VERSION }
+}
 const HEADER: usize = 4 + 4 + 32 + 8 + 32;
 
 pub fn model_path(cache_dir: &Path, sha256: &str) -> PathBuf {
@@ -157,6 +163,11 @@ pub fn encode(model: &CookedModel) -> Vec<u8> {
             }
         }
     }
+    if !model.posed_parts.is_empty() {
+        w.0.extend_from_slice(b"POSE");
+        w.u32(model.posed_parts.len() as u32);
+        for &part in &model.posed_parts { w.u32(part); }
+    }
     w.0
 }
 
@@ -244,6 +255,17 @@ pub fn decode(b: &[u8]) -> Result<CookedModel> {
             });
         }
     }
+    if b[r.at..].starts_with(b"POSE") {
+        r.take(4)?;
+        let count = r.u32()? as usize;
+        anyhow::ensure!((1..=np).contains(&count), "cache: invalid posed part count");
+        for _ in 0..count {
+            let part = r.u32()?;
+            anyhow::ensure!((part as usize) < np && m.posed_parts.last().is_none_or(|&p| p < part),
+                "cache: invalid posed part");
+            m.posed_parts.push(part);
+        }
+    }
     if r.at != b.len() {
         bail!("cache payload has {} trailing bytes", b.len() - r.at);
     }
@@ -262,7 +284,7 @@ fn write_with_images(path: &Path, model: &CookedModel, source_sha256: &str, imag
     payload.extend_from_slice(&u32::try_from(payload.len() - start)?.to_le_bytes());
     let mut out = Vec::with_capacity(HEADER + payload.len());
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&VERSION.to_le_bytes());
+    out.extend_from_slice(&model_version(model).to_le_bytes());
     out.extend_from_slice(&hex_to_bytes(source_sha256)?);
     out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
     out.extend_from_slice(&Sha256::digest(&payload));
@@ -292,7 +314,7 @@ fn read_with_images(path: &Path, source_sha256: &str, directory: Option<&Path>) 
         bail!("{}: not a model cache file", path.display());
     }
     let version = u32::from_le_bytes(b[4..8].try_into().unwrap());
-    if version != VERSION {
+    if version != VERSION && version != POSED_VERSION {
         bail!("{}: cache version {version}, want {VERSION}", path.display());
     }
     if b[8..40] != hex_to_bytes(source_sha256)? {
@@ -315,7 +337,9 @@ fn read_with_images(path: &Path, source_sha256: &str, directory: Option<&Path>) 
             image.read(directory)?;
         }
     }
-    decode(&body[..end])
+    let model = decode(&body[..end])?;
+    anyhow::ensure!(version == model_version(&model), "cache: inconsistent pose version");
+    Ok(model)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -330,12 +354,33 @@ pub enum LoadSource {
 /// verified + cooked from the GLB under `repo_root/public` and cached.
 /// A digest or length mismatch of the GLB is an error; nothing is drawn from it.
 pub fn load_model(repo_root: &Path, cache_dir: Option<&Path>, asset: &AssetRef) -> Result<(CookedModel, LoadSource)> {
+    load_model_with_counts(repo_root, cache_dir, asset, None)
+}
+
+/// The placement loader already inspected the GLB header to reserve slots.
+/// Isolate authored morphs from old, correctly signed bind-pose caches.
+pub fn load_model_with_counts(
+    repo_root: &Path, cache_dir: Option<&Path>, asset: &AssetRef, counts: Option<crate::glb::GlbCounts>,
+) -> Result<(CookedModel, LoadSource)> {
     let source = asset.path(repo_root);
     let directory = source.parent().context("missing GLB directory")?;
-    if let Some(dir) = cache_dir {
+    let paths = if let Some(dir) = cache_dir {
         let p = model_path(dir, &asset.sha256);
+        let morph = p.with_extension("morph.eomc");
+        let posed = match counts {
+            Some(c) => c.default_morph,
+            None if morph.is_file() => true,
+            None if p.is_file() && source.exists() => crate::glb::peek_default_morph(&source)?,
+            None => false,
+        };
+        Some((p, morph, posed))
+    } else {
+        None
+    };
+    if let Some((ordinary, morph, posed)) = &paths {
+        let p = if *posed { morph } else { ordinary };
         if p.exists() {
-            match read_with_images(&p, &asset.sha256, Some(directory)) {
+            match read_with_images(p, &asset.sha256, Some(directory)) {
                 Ok(m) => return Ok((m, LoadSource::Cache)),
                 Err(e) => eprintln!("model cache: {e:#}; re-cooking"),
             }
@@ -344,8 +389,9 @@ pub fn load_model(repo_root: &Path, cache_dir: Option<&Path>, asset: &AssetRef) 
     let bytes = read_verified(&source, asset)?;
     let mut images = Vec::new();
     let model = cook_file(&bytes, directory, &mut images).with_context(|| format!("cooking {}", asset.url))?;
-    if let Some(dir) = cache_dir {
-        write_with_images(&model_path(dir, &asset.sha256), &model, &asset.sha256, &images)?;
+    if let Some((ordinary, morph, posed)) = paths {
+        let p = if posed || !model.posed_parts.is_empty() { morph } else { ordinary };
+        write_with_images(&p, &model, &asset.sha256, &images)?;
     }
     Ok((model, LoadSource::Cooked))
 }

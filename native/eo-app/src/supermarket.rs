@@ -1437,6 +1437,7 @@ mod tests {
             primitives: 2,
             dropped_shadow_nodes: 0,
             dropped_shadow_triangles: 0,
+            posed_parts: Vec::new(),
         }
     }
 
@@ -1478,6 +1479,7 @@ mod tests {
             primitives: 1,
             dropped_shadow_nodes: 0,
             dropped_shadow_triangles: 0,
+            posed_parts: Vec::new(),
         };
         let shell_resolved = vec![materials.resolve(kit, &shell.materials[0])];
 
@@ -1985,6 +1987,7 @@ mod tests {
             primitives: 3,
             dropped_shadow_nodes: 0,
             dropped_shadow_triangles: 0,
+            posed_parts: Vec::new(),
         };
         let uvs = vec![
             [0.125, 0.875],

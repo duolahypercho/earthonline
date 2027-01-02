@@ -126,6 +126,9 @@ pub struct CookedModel {
     pub normals: Vec<u32>,
     pub indices: Vec<u32>,
     pub parts: Vec<CookedPart>,
+    /// Sorted material batches with indexed vertices changed by an authored
+    /// default morph. An empty list is the original rigid representation.
+    pub posed_parts: Vec<u32>,
     pub materials: Vec<CookedMaterial>,
     pub min: [f32; 3],
     pub max: [f32; 3],
@@ -423,8 +426,52 @@ fn materials_of(doc: &gltf::Document) -> Vec<CookedMaterial> {
 }
 
 struct PrimOut {
+    posed: bool,
     material: u32,
     indices: Vec<u32>,
+}
+
+// Static import only. Animated scenes and skin palettes have their own
+// ownership. Node weights override the mesh defaults, including all-zero.
+fn baked_weights<'a>(eligible: bool, node: Option<&'a [f32]>, mesh: Option<&'a [f32]>) -> Option<&'a [f32]> {
+    node.or(mesh).filter(|w| eligible && w.iter().any(|&x| x != 0.))
+}
+
+#[derive(Default, Clone)]
+struct Morph {
+    position: Vec3,
+    normal: Vec3,
+    changed: bool,
+}
+
+fn morph_deltas(
+    p: &gltf::Primitive<'_>, blob: Option<&[u8]>, count: usize, weights: &[f32],
+) -> Result<Vec<Morph>> {
+    use gltf::accessor::{DataType, Dimensions, Iter};
+    anyhow::ensure!(weights.len() == p.morph_targets().len(), "morph weight count mismatch");
+    let mut deltas = vec![Morph::default(); count];
+    for (target, &weight) in p.morph_targets().zip(weights) {
+        anyhow::ensure!(weight.is_finite(), "non-finite morph weight");
+        if weight == 0. { continue; }
+        // Native tangents come from the final triangles and their UVs.
+        for (normal, input) in [(false, target.positions()), (true, target.normals())] {
+            let Some(a) = input else { continue };
+            anyhow::ensure!(!normal || p.get(&gltf::Semantic::Normals).is_some(), "morph without base NORMAL");
+            anyhow::ensure!(a.count() == count && a.data_type() == DataType::F32
+                && a.dimensions() == Dimensions::Vec3, "invalid morph delta format or count");
+            check_stride(&a)?;
+            let values = Iter::<[f32; 3]>::new(a, |b| match b.source() {
+                gltf::buffer::Source::Bin => blob,
+                gltf::buffer::Source::Uri(_) => None,
+            }).context("unreadable morph delta")?;
+            for (d, v) in deltas.iter_mut().zip(values) {
+                let lane = if normal { &mut d.normal } else { &mut d.position };
+                *lane += Vec3::from(v) * weight;
+                anyhow::ensure!(lane.is_finite(), "non-finite morph delta");
+            }
+        }
+    }
+    Ok(deltas)
 }
 
 // The glTF reader selects typed iterators directly from the accessor format.
@@ -610,6 +657,8 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
             }
             continue;
         }
+        let weights = baked_weights(node.skin().is_none() && doc.animations().len() == 0,
+            node.weights(), mesh.weights());
         for p in mesh.primitives() {
             let (vertex_count, index_count) = triangle_layout(&p)
                 .with_context(|| format!("mesh {} primitive {}", mesh.index(), p.index()))?;
@@ -622,8 +671,16 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
             });
             let positions = reader.read_positions().context("unreadable POSITION")?;
             model.positions.reserve(positions.len());
-            for position in positions {
-                let wp = world.transform_point3(Vec3::from(position));
+            let mut morph = weights.map(|w| morph_deltas(&p, blob, vertex_count as usize, w)).transpose()?;
+            for (i, position) in positions.enumerate() {
+                let local = Vec3::from(position);
+                let wp = if let Some(d) = morph.as_mut() {
+                    let posed = world.transform_point3(local + d[i].position);
+                    d[i].changed = posed != world.transform_point3(local);
+                    posed
+                } else {
+                    world.transform_point3(local)
+                };
                 anyhow::ensure!(wp.is_finite(), "non-finite transformed POSITION");
                 model.positions.push(wp.to_array());
             }
@@ -633,8 +690,15 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
                 anyhow::ensure!(linear.determinant() != 0., "singular transform for NORMAL");
                 let normal_m = linear.inverse().transpose();
                 model.normals.reserve(normals.len());
-                for normal in normals {
-                    let n = normal_m * Vec3::from(normal);
+                for (i, normal) in normals.enumerate() {
+                    let local = Vec3::from(normal);
+                    let n = if let Some(d) = morph.as_mut() {
+                        let posed = normal_m * (local + d[i].normal);
+                        d[i].changed |= pack_normal(posed) != pack_normal(normal_m * local);
+                        posed
+                    } else {
+                        normal_m * local
+                    };
                     anyhow::ensure!(n.is_finite(), "non-finite transformed NORMAL");
                     model.normals.push(pack_normal(n));
                 }
@@ -716,7 +780,8 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
                 }
             };
             model.primitives += 1;
-            prims.push(PrimOut { material, indices });
+            let posed = morph.is_some_and(|d| indices.iter().any(|&i| d[(i - base) as usize].changed));
+            prims.push(PrimOut { material, indices, posed });
         }
     }
     for coords in [&mut model.uv0, &mut model.uv1] {
@@ -733,7 +798,9 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
     for m in order {
         let first = model.indices.len() as u32;
         let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
+        let mut posed = false;
         for p in prims.iter().filter(|p| p.material == m) {
+            posed |= p.posed;
             for &i in &p.indices {
                 let v = model.positions[i as usize];
                 for k in 0..3 {
@@ -745,6 +812,7 @@ fn cook_mesh_colored(bytes: &[u8], mut uv: Option<&mut Vec<[f32; 2]>>, mut visib
         }
         let count = model.indices.len() as u32 - first;
         if count > 0 {
+            if posed { model.posed_parts.push(model.parts.len() as u32); }
             model.parts.push(CookedPart { material: m, first_index: first, index_count: count, min: mn, max: mx });
         }
     }
@@ -821,6 +889,8 @@ pub struct GlbCounts {
     pub primitives: u32,
     /// Materials the GLB declares (plus the default one if a primitive has none).
     pub materials: u32,
+    /// A GLB with effective default weights needs a pose-aware cache key.
+    pub default_morph: bool,
     /// Distinct materials the drawn primitives use = parts after cooking.
     pub parts: u32,
 }
@@ -838,10 +908,7 @@ pub fn peek_counts(path: &Path) -> Result<GlbCounts> {
     Ok(peek_header(path)?.counts)
 }
 
-/// Read only the JSON chunk of a GLB and total what its default scene draws
-/// (shadow-proxy nodes excluded, as `cook_glb` excludes them). Enough to
-/// reserve GPU space and resolve materials before the model is loaded.
-pub fn peek_header(path: &Path) -> Result<GlbHeader> {
+fn read_header(path: &Path) -> Result<gltf::json::Root> {
     use std::io::Read;
     let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut head = [0u8; 20];
@@ -850,10 +917,32 @@ pub fn peek_header(path: &Path) -> Result<GlbHeader> {
         bail!("{}: not a GLB", path.display());
     }
     let len = u32::from_le_bytes(head[12..16].try_into().unwrap()) as usize;
+    anyhow::ensure!(len as u64 <= f.metadata()?.len().saturating_sub(20), "truncated GLB header");
     let mut json = vec![0u8; len];
     f.read_exact(&mut json)?;
-    let root: gltf::json::Root = gltf::json::deserialize::from_slice(&json).map_err(|e| anyhow!("{}: {e}", path.display()))?;
-    let mut c = GlbCounts { materials: root.materials.len() as u32, ..Default::default() };
+    gltf::json::deserialize::from_slice(&json).map_err(|e| anyhow!("{}: {e}", path.display()))
+}
+
+// A cache-key check alone must not walk an unverified hierarchy or
+// dereference unchecked accessor indices.
+fn default_morph(root: &gltf::json::Root) -> bool {
+    root.animations.is_empty() && root.nodes.iter().any(|node| {
+        let Some(mesh) = node.mesh.and_then(|m| root.meshes.get(m.value())) else { return false };
+        baked_weights(node.skin.is_none(), node.weights.as_deref(), mesh.weights.as_deref()).is_some()
+    })
+}
+
+pub(crate) fn peek_default_morph(path: &Path) -> Result<bool> {
+    Ok(default_morph(&read_header(path)?))
+}
+
+/// Read only the JSON chunk of a GLB and total what its default scene draws
+/// (shadow-proxy nodes excluded, as `cook_glb` excludes them). Enough to
+/// reserve GPU space and resolve materials before the model is loaded.
+pub fn peek_header(path: &Path) -> Result<GlbHeader> {
+    let root = read_header(path)?;
+    let mut c = GlbCounts { materials: root.materials.len() as u32, default_morph: default_morph(&root),
+        ..Default::default() };
     let mut used: Vec<u32> = Vec::new();
     let scene = root.scene.map(|s| s.value()).unwrap_or(0);
     let mut any_default = false;
@@ -935,6 +1024,83 @@ mod geometry_tests {
             json: serde_json::to_vec(&doc).unwrap().into(),
             bin: Some(bin.into()),
         }.to_vec().unwrap()
+    }
+
+    fn morph_fixture(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+        fixture(|doc, bin| {
+            // The middle vertex of the first mesh moves out of the plane.
+            // A second material uses the same weights and a zero target.
+            for z in [0f32, 1., 0., 0., 0., 0.] {
+                bin.extend([0., 0., z].into_iter().flat_map(f32::to_le_bytes));
+            }
+            doc["buffers"][0]["byteLength"] = json!(bin.len());
+            doc["bufferViews"][0]["byteLength"] = json!(bin.len());
+            doc["materials"] = json!([{}, {}]);
+            doc["meshes"][0]["weights"] = json!([0.25]);
+            for i in 0usize..2 {
+                doc["accessors"].as_array_mut().unwrap().push(json!({
+                    "bufferView":0, "byteOffset":100 + i * 36, "componentType":5126,
+                    "count":3, "type":"VEC3", "min":[0,0,0], "max":[0,0,1-i]
+                }));
+                let p = &mut doc["meshes"][0]["primitives"][i];
+                p["material"] = json!(i);
+                p["targets"] = json!([{"POSITION":4 + i}]);
+            }
+            doc["meshes"][0]["primitives"][0]["targets"][0]["NORMAL"] = json!(0);
+            edit(doc);
+        })
+    }
+
+    #[test]
+    fn glb_default_morph_obeys_node_weights_and_keeps_unchanged_parts_rigid() {
+        let _lock = crate::mesh_polish::POLISH_SWITCH_TEST_LOCK.lock().unwrap();
+        let base = cook_glb(&morph_fixture(|_| {})).unwrap();
+        assert_eq!(base.posed_parts, [0]);
+        assert_eq!(base.positions[1], [1., 0., 0.25]);
+        assert_eq!(base.parts[0].max[2], 0.25);
+        assert_eq!(base.parts[1].max[2], 0.);
+        assert_eq!(base.parts.iter().map(|p| p.material).collect::<Vec<_>>(), [0, 1]);
+        let posed = cook_glb(&morph_fixture(|doc| {
+            doc["nodes"][0]["scale"] = json!([2,1,3]);
+            doc["nodes"][0]["weights"] = json!([0.5]);
+        })).unwrap();
+        assert_eq!(posed.positions[1], [2., 0., 1.5]);
+        assert!(unpack_normal(posed.normals[1]).x > 0.);
+        let zero = cook_glb(&morph_fixture(|doc| doc["nodes"][0]["weights"] = json!([0]))).unwrap();
+        assert!(zero.posed_parts.is_empty());
+        assert_eq!(zero.positions[1], [1., 0., 0.]);
+        assert!(cook_glb(&morph_fixture(|doc| doc["accessors"][4]["count"] = json!(2))).is_err());
+        assert!(cook_glb(&morph_fixture(|doc| doc["nodes"][0]["weights"] = json!([1,1]))).is_err());
+    }
+
+    #[test]
+    fn glb_default_morph_skips_legacy_bind_cache_and_reopens_exact_batches() {
+        use crate::cache::{self, LoadSource};
+        let _lock = crate::mesh_polish::POLISH_SWITCH_TEST_LOCK.lock().unwrap();
+        let bytes = morph_fixture(|_| {});
+        let asset = AssetRef { url: "posed.glb".into(), sha256: sha256_hex(&bytes),
+            bytes: bytes.len() as u64, storey: None };
+        let root = std::env::temp_dir().join(format!("eo-glb-morph-{}", std::process::id()));
+        let dir = root.join("cache");
+        std::fs::create_dir_all(root.join("public")).unwrap();
+        std::fs::write(asset.path(&root), &bytes).unwrap();
+        let counts = peek_counts(&asset.path(&root)).unwrap();
+        assert!(counts.default_morph);
+        let old = cook_glb(&morph_fixture(|doc| doc["nodes"][0]["weights"] = json!([0]))).unwrap();
+        let path = cache::model_path(&dir, &asset.sha256);
+        cache::write(&path, &old, &asset.sha256).unwrap();
+        let (posed, source) = cache::load_model_with_counts(&root, Some(&dir), &asset, Some(counts)).unwrap();
+        assert_eq!(source, LoadSource::Cooked);
+        assert_eq!(posed.posed_parts, [0]);
+        let (warm, source) = cache::load_model(&root, Some(&dir), &asset).unwrap();
+        assert_eq!(source, LoadSource::Cache);
+        assert_eq!(warm, posed);
+        assert_eq!(cache::read(&path, &asset.sha256).unwrap(), old);
+        let mut payload = cache::encode(&posed);
+        let n = payload.len();
+        payload[n-4..].copy_from_slice(&(posed.parts.len() as u32).to_le_bytes());
+        assert!(cache::decode(&payload).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn map_png() -> Vec<u8> {
