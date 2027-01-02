@@ -12,6 +12,7 @@ struct Part {
     draw: GpuObject,
     digest: Option<String>,
     original_material: Option<u32>,
+    baked_pose: Option<u64>,
 }
 
 struct Model {
@@ -36,7 +37,7 @@ impl Model {
         record: &str,
         revision: &str,
         up: &ModelUpload,
-        bindings: &BTreeMap<u32, Option<(Primitive, [u8; 32])>>,
+        bindings: &BTreeMap<u32, Option<(Primitive, [u8; 32], Option<u64>)>>,
     ) -> Self {
         // Same placement key as authored::model_primitive. The vertices have
         // already been transformed, painted and assigned any packed UVs.
@@ -58,29 +59,30 @@ impl Model {
                 {
                     return None;
                 }
-                let (signature, original_material) = match bindings.get(&id) {
-                    Some(Some((p, hash)))
+                let (signature, original_material, baked_pose) = match bindings.get(&id) {
+                    Some(Some((p, hash, pose)))
                         if p.scene_id == id
                             && p.key.source.as_ref() == source
                             && p.key.object == key
                             && p.key.part as usize == i
-                            && p.rigid
+                            && *pose == (!p.rigid).then(|| p.baked_serial())
                             && draw.kind == ObjectKind::Model as u32
                             && p.resolved_material == draw.material
                             && hex(&p.revision) == revision =>
                     {
-                        (Some(*hash), Some(p.original_material))
+                        (Some(*hash), Some(p.original_material), *pose)
                     }
                     Some(_) => return None,
                     // A blended sibling occupies a real part slot, but cannot
                     // contribute an opaque camera or material signature.
-                    None if draw.kind == (ObjectKind::Model as u32 | BLEND_BIT) => (None, None),
-                    None => (Some(up.secondary_signature(i, base.index)?), None),
+                    None if draw.kind == (ObjectKind::Model as u32 | BLEND_BIT) => (None, None, None),
+                    None => (Some(up.secondary_signature(i, base.index)?), None, None),
                 };
                 Some(Part {
                     draw: *draw,
                     digest: signature.as_ref().map(hex),
                     original_material,
+                    baked_pose,
                 })
             })
             .collect();
@@ -130,7 +132,7 @@ impl Model {
             let scene_id = self.base.object.checked_add(part as u32)?;
             let index_offset = o.first_index.checked_sub(self.base.index)?;
             rows.push(json!({
-                "part":part, "scene_id":scene_id, "group":group,
+                "part":part, "scene_id":scene_id, "group":group, "baked_pose":entry.baked_pose,
                 "resolved_material":o.material, "registered_original_material":entry.original_material,
                 "first_index":o.first_index, "index_offset":index_offset, "index_count":o.index_count,
                 "upload_sha256":entry.digest, "exclusion":(o.kind & BLEND_BIT != 0).then_some("blended")
@@ -163,7 +165,7 @@ impl Model {
         Some(json!({
             "frame":frame, "serial":serial, "scene_id":scene_id, "object":self.object,
             "source":self.source, "revision":self.revision, "part":part, "group":o.lod_group,
-            "resolved_material":o.material, "upload_sha256":part_data.digest.as_ref()?,
+            "resolved_material":o.material, "upload_sha256":part_data.digest.as_ref()?, "baked_pose":part_data.baked_pose,
             "base_object":self.base.object, "base_vertex":self.base.vertex, "base_index":self.base.index,
             "index_offset":index_offset, "first_index":o.first_index, "index_count":o.index_count,
         }))
@@ -439,7 +441,7 @@ mod tests {
         let mut p =
             crate::authored::model_primitive("model.glb", "west", &revision, 0, 1, 11).unwrap();
         p.scene_id = 100;
-        let registered = |p| capture(&up, &BTreeMap::from([(100, Some((p, signature)))]));
+        let registered = |p| capture(&up, &BTreeMap::from([(100, Some((p, signature, None)))]));
         let matched = registered(p.clone());
         let parts = &receipt(&matched).unwrap()["parts"];
         assert_eq!(
@@ -452,6 +454,14 @@ mod tests {
                 .tracked("west", "model.glb", &revision, 7, 2, &[10, 12])
                 .is_none()
         );
+        let mut posed = p.clone();
+        posed.rigid = false;
+        assert!(receipt(&registered(posed.clone())).is_none());
+        let serial = posed.baked_serial();
+        let with_pose = |stamp| capture(&up, &BTreeMap::from([(100,
+            Some((posed.clone(), signature, Some(stamp))))]));
+        assert!(receipt(&with_pose(serial ^ 1)).is_none());
+        assert_eq!(receipt(&with_pose(serial)).unwrap()["parts"][0]["baked_pose"], serial);
         p.key.part = 1;
         assert!(receipt(&registered(p)).is_none());
         assert!(receipt(&capture(&up, &BTreeMap::from([(100, None)]))).is_none());

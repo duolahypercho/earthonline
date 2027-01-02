@@ -35,6 +35,14 @@ pub struct Primitive {
     pub rigid: bool,
 }
 
+impl Primitive {
+    /// Immutable authored morphs change only when the verified asset changes.
+    /// The full revision and placement key are checked alongside this serial.
+    pub(crate) fn baked_serial(&self) -> u64 {
+        u64::from_le_bytes(self.revision[..8].try_into().unwrap())
+    }
+}
+
 pub mod animated;
 pub(crate) mod displacement;
 mod placed;
@@ -248,7 +256,7 @@ pub fn validate<'a>(
     validate_frame(vertices, indices, objects, materials, primitives, None)
 }
 
-fn validate_frame<'a>(
+pub(crate) fn validate_frame<'a>(
     vertices: &[Vertex],
     indices: &[u32],
     objects: &[GpuObject],

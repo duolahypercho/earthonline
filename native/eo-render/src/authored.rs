@@ -930,7 +930,7 @@ impl AuthoredSet {
             // Headers never decode images. Only models referring to extension maps need
             // the verified binary here, so we can assign global layers before streaming.
             let prepared = if pbr.maps() && header.has_extension_maps {
-                let loaded = eo_assets::load_model(repo_root, cache, &asset)?;
+                let loaded = eo_assets::cache::load_model_with_counts(repo_root, cache, &asset, Some(c))?;
                 set.materials.register_gltf_uvs(&loaded.0)?;
                 Some(loaded)
             } else {
@@ -1329,7 +1329,7 @@ impl Streamer {
                     let t = Instant::now();
                     let building = &set.buildings[i];
                     let prepared = building.prepared.lock().unwrap().take().map(|loaded| *loaded);
-                    let r = prepared.map_or_else(|| eo_assets::load_model(&repo, cache.as_deref(), &building.asset), Ok)
+                    let r = prepared.map_or_else(|| eo_assets::cache::load_model_with_counts(&repo, cache.as_deref(), &building.asset, Some(building.counts)), Ok)
                         .and_then(|(model, src)| {
                             let mut up = model_upload(&set, i, &model, base, &materials)?;
                             up.source = src;
@@ -2410,6 +2410,95 @@ mod kit_repeat_tests {
         assert_eq!(uv0_sign_flags(uv, "door:stainless"), uv);
         assert_eq!(uv0_sign_flags(uv, "interior-sign"), uv);
         assert_eq!(uv0_sign_flags(0, "panel:outdoor-sign"), 0);
+    }
+
+    #[test]
+    fn camera_model_import_bakes_only_the_default_morph_on_original_material() {
+        use crate::cluster_draw::kit::ModelPages;
+        use eo_assets::cache::{decode, encode};
+        use glam::{DMat4, DVec3};
+        use serde_json::json;
+        use std::sync::atomic::AtomicUsize;
+
+        // A raised centre in an otherwise planar grid. Include a second
+        // instance on the same material with an explicit zero override.
+        let n = 32u32;
+        let mut pos = Vec::new();
+        let mut delta = Vec::new();
+        let mut indices = Vec::new();
+        for y in 0..=n {
+            for x in 0..=n {
+                pos.push([x as f32, y as f32, 0.]);
+                delta.push([0f32, 0., if (x, y) == (16, 16) { 1. } else { 0. }]);
+                if x < n && y < n {
+                    let i = y * (n + 1) + x;
+                    let j = i + n + 1;
+                    indices.extend([i, i + 1, j + 1, i, j + 1, j]);
+                }
+            }
+        }
+        let mut bin = bytemuck::cast_slice::<[f32; 3], u8>(&pos).to_vec();
+        let span = bin.len();
+        bin.extend_from_slice(bytemuck::cast_slice(&delta));
+        bin.extend_from_slice(bytemuck::cast_slice(&indices));
+        let doc = json!({
+            "asset":{"version":"2.0"}, "scenes":[{"nodes":[0,1]}],
+            "nodes":[{"mesh":0},{"mesh":0,"translation":[40,0,0],"weights":[0]}],
+            "buffers":[{"byteLength":bin.len()}], "bufferViews":[{"buffer":0,"byteLength":bin.len()}],
+            "accessors":[
+                {"bufferView":0,"componentType":5126,"count":pos.len(),"type":"VEC3","min":[0,0,0],"max":[32,32,0]},
+                {"bufferView":0,"byteOffset":span,"componentType":5126,"count":pos.len(),"type":"VEC3","min":[0,0,0],"max":[0,0,1]},
+                {"bufferView":0,"byteOffset":2*span,"componentType":5125,"count":indices.len(),"type":"SCALAR"}
+            ],
+            "meshes":[{"weights":[0.5],"primitives":[
+                {"attributes":{"POSITION":0},"indices":2,"material":0,"targets":[{"POSITION":1}]}
+            ]}], "materials":[{}]
+        });
+        let bytes = gltf::binary::Glb {
+            header: gltf::binary::Header { magic: *b"glTF", version: 2, length: 0 },
+            json: serde_json::to_vec(&doc).unwrap().into(), bin: Some(bin.into()),
+        }.to_vec().unwrap();
+        let cold = eo_assets::glb::cook_glb(&bytes).unwrap();
+        let warm = decode(&encode(&cold)).unwrap();
+        assert_eq!(cold.posed_parts, [0]);
+        assert_eq!(cold.positions.iter().filter(|v| v[2] == 0.5).count(), 1);
+        let mut set = AuthoredSet::empty();
+        set.materials.gpu.push(GpuMaterial::vertex_colour());
+        let frame = eo_assets::placement::footprint_frame(
+            &[DVec2::ZERO, DVec2::X, DVec2::ONE, DVec2::Y], 0,
+        ).unwrap();
+        set.buildings.push(AuthoredBuilding {
+            id: "test".into(), record_key: "placement".into(), group: 7,
+            asset: AssetRef { url: "grid.glb".into(), sha256: eo_assets::glb::sha256_hex(&bytes),
+                bytes: bytes.len() as u64, storey: None },
+            placement: Placement { world_from_model: DMat4::from_translation(DVec3::NEG_Z * 40.),
+                frame, base_y: 0., drift_m: 0., lod_center: DVec3::ZERO, lod_radius: 100. },
+            slot: ModelSlot { vertex_offset: 0, vertex_count: cold.positions.len() as u32,
+                index_offset: 0, index_count: cold.indices.len() as u32, object_offset: 0, object_count: 1 },
+            counts: GlbCounts { default_morph: true, ..Default::default() }, material_map: vec![1],
+            prepared: Mutex::new(None), weather: Default::default(),
+        });
+        let arena = ArenaBase { vertex: 500, index: 900, object: 12 };
+        for model in [&cold, &warm] {
+            let mut up = model_upload(&set, 0, model, arena, &set.materials.gpu).unwrap();
+            let submit = |up: &ModelUpload, offers| ModelPages::from_model(up, 900, &set.materials,
+                &Arc::new(AtomicUsize::new(offers)), &set.buildings[0], model);
+            for (offers, reduced) in [(0, true), (1 << 20, false)] {
+                let pages = submit(&up, offers).unwrap();
+                let (p, serial, paged) = pages.imported_part(&up, arena.object, arena.index).unwrap();
+                assert_eq!(p.scene_id, arena.object);
+                assert_eq!((p.original_material, p.resolved_material), (0, 1));
+                assert!(!p.rigid);
+                assert_eq!(serial, Some(p.baked_serial()));
+                assert_eq!(paged, reduced);
+            }
+            let stale = submit(&up, 1 << 20).unwrap();
+            up.vertices[0].pos[0] += 0.125;
+            assert!(stale.imported_part(&up, arena.object, arena.index).is_none());
+            up.vertices[0].pos[0] -= 0.125;
+            up.vertices[0].normal = 26 << 24;
+            assert!(submit(&up, 0).is_none(), "shader motion must retain ordinary ownership");
+        }
     }
 
     #[test]

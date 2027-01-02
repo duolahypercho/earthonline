@@ -3,11 +3,27 @@
 //! are asset identities.
 use super::*;
 use crate::authored::{AuthoredBuilding, MaterialTable, model_primitive};
+use crate::cluster_geometry::submission::{BakedPose, Frame, Registration, State, validate_frame};
+
+// Only the native GLB cook can name a deformed batch. This is an immutable
+// snapshot for one revision, not a claim on a live animation frame. Bind
+// against the final worker vertices and recheck them on arena publication.
+pub(super) fn pose<'a>(
+    p: &'a Primitive, vertices: &'a [Vertex], baked: bool,
+) -> Option<BakedPose<'a>> {
+    if !baked || p.rigid { return None; }
+    Some(BakedPose { owner: p, serial: p.baked_serial(), first_vertex: 0, vertices })
+}
+
+pub(super) fn frame<'a>(pose: &'a BakedPose<'a>) -> Frame<'a> {
+    Frame { serial: pose.serial, poses: std::slice::from_ref(pose) }
+}
 
 #[derive(Clone)]
 pub(super) struct Binding {
     pub(super) primitive: Primitive,
     pub(super) signature: [u8; 32],
+    pub(super) baked_pose: Option<u64>,
     offset: u32,
     group: u32,
 }
@@ -20,15 +36,25 @@ impl Binding {
         vertices: &[Vertex],
         indices: &[u32],
     ) -> Option<Self> {
-        if !primitive.rigid || primitive.scene_id != 0 || primitive.resolved_material != o.material
-        {
-            return None;
-        }
+        Self::admitted(Registration { primitive: &primitive, state: State::Rigid }, o, base, vertices, indices)
+    }
+
+    pub(super) fn admitted(
+        registration: Registration<'_>, o: &GpuObject, base: u32, vertices: &[Vertex], indices: &[u32],
+    ) -> Option<Self> {
+        let p = registration.primitive;
+        if p.scene_id != 0 || p.resolved_material != o.material { return None; }
+        let baked_pose = match registration.state {
+            State::Rigid if p.rigid => None,
+            State::Posed(serial) if !p.rigid && serial == p.baked_serial() => Some(serial),
+            _ => return None,
+        };
         Some(Self {
+            baked_pose,
             signature: model_signature(o.material, vertices, indices)?,
             offset: o.first_index.checked_sub(base)?,
             group: o.lod_group,
-            primitive,
+            primitive: p.clone(),
         })
     }
 
@@ -78,7 +104,7 @@ impl ModelPages {
         // Exact siblings do not reserve page offers or acquire a new draw.
         // Preserve the worker binding even if no part admits a reduction.
         let mut pages =
-            Self::cook(upload, base, materials, budget, &register).unwrap_or_else(|| Self {
+            Self::cook_sources(upload, base, materials, budget, &register, &model.posed_parts).unwrap_or_else(|| Self {
                 parents: Vec::new(),
                 exact: Vec::new(),
             });
@@ -95,12 +121,34 @@ impl ModelPages {
             let Some(i) = model_indices(o, &upload.indices, base) else {
                 continue;
             };
-            let Some(p) = register(part) else { continue };
-            if let Some(binding) = Binding::new(p, o, base, &upload.vertices, i) {
+            let Some(mut p) = register(part) else { continue };
+            let binding = if model.posed_parts.binary_search(&(part as u32)).is_ok() {
+                // An exact sibling still needs the same pose checks, but
+                // must not reserve a reduced parent or build a second mesh.
+                let local = GpuObject { first_index: 0, base_vertex: 0, ..*o };
+                p.rigid = false;
+                let pose = pose(&p, &upload.vertices, true);
+                validate_frame(&upload.vertices, i, &[local], materials, std::slice::from_ref(&p),
+                    pose.as_ref().map(frame)).ok()
+                    .and_then(|batch| Binding::admitted(batch.registration(0)?, o, base, &upload.vertices, i))
+            } else {
+                Binding::new(p, o, base, &upload.vertices, i)
+            };
+            if let Some(binding) = binding {
                 pages.exact.push(binding);
             }
         }
         (!pages.parents.is_empty() || !pages.exact.is_empty()).then_some(pages)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn imported_part(
+        self, up: &crate::authored::ModelUpload, base: u32, index_base: u32,
+    ) -> Option<(Primitive, Option<u64>, bool)> {
+        let pending = PendingModel::prepare(base, &up.objects, &up.vertices, &up.indices,
+            index_base, Some(self), |_| true);
+        let binding = pending.parts.into_iter().find(|(id, _)| *id == base)?.1.registration?;
+        Some((binding.primitive, binding.baked_pose, !pending.parents.is_empty()))
     }
 
     pub(super) fn binding(&self, part: usize) -> Option<(&Binding, Option<&Arc<Cooked>>)> {

@@ -629,11 +629,21 @@ impl crate::authored::ModelUpload {
 }
 
 impl ModelPages {
+    #[cfg(test)]
     pub(crate) fn cook(
         upload: &crate::authored::ModelUpload, base: u32,
         materials: &crate::authored::MaterialTable,
         budget: &Arc<std::sync::atomic::AtomicUsize>,
-        mut register: impl FnMut(usize) -> Option<Primitive>,
+        register: impl FnMut(usize) -> Option<Primitive>,
+    ) -> Option<Self> {
+        Self::cook_sources(upload, base, materials, budget, register, &[])
+    }
+
+    fn cook_sources(
+        upload: &crate::authored::ModelUpload, base: u32,
+        materials: &crate::authored::MaterialTable,
+        budget: &Arc<std::sync::atomic::AtomicUsize>,
+        mut register: impl FnMut(usize) -> Option<Primitive>, posed: &[u32],
     ) -> Option<Self> {
         use crate::cluster_geometry::submission::opaque_material;
         use std::sync::atomic::Ordering::Relaxed;
@@ -661,7 +671,8 @@ impl ModelPages {
             }
             let permit = Permit(budget.clone());
             let Some(registration) = register(part) else { continue };
-            if let Some(p) = PartPages::cook(upload, base, materials, part, registration, permit) {
+            let baked = posed.binary_search(&(part as u32)).is_ok();
+            if let Some(p) = PartPages::cook(upload, base, materials, part, registration, permit, baked) {
                 parents.push(p);
             }
         }
@@ -672,9 +683,9 @@ impl ModelPages {
 impl PartPages {
     fn cook(
         upload: &crate::authored::ModelUpload, base: u32, materials: &crate::authored::MaterialTable,
-        part: usize, registration: Primitive, permit: Permit,
+        part: usize, mut registration: Primitive, permit: Permit, baked: bool,
     ) -> Option<Self> {
-        use crate::cluster_geometry::submission::validate_and_cook;
+        use crate::cluster_geometry::submission::cook_frame;
         let object = upload.objects.get(part)?;
         let indices = model_indices(object, &upload.indices, base)?;
         let mut local = *object;
@@ -683,8 +694,11 @@ impl PartPages {
         if registration.key.part as usize != part || registration.scene_id != 0 {
             return None;
         }
-        let (_, mesh) = validate_and_cook(
+        if baked { registration.rigid = false; }
+        let pose = imports::pose(&registration, &upload.vertices, baked);
+        let (batch, mesh) = cook_frame(
             &upload.vertices, indices, &[local], materials, std::slice::from_ref(&registration), None, true,
+            pose.as_ref().map(imports::frame),
         ).ok()?;
         if !mesh.page_report.applied || mesh.pages.is_empty() || mesh.object_ids != [0]
             || !mesh.extra_vertices.is_empty() || capacity_failure(&mesh, true, true).is_some()
@@ -694,7 +708,7 @@ impl PartPages {
             return None;
         }
         Some(Self {
-            binding: imports::Binding::new(registration, object, base, &upload.vertices, indices)?,
+            binding: imports::Binding::admitted(batch.registration(0)?, object, base, &upload.vertices, indices)?,
             part,
             mesh: Arc::new(mesh),
             _permit: permit,
@@ -709,9 +723,9 @@ struct PendingModel {
 }
 
 impl PendingModel {
-    fn upload_bindings(&self) -> BTreeMap<u32, Option<(Primitive, [u8; 32])>> {
+    fn upload_bindings(&self) -> BTreeMap<u32, Option<(Primitive, [u8; 32], Option<u64>)>> {
         self.parts.iter().filter_map(|(id, source)| {
-            let binding = source.registration.as_ref().map(|b| (b.primitive.clone(), b.signature));
+            let binding = source.registration.as_ref().map(|b| (b.primitive.clone(), b.signature, b.baked_pose));
             (binding.is_some() || source.check.reason == "changed_upload").then_some((*id, binding))
         }).collect()
     }
@@ -956,6 +970,7 @@ impl Catalog {
                 "part": p.key.part, "scene_id": p.scene_id,
                 "revision": p.revision.iter().map(|b| format!("{b:02x}")).collect::<String>(),
                 "original_material": p.original_material, "resolved_material": p.resolved_material,
+                "baked_pose": binding.baked_pose,
                 "upload_sha256": binding.signature.iter().map(|b| format!("{b:02x}")).collect::<String>(),
                 "first_index": source.model_first, "index_count": source.draw_count(),
                 "material_matches": c.materials.len() == c.mesh.clusters.len() && !c.materials.is_empty()
@@ -1400,7 +1415,7 @@ impl ClusterDraw {
     /// Only the clip upload observer reads these. Copy the signatures which
     /// prepare() has already checked against the final relocated buffers.
     /// A rejected worker binding must never appear as an ordinary sibling.
-    pub(crate) fn pending_model_bindings(&self, base: u32) -> BTreeMap<u32, Option<(Primitive, [u8; 32])>> {
+    pub(crate) fn pending_model_bindings(&self, base: u32) -> BTreeMap<u32, Option<(Primitive, [u8; 32], Option<u64>)>> {
         let stream = self.stream.lock().unwrap();
         stream.kit.catalog.pending.get(&base).map(PendingModel::upload_bindings).unwrap_or_default()
     }
@@ -1819,7 +1834,8 @@ mod tests {
         assert_eq!(verified.len(), 2);
         for part in [1usize, 2] {
             let id = 10 + part as u32;
-            let (primitive, signature) = verified[&id].as_ref().unwrap();
+            let (primitive, signature, baked) = verified[&id].as_ref().unwrap();
+            assert!(baked.is_none());
             assert_eq!(primitive.scene_id, id);
             assert_eq!(Some(*signature), up.secondary_signature(part, 900));
         }
