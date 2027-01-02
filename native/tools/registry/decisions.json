@@ -4677,8 +4677,7 @@
   },
   {
     "features": [
-      "grove-voxels",
-      "nanite-groves"
+      "grove-voxels"
     ],
     "owner": "eo-render",
     "decision": "conditional",

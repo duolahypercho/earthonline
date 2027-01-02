@@ -19,6 +19,7 @@
     "controls": [
       "nanite-foliage",
       "nanite-groves",
+      "grove-voxels",
       "fig-assembly",
       "foliage-velocity"
     ],
