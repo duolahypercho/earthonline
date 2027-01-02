@@ -387,6 +387,77 @@ fn sky_visibility_a_hit_without_a_cell_gets_the_sky_it_sees() {
     assert!(text.contains("* (e / LK_PI + sky) + rt_emitted(h);"));
 }
 
+// Run the real traversal and wall writer with scripted intersections. Distinct
+// colours tell a cached answer, a sun-lit hit and an open ray apart.
+#[test]
+fn sky_visibility_skips_excluded_hits_at_ray_limits_gpu() {
+    let shader = crate::wgsl!("../sky_visibility.wgsl");
+    let fill = with_walls(shader.split_once("// sv:fill\n").unwrap().1.split_once("// sv:read\n").unwrap().0);
+    let function = |name: &str| {
+        let text = &fill[fill.find(name).unwrap()..];
+        &text[..text.find("\n}").unwrap() + 2]
+    };
+    let limits = &fill[fill.find("const SV_REACH:").unwrap()..fill.find("var<workgroup> sv_ray:").unwrap()];
+    let src = [limits, r#"
+struct RtHit { hit: bool, t: f32, flags: u32, n: vec3f }
+const RT_F_GLASS = 1u;
+const RT_HF_PERSON = 2u;
+const RT_HF_CAR_PAINT = 4u;
+const RT_HF_WATER = 8u;
+const RT_HF_BACKFACE = 16u;
+const LH_NONE = 0xffffffffu;
+struct Cell { light: vec3f }
+var<private> lh_cells: array<Cell, 1>;
+var<private> sv_hit_plane: vec4f;
+var<private> scenario: u32;
+var<private> cached: bool;
+var<private> calls: u32;
+var<private> invalid: bool;
+fn rt_hit_ex(o: vec3f, d: vec3f, start: f32, end: f32, back: bool, cutoff: f32) -> RtHit {
+    invalid = invalid || !(start < end);
+    calls++;
+    var h = RtHit(true, f32(calls), RT_F_GLASS, d);
+    if (scenario < 5u) {
+        if (calls == SV_STEPS) {
+            h.flags = array<u32, 5>(0u, RT_F_GLASS, RT_HF_PERSON, RT_HF_CAR_PAINT, RT_HF_WATER)[scenario];
+        }
+    } else if (calls == 1u) {
+        h.t = end - array<f32, 3>(.01, .05, .1)[scenario - 5u];
+    } else {
+        h.t = end - .01;
+        h.flags = 0u;
+    }
+    return h;
+}
+fn br_hit(q: vec3f, d: vec3f, t: f32) -> u32 { return select(LH_NONE, 0u, cached); }
+fn sv_sun(h: RtHit, p: vec3f, lane: u32) -> vec3f { return vec3f(0., 1., 0.); }
+fn rt_sky_radiance(d: vec3f) -> vec3f { return vec3f(0., 0., 1.); }
+"#, function("fn sv_note("), function("fn sv_light("), r#"
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    scenario = id.x;
+    cached = id.y == 0u;
+    lh_cells[0].light = vec3f(1., 0., 0.);
+    let i = 2u * (8u * id.y + id.x);
+    results[i] = sv_light(vec3f(0.), vec3f(0., 0., 1.), 0u);
+    results[i + 1u] = vec4f(sv_hit_plane.w, f32(calls), select(0., 1., invalid), f32(SV_STEPS));
+}
+"#].join("\n");
+    let Some(rows) = crate::metal_energy_tests::read_grid(src, 8, 2) else { return };
+    for (i, row) in rows.iter().enumerate() {
+        let case = i % 8;
+        let opaque = case == 0 || case == 7;
+        let rgb = if !opaque { [0., 0., 1.] } else if i < 8 { [1., 0., 0.] } else { [0., 1., 0.] };
+        assert_eq!(&row[..3], &rgb, "lighting case {i}");
+        assert_eq!(row[3], 0., "inside case {i}");
+        let plane = match case { 0 => row[7], 7 => 59.99, _ => -1. };
+        assert!((row[4] - plane).abs() < 1e-5, "wall case {i}: {row:?}");
+        assert_eq!(row[5], match case { 0..=4 => row[7], 7 => 2., _ => 1. }, "queries case {i}");
+        assert_eq!(row[6], 0., "invalid interval case {i}");
+    }
+}
+
 #[test]
 fn sky_visibility_feed_validates() {
     let look = crate::look::ShaderFeatures { rt_gi: true, light_field: true, radiance_cache: true, ..crate::look::ShaderFeatures::NONE };

@@ -80,7 +80,11 @@ fn sv_light(p: vec3f, d: vec3f, lane: u32) -> vec4f {
     for (var k = 0u; k < SV_STEPS; k++) {
         h = rt_hit_ex(p, d, start, SV_REACH, false, 0.);
         if (!h.hit || (h.flags & (RT_HF_PERSON | RT_HF_CAR_PAINT | RT_F_GLASS)) == 0u) { break; }
+        // If the skip uses the last step or the remaining reach, neither
+        // the light nor the wall table may reuse this excluded surface.
+        h.hit = false;
         start = h.t + .05;
+        if (start >= SV_REACH) { break; }
         first = false;
     }
     if (!h.hit || (h.flags & RT_HF_WATER) != 0u) {
