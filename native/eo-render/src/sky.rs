@@ -50,6 +50,8 @@ mod room_lights;
 #[cfg(test)]
 mod district_test;
 #[cfg(test)]
+mod pool_handoff;
+#[cfg(test)]
 mod post_mrt_test; // (`--post-mrt`)
 
 pub const LAMP_CAP: u32 = 65_536;
@@ -5224,7 +5226,8 @@ impl SkyGpu {
         let on = s.opts.lights && (s.lights_live || s.shops_live || s.opts.cinematic);
         // (word 3 carries the last list's length over: sky_lights.wgsl `LT_HOLD`; words 8 and 9
         // the lists' reaches)
-        enc.clear_buffer(&self.counter, 0, Some(12));
+        // A disabled gather must retire the last list before re-enabling.
+        enc.clear_buffer(&self.counter, 0, Some(if on { 12 } else { 16 }));
         enc.clear_buffer(&self.counter, 16, Some(16));
         enc.clear_buffer(&self.counter, 40, None);
         let ncl = CLUSTERS[0] * CLUSTERS[1] * CLUSTERS[2];

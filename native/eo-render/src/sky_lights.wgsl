@@ -246,16 +246,15 @@ const LT_FRAME_MARGIN: u32 = 64u;
 const LT_SPRITE_MARGIN: u32 = 1024u;
 const LT_FADE_FROM: f32 = 0.85;
 
-/// Counts a light `d` metres off in list `which` and returns its share: 1 inside the reach, fading
-/// to 0 (left out) at it.
-fn lt_reach_share(which: u32, d: f32) -> f32 {
+/// Count this light once. Return the source share and the reach that produced it.
+fn lt_reach_share(which: u32, d: f32) -> vec2f {
     let bin = u32(clamp(log2(max(d, LT_BIN_FROM_M) / LT_BIN_FROM_M) * LT_BINS_PER_OCTAVE, 0.0, f32(LT_BINS - 1u)));
     atomicAdd(&lt_count[LT_HIST_WORD + which * LT_BINS + bin], 1u);
     let r = bitcast<f32>(atomicLoad(&lt_count[LT_REACH_WORD + which]));
     if (!(r > 0.0)) {
-        return 1.0;
+        return vec2f(1., 0.);
     }
-    return 1.0 - smoothstep(LT_FADE_FROM * r, r, d);
+    return vec2f(1.0 - smoothstep(LT_FADE_FROM * r, r, d), r);
 }
 
 /// The next frame's reach of list `which`, holding `cap` lights: in at once, out by 2 % a frame.
@@ -277,7 +276,20 @@ fn lt_reach_update(which: u32, cap: u32) {
     atomicStore(&lt_count[LT_REACH_WORD + which], bitcast<u32>(select(next, 0.0, next >= 65000.0)));
 }
 
-fn lt_push(light: SkyLight) {
+// sf:SOURCE_LIGHTING+
+// The map fades at the receiver. Keep the whole lamp clustered if any
+// point in its footprint could need the handoff. Only that loop knows
+// whether the receiving street actually has a lit texel. Preserve map
+// membership (.25) separately from the potential handoff (.125).
+fn lt_pool_tag(l: SkyLight, radius: f32, d: f32, reach: f32) -> f32 {
+    if (radius <= 0. || (l.kind != 0u && l.kind != 3u) || l.pad < -500.) { return l.pad; }
+    let overlap = skyu.spare.w > 0. && (lt_view(l.pos).z + radius >= skyu.cluster.y - 4.
+        || (reach > 0. && d + radius >= LT_FADE_FROM * reach));
+    return select(.25, .375, overlap);
+}
+// sf:end
+
+fn lt_push_frame(light: SkyLight, pool_radius: f32) {
     var l = light;
 // sf:SOURCE_LIGHTING&GARAGE_LIGHTS+
     // Deck volumes carry a precomputed irradiance density in size and
@@ -289,21 +301,31 @@ fn lt_push(light: SkyLight) {
     // Past the cap a light is lost in arrival order, so the far ones take a ticket
     // (word 2) and stop at the cap less `LT_NEAR_KEEP`: the last places are the near
     // lights', whatever order the dispatches run in (eo-render `light_list`).
+    let d = distance(l.pos, skyu.eye.xyz);
+    var reach = 0.;
     if (LT_STABLE) {
-        let share = lt_reach_share(0u, distance(l.pos, skyu.eye.xyz));
-        if (share <= 0.0) {
+        let fade = lt_reach_share(0u, d);
+        if (fade.x <= 0.0) {
             return;
         }
-        l.intensity = l.intensity * share;
-    } else if (distance(l.pos, skyu.eye.xyz) > LT_NEAR_M) {
+        l.intensity *= fade.x;
+        reach = fade.y;
+    } else if (d > LT_NEAR_M) {
         if (atomicAdd(&lt_count[2], 1u) >= lt.counts.z - LT_NEAR_KEEP) {
             return;
         }
     }
+// sf:SOURCE_LIGHTING+
+    l.pad = lt_pool_tag(l, pool_radius, d, reach);
+// sf:end
     let i = atomicAdd(&lt_count[0], 1u);
     if (i < lt.counts.z) {
         lt_frame[i] = l;
     }
+}
+
+fn lt_push(light: SkyLight) {
+    lt_push_frame(light, 0.);
 }
 
 // Lights within this of the eye, and the places of the list kept for them.
@@ -541,9 +563,7 @@ fn lt_emit(l: SkyLight, head: vec3<f32>, cutoff: bool, lantern: bool, in_map: bo
 // sf:SOURCE_LIGHTING+
         // Only the frame copy carries the pool tag. The integer part
         // remains the shadow atlas slot and the sprite has separate flags.
-        var frame = l;
-        if (in_map) { frame.pad = 0.25; }
-        lt_push(frame);
+        lt_push_frame(l, select(0., reach, in_map));
 // sf:SOURCE_LIGHTING-
         lt_push(l);
 // sf:end
@@ -561,7 +581,7 @@ fn lt_emit(l: SkyLight, head: vec3<f32>, cutoff: bool, lantern: bool, in_map: bo
         }
         var sprite_share = 1.0;
         if (shown && LT_STABLE) {
-            sprite_share = lt_reach_share(1u, distance(l.pos, skyu.eye.xyz));
+            sprite_share = lt_reach_share(1u, distance(l.pos, skyu.eye.xyz)).x;
             shown = sprite_share > 0.0;
         }
         if (shown) {
@@ -1558,16 +1578,27 @@ var<workgroup> ltr_more: array<vec2<u32>, 64>;
 fn lights_rank(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
     if (lid == 0u) {
         ltr_n = min(atomicLoad(&lt_count[0]), lt.counts.z);
+    }
+    // Every group needs its own length, but the frame has one history
+    // and one reach update. The ramp must advance only once per frame.
+    if (gid.x == 0u) {
         // A list that comes out empty right after a full one is a dropout, not a dark
         // street: that frame keeps the last list (its lights and cells still stand).
         let last = atomicLoad(&lt_count[3]);
-        let hold = ltr_n == 0u && last != LT_HOLD && last > LT_HOLD_OVER;
+        let hold = skyu.lights.x != 0u && ltr_n == 0u && last != LT_HOLD && last > LT_HOLD_OVER;
         atomicStore(&lt_count[3], select(ltr_n, LT_HOLD, hold));
+        if (hold) {
+            // Far tickets end with the gather. Carry the previous length
+            // to the cluster dispatch without changing the active count
+            // under the other rank groups. Keep the prior pool reach too.
+            atomicStore(&lt_count[2], last);
+        } else {
+            let current = select(0u, atomicLoad(&lt_count[LT_REACH_WORD]), LT_STABLE);
+            lt_clusters[arrayLength(&lt_clusters) - 1u] = current;
+        }
         if (LT_STABLE) {
             lt_reach_update(0u, lt.counts.z - LT_FRAME_MARGIN);
             lt_reach_update(1u, LT_SPRITE_CAP - LT_SPRITE_MARGIN);
-            // for the surfaces: the far pool takes over from this reach (look_light.wgsl)
-            lt_clusters[arrayLength(&lt_clusters) - 1u] = atomicLoad(&lt_count[LT_REACH_WORD]);
         }
     }
     let n = workgroupUniformLoad(&ltr_n);
@@ -1674,7 +1705,14 @@ fn lt_cell_trim(lid: u32, count: u32, lo: vec3f, hi: vec3f) {
 @compute @workgroup_size(64)
 fn lights_cluster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
     if (lid == 0u) {
-        ltr_n = select(min(atomicLoad(&lt_count[0]), lt.counts.z), LT_HOLD, atomicLoad(&lt_count[3]) == LT_HOLD);
+        if (atomicLoad(&lt_count[3]) == LT_HOLD) {
+            // All groups preserve the previous cells. Publish the same
+            // list to direct lighting and shadows once ranking has ended.
+            ltr_n = LT_HOLD;
+            if (wid.x == 0u) { atomicStore(&lt_count[0], atomicLoad(&lt_count[2])); }
+        } else {
+            ltr_n = min(atomicLoad(&lt_count[0]), lt.counts.z);
+        }
     }
     let n = workgroupUniformLoad(&ltr_n);
     if (n == LT_HOLD) {
