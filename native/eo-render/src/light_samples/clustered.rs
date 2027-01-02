@@ -14,8 +14,8 @@ pub(super) mod sun;
 
 const LIMIT: usize = 16;
 const TAP: usize = 3 + LIMIT * 10;
-pub(super) const BYTES: u64 = (3 + 32 * TAP) as u64 * 4;
-pub(super) const READBACK: u64 = BYTES + receiver_counts::BYTES;
+pub(crate) const BYTES: u64 = (3 + 32 * TAP) as u64 * 4;
+pub(crate) const READBACK: u64 = BYTES + receiver_counts::BYTES;
 
 // The proof launcher explicitly sets 0 on --light-reference and 1 on the
 // stochastic capture. Unset, arbitrary shots and the editor do not opt in.
