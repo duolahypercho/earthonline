@@ -288,6 +288,23 @@ impl Drawer {
         std::mem::take(&mut self.look) == LookReturn::LocalClose
     }
 
+    fn renderer_input(&mut self, dir: &std::path::Path, key: KeyCode, diff: i32, editable: bool) -> Result<()> {
+        use KeyCode::*;
+        if self.row == launch::FILTER {
+            if matches!(key, ArrowLeft | ArrowRight | Enter) {
+                self.launch.browse(diff);
+            }
+            return Ok(());
+        }
+        // This page owns its staged choices. Backspace never undoes a
+        // scene edit and never confirms a restart or a bulk discard.
+        if key == Backspace && self.row < launch::PAGE.len() {
+            return Ok(());
+        }
+        ensure!(editable, "Read-only session. Editing is unavailable.");
+        self.launch.edit(dir, self.row, diff, matches!(key, Enter | Backspace))
+    }
+
     fn log_input(&mut self, key: KeyCode, target: &str, diff: i32, editable: bool) -> Result<()> {
         if key == KeyCode::Backspace {
             self.logs.dismiss();
@@ -609,7 +626,7 @@ impl Session {
                         ensure!(filter.value == "Staged" && p.selected == first && self.drawer.row == first
                             && Some(&first_control()?.label) == self.drawer.check_setting.as_ref(),
                             "Staged renderer selection changed");
-                        &[Enter]
+                        &[Backspace]
                     }
                     _ => {
                         ensure!(filter.value == "Staged" && p.rows.len() == first
@@ -770,11 +787,8 @@ impl Session {
             _ if PAGES[idx].0 == "Logs" => {
                 return self.drawer.log_input(key, target, diff, self.enabled);
             }
-            _ if PAGES[idx].0 == "Renderer" && d.row == launch::FILTER => {
-                if matches!(key, ArrowLeft | ArrowRight | Enter) {
-                    self.drawer.launch.browse(diff);
-                }
-                return Ok(());
+            _ if PAGES[idx].0 == "Renderer" => {
+                return self.drawer.renderer_input(&self.dir, key, diff, self.enabled);
             }
             _ if !self.enabled => bail!("Read-only session. Editing is unavailable."),
             _ if !confirms(target, key) => bail!("Press Enter to confirm"),
@@ -787,9 +801,6 @@ impl Session {
                 )?;
                 editor::send(look, &patch);
                 return Ok(());
-            }
-            _ if PAGES[idx].0 == "Renderer" => {
-                return self.drawer.launch.edit(&self.dir, self.drawer.row, diff, key == Enter);
             }
             _ if PAGES[idx].0 == "Properties" => {
                 let Some(edit) = self.properties.edit(s, target, diff)? else { return Ok(()) };
@@ -1398,6 +1409,37 @@ mod tests {
         drawer.log_input(Backspace, "Clear buffer", 1, false).unwrap();
         assert_ne!(drawer.logs.rows()[3].value, "Confirm");
         assert!(drawer.log_input(Enter, "Clear buffer", 1, true).is_err());
+    }
+
+    #[test]
+    fn renderer_launch_backspace_clears_only_the_selected_pending_change() {
+        use KeyCode::*;
+        let mut drawer = Drawer::new();
+        let dir = std::path::Path::new("no-editor-supervisor");
+        drawer.launch.refresh(dir, || json!({"options":{
+            "rt_gi":{"control":"launch","switches":["--rt-gi","--no-rt-gi"]},
+            "restir_di":{"control":"launch","switches":["--restir-di","--no-restir-di"]}
+        }}));
+        let first = launch::PAGE.len();
+        for i in first..first+2 {
+            drawer.row = i;
+            drawer.renderer_input(dir, ArrowRight, 1, true).unwrap();
+        }
+        for i in 0..first {
+            drawer.row = i;
+            drawer.renderer_input(dir, Backspace, 1, true).unwrap();
+        }
+        drawer.row = launch::FILTER;
+        drawer.renderer_input(dir, ArrowRight, 1, false).unwrap();
+        assert_eq!(drawer.launch.len(), 2);
+        let frame = drawer.launch.rows();
+        drawer.row = first;
+        assert!(drawer.renderer_input(dir, Backspace, 1, false).is_err());
+        assert_eq!(drawer.launch.len(), 2);
+        drawer.renderer_input(dir, Backspace, 1, true).unwrap();
+        assert_eq!(drawer.launch.len(), 1);
+        assert_eq!(drawer.launch.rows()[first].label, frame[first+1].label);
+        assert!(drawer.launch.rows()[first].value.ends_with("→ On"));
     }
 
     #[test]
