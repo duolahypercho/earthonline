@@ -465,7 +465,9 @@ fn response(p: vec2i, level: i32) -> vec4f {{
 fn rc_upsample_restir(p: vec2i, vd: f32, n_full: vec3f) -> RcSample {{
     // di:proof rc_positive_tap = test != 5u;
     // di:proof rc_nearest_di = test == 2u;
-    return rc_value(select(vec4f(1., 2., 3., 1.), vec4f(0.), test == 8u),
+    let incident = vec4f(bitcast<f32>(rc_counts.probes[62]), bitcast<f32>(rc_counts.probes[63]),
+                        bitcast<f32>(rc_counts.probes[64]), 1.);
+    return rc_value(select(incident, vec4f(0.), test == 8u),
                     select(1., 0., test == 5u || test == 6u || test == 12u));
 }}
 @group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
@@ -532,12 +534,21 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         );
         if mark {
             kernel = instrument(kernel);
+        } else {
+            // Both arms read the same incident light from GPU memory, as in the
+            // composite. A literal blue 3 lets Metal fold it into the 1/3 decode
+            // only when the gain itself is not observed.
+            let source = crate::wgsl!("receiver_counts.wgsl");
+            let (declaration, _) = source.split_once("var<private> rc_positive_tap").unwrap();
+            kernel.push_str(declaration);
         }
         let kernel = kernel
             .replace("textureLoad(rc_gb_k, p, 0)", "read_key()")
             .replace("textureLoad(rc_gb_b, ", "response(");
         let mut words = [0u32; BYTES as usize / 4];
         words[0] = 2;
+        // The last three input words are outside this fixture's five tap coordinates.
+        words[INPUT + 62..SAMPLES].copy_from_slice(&[1f32, 2., 3.].map(f32::to_bits));
         let pixels = [2u32, 6, 4, 10, 12];
         words[INPUT] = pixels.len() as u32;
         for (i, x) in pixels.into_iter().enumerate() {
@@ -547,7 +558,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
             kernel,
             14,
             1,
-            mark.then_some((BINDING, bytemuck::cast_slice(&words))),
+            Some((BINDING, bytemuck::cast_slice(&words))),
         )
         .expect("GPU readback required")
     }
