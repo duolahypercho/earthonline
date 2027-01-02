@@ -1408,6 +1408,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-blender-camera" => a.look.blender_camera = false,
             "--stable-car-shadows" | "--no-stable-car-shadows" => a.look.stable_car_shadows = s == "--stable-car-shadows",
             "--virtual-shadow-maps" | "--no-virtual-shadow-maps" => a.look.virtual_shadow_maps = s == "--virtual-shadow-maps",
+            "--sun-cutout-shadows" | "--no-sun-cutout-shadows" => a.look.sun_cutout_shadows = s == "--sun-cutout-shadows",
             "--vsm-compact-receivers" | "--no-vsm-compact-receivers" => a.look.vsm_compact_receivers = s == "--vsm-compact-receivers",
             "--wheel-finish" | "--no-wheel-finish" => a.look.wheel_finish = s == "--wheel-finish",
             "--rotor-pbr" | "--no-rotor-pbr" => a.look.rotor_pbr = s == "--rotor-pbr",
@@ -11461,6 +11462,14 @@ mod play_defaults_tests {
         ] {
             assert_eq!(startup_args(raw(flags), || panic!("probed for {flags:?}")), raw(flags));
         }
+    }
+
+    #[test]
+    fn sun_cutout_shadows_follow_explicit_startup_controls() {
+        let requested = |line: &[&str]| parse_full(&raw(line)).unwrap().0.look.sun_cutout_shadows;
+        assert!(!requested(&["--play"]));
+        assert!(requested(&["--play", "--sun-cutout-shadows"]));
+        assert!(!requested(&["--play", "--sun-cutout-shadows", "--no-sun-cutout-shadows"]));
     }
 
     #[test]

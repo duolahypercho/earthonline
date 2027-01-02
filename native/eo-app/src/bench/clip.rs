@@ -1451,6 +1451,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             if let Some(sample) = &mut tracked {
                 record["tracked_models"] = sample.report(io, &cam)?;
             }
+            record["sun_cutout_shadows"] = io.renderer.look.sun_cutout_status();
             record["virtual_shadow_maps"] = clip_shadow_interval(
                 &mut previous_pages, &mut first_draw, i, io.renderer.virtual_shadow_stats(),
             );
