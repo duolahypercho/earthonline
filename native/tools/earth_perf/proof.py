@@ -982,8 +982,9 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                 else:
                     cmd.extend(["--out", report])
             log = report / "result.log"
+            live_report = task == "--play" and (editor_check or "--switch-report" in args)
             with log.open("w") as out:
-                if task == "--play" and (editor_check or "--switch-report" in args):
+                if live_report:
                     if editor_check:
                         from . import work
                         editor_home().mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -998,18 +999,25 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                 result = release.load_json(report / "editor-mask.json", {})
                 if result.get("state") != "verified" or result.get("mask_pair") != inputs["mask_pair"]:
                     raise ValueError("Missing verified paired mask receipt")
-            if task == "--shots" and not rc:
+            if not rc and task in ("--shots", "--clip", "--play"):
+                ready = False
                 with log.open(errors="replace") as lines:
-                    if any(map(renderer_error, lines)):
-                        raise ValueError("Capture renderer failed. See result.log")
+                    for line in lines:
+                        # play_report already checks the whole stream, including after READY.
+                        if not live_report and renderer_error(line):
+                            raise ValueError("Capture renderer failed. See result.log")
+                        if task == "--play" and "Earth live READY" in line:
+                            ready = True
+                            if live_report:
+                                break
+                if task == "--play" and not ready:
+                    raise ValueError(f"No playable frame recorded in {log}")
             if (light_check or light_reference) and not rc:
                 verify_light_shots(report, names, reference=light_reference)
             if task == PLAYER_BENCH and not rc:
                 check_player_routes(args, report)
             if task == NET_BENCH and not rc:
                 check_network(report)
-            if task == "--play" and not rc and "Earth live READY" not in log.read_text(errors="replace"):
-                raise ValueError(f"No playable frame recorded in {log}")
             print(f"Release proof exited {rc}, see {log}")
             return rc
 

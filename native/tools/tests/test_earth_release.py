@@ -188,6 +188,35 @@ class Release(unittest.TestCase):
         self.assertEqual(json.loads((report / "inputs.json").read_text())["commits"][str(self.repo)],
                          self.git("rev-parse", "HEAD"))
 
+    def test_raw_clip_and_play_require_a_clean_renderer_only_after_success(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        plan = self.root / "camera.json"
+        plan.write_text('[{"name":"door"}]')
+        bad = ("car-sharp-reflections: the windows keep their maps: "
+               "pipeline initialization failed: Validation Error\n")
+        fallback = 'query device {"reason":"hardware ray queries disabled by --software-rays-only"}\n'
+        for mode in ("--clip", "--shots", "--play"):
+            args = [mode] if mode == "--play" else [mode, str(plan), "--play-look"]
+            prefix = "Earth live READY\n" if mode == "--play" else ""
+            for case, message, status in (("validation", bad, 0), ("failed", bad, 7), ("fallback", fallback, 0)):
+                report = self.root / (mode[2:] + case)
+
+                def game(cmd, *, stdout, **kwargs):
+                    stdout.write(prefix + message)
+                    return status
+
+                with self.subTest(mode=mode, case=case), patch.object(Path, "home", return_value=self.root), \
+                        patch.object(proof, "build"), patch.object(subprocess, "call", side_effect=game):
+                    if case == "validation":
+                        with self.assertRaisesRegex(ValueError, "renderer failed"):
+                            proof.execute(self.home, wrapper, self.repo, report, args)
+                    else:
+                        self.assertEqual(proof.execute(self.home, wrapper, self.repo, report, args), status)
+                    self.assertEqual((report / "result.log").read_text(), prefix + message)
+
     def test_captures_use_the_recorded_plan_even_when_the_original_changes(self):
         self.make_repo()
         self.git("restore", "native/input")
