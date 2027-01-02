@@ -249,11 +249,12 @@ impl Probe {
                 let mesh = words[0] >> 23;
                 let canonical = s.meshes.iter().position(|&id| id == mesh)
                     .and_then(|i| self.catalog.source(mesh, &words[1 + i * 5..][..5], &data.frame));
+                let stamp = s.stamp;
                 let mut decoded = s.decode_source(words, visible, canonical);
                 if let Some(published) = &data.submitted {
                     decoded["skeletal"] = self.catalog.report(&data.frame, published, commands, visible);
                 }
-                data.completed = Some((s.stamp, decoded));
+                data.completed = Some((stamp, decoded));
             }
             self.staging.unmap();
         }
