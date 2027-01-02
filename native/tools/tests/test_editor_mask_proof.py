@@ -26,9 +26,16 @@ class EditorMaskProofTests(unittest.TestCase):
         self.frame = 0
         self.writes = 0
         self.modes = set()
+        self.commit = "a" * 40
 
-    def check(self):
-        proof.release.save_json(self.report / "inputs.json", dict(args=self.flags, editor_check=True))
+    def check(self, plan=None):
+        inputs = dict(args=self.flags, editor_check=True, commits={"root": self.commit})
+        if plan:
+            inputs["mask_pair"] = plan
+        proof.release.save_json(self.report / "inputs.json", inputs)
+        proof.release.save_json(self.report / "editor-arguments.json", dict(launch=self.flags))
+        resolved = {k: "--" + k in self.flags for k in proof.MASK_SWITCHES | {"nanite-city", "smooth-time"}}
+        proof.release.save_json(self.report / "editor-launch.json", dict(parser="play", resolved=resolved))
         proof.inspect_mask(self.report, self.request, self.status, self.change, self.trace)
 
     def result(self):
@@ -81,6 +88,13 @@ class EditorMaskProofTests(unittest.TestCase):
                 observed_revision=image["revision"], cutout_visible_samples=18,
                 source_shading_active=True, overflow=int("overflow" in self.modes),
                 observed_frame=image["presented_frame"] - int(active and "stale" in self.modes)))
+            ordinary = "ordinary" in self.modes
+            if ordinary:
+                image["rendering"]["nanite_observation"] = None
+            image["rendering"]["nanite_pages"]["coverage"] = dict(
+                parked=False, camera=not ordinary or active and "wrong_camera" in self.modes)
+            if active and "moved" in self.modes:
+                image["camera"]["fov_y_deg"] += 1
             return image
         self.assertEqual(op, "assets")
         prefix = options["prefix"]
@@ -209,6 +223,119 @@ class EditorMaskProofTests(unittest.TestCase):
         broad = dict(scene_rows=[37, 39])
         self.assertIsNone(proof.placement_samples(broad, {37: 5, 41: 6}))
         self.assertEqual(proof.placement_samples(broad, {37: 5, 38: 4, 39: 2}), 9)
+
+    def reference(self):
+        self.flags.extend(["--cluster-view", "--nanite-lod", "--nanite-pages", "--nanite-city",
+                           "--shared-geometry", "--virtual-geometry", "--devlogs", "--no-smooth-time"])
+        self.check()
+        folder = self.report
+        self.flags[self.flags.index("--nanite-city")] = "--no-nanite-city"
+        self.modes = {"ordinary"}
+        return folder
+
+    def reset_control(self, folder):
+        self.report = folder
+        self.report.mkdir()
+        self.trace = []
+        self.version = self.writes = 0
+
+    def test_pinned_ordinary_camera_keeps_scopes_and_undo_without_claiming_cluster_winners(self):
+        ref = self.reference()
+        pair = proof.mask_pair_plan(ref, self.flags, self.commit)
+        self.assertEqual(pair["mode"], "ordinary")
+        self.assertEqual(pair["samples"]["on"], [6, 2])
+        self.reset_control(ref / "ordinary")
+        self.check(pair)
+        result = self.result()
+        self.assertEqual(result["state"], "verified")
+        self.assertEqual(result["mask_pair"], pair)
+        self.assertNotIn("target_winners", result)
+        self.assertIsNone(result["viewport_cutout_samples"])
+        self.assertEqual([e["applied"] for e in result["edits"]],
+                         [{"at." + self.target: {proof.MASK_SETTING: True}}, {"at." + self.target: None}])
+        for name in proof.MASK_PHASES:
+            record = result[name]
+            self.assertIs(record["cluster_camera"], False)
+            self.assertNotIn("winner_survey", record)
+            self.assertEqual([r["scope"] for r in record["before_image"]], [self.target, self.sibling])
+            self.assertEqual([r["startup_exact_cutout_rows"] for r in record["after_image"]], [0, 0])
+        self.assertEqual(result["after"]["after_image"][0]["vertex_uploads"], 3)
+
+    def test_matching_clustered_replay_requires_fresh_target_and_neighbor_counts(self):
+        ref = self.reference()
+        self.flags[self.flags.index("--no-nanite-city")] = "--nanite-city"
+        self.commit = "b" * 40
+        pair = proof.mask_pair_plan(ref, self.flags, self.commit)
+        self.assertEqual(pair["mode"], "clustered")
+        self.reset_control(ref / "positive")
+        self.modes = set()
+        self.check(pair)
+        self.assertEqual(self.result()["state"], "verified")
+        self.reset_control(ref / "negative")
+        self.modes = {"zero"}
+        with self.assertRaisesRegex(ValueError, "observed"):
+            self.check(pair)
+        self.assertEqual(self.result()["state"], "incomplete")
+        self.assertEqual(self.version, 2)
+
+    def test_pinned_control_never_falls_back_to_another_placement_or_camera(self):
+        ref = self.reference()
+        pair = proof.mask_pair_plan(ref, self.flags, self.commit)
+        for mode, error, edited in (("empty", "missing", False), ("single", "missing", False),
+                                    ("cluster", "wrong camera path", False),
+                                    ("shift", "identity", True), ("spill", "sibling", True),
+                                    ("wrong_camera", "ownership", True), ("moved", "viewport", True),
+                                    ("frozen", "successive", True), ("no_restore", "bind pose", True)):
+            with self.subTest(mode=mode):
+                self.reset_control(ref / mode)
+                self.modes = {"ordinary", mode} if mode != "cluster" else set()
+                with self.assertRaisesRegex(ValueError, error):
+                    self.check(pair)
+                self.assertEqual(self.version, 2 if edited else 0)
+
+    def test_reference_refuses_drifted_commits_flags_scopes_counts_and_corrupt_frames(self):
+        ref = self.reference()
+        for args, rev in ((self.flags, "b" * 40), (self.flags + ["--no-taa"], self.commit),
+                          (self.flags + ["--nanite-city"], self.commit),
+                          (self.flags + ["--no-park-aaa-assets"], self.commit)):
+            with self.subTest(args=args, rev=rev), self.assertRaises(ValueError):
+                proof.mask_pair_plan(ref, args, rev)
+        path = ref / "editor-mask.json"
+        source = path.read_bytes()
+        for mode in ("missing", "duplicate", "neighbor", "camera", "edited", "moved", "serial", "stale"):
+            r = json.loads(source)
+            focused = r["on"]
+            if mode == "missing":
+                del r["after"]
+            elif mode == "duplicate":
+                r["before"]["before_image"][1]["scope"] = self.target
+            elif mode == "neighbor":
+                focused["winner_survey"]["placements"][1]["samples"] = 0
+            elif mode == "camera":
+                focused["camera"]["fov_y_deg"] += 1
+            elif mode == "edited":
+                r["edits"][0]["applied"] = {"at." + self.sibling: {proof.MASK_SETTING: True}}
+            elif mode == "moved":
+                focused["before_image"][1]["position_m"][0] += 1
+            elif mode == "serial":
+                focused["winner_survey"]["observation"]["observed_serial"] -= 1
+            else:
+                focused["winner_survey"]["revision"] = r["before"]["revision"]
+            proof.release.save_json(path, r)
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                proof.mask_pair_plan(ref, self.flags, self.commit)
+        path.write_bytes(source)
+        launch_path = ref / "editor-launch.json"
+        good = launch_path.read_bytes()
+        wrong = json.loads(good)
+        wrong["resolved"]["nanite-city"] = False
+        proof.release.save_json(launch_path, wrong)
+        with self.assertRaisesRegex(ValueError, "native play parser"):
+            proof.mask_pair_plan(ref, self.flags, self.commit)
+        launch_path.write_bytes(good)
+        (ref / "mask-motion/on.png").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "image"):
+            proof.mask_pair_plan(ref, self.flags, self.commit)
 
     def test_non_private_host_is_never_edited(self):
         original = self.status

@@ -1,5 +1,6 @@
 """Exercise the actual game's editable scene, UI overlay and frame readback."""
 import base64
+import hashlib
 import json
 import math
 import time
@@ -586,6 +587,160 @@ def mask_targets(rows, state, survey=False):
     return [target, sibling]
 
 
+MASK_PHASES = ("before", "on", "after")
+
+
+def mask_identity(row):
+    return {k: row[k] for k in ("scope", "asset_scope", "scene_rows", "position_m")}
+
+
+def mask_reference(receipt):
+    """Only an actual two-owner clustered survey can select the control objects."""
+    if (receipt.get("state") != "verified" or receipt.get("setting") != MASK_SETTING
+            or receipt.get("target_winners") != "observed"):
+        raise ValueError("Mask reference needs a verified, observed clustered edit")
+    first = receipt["before"]
+    if len(first["before_image"]) != 2:
+        raise ValueError("Mask reference needs a target and one sibling")
+    objects = [mask_identity(p) for p in first["before_image"]]
+    target, other = objects
+    root = target["asset_scope"]
+    if (not root.startswith("asset/" + MASK_PREFIX) or other["asset_scope"] != root
+            or any(not p["scope"].startswith("object/" + root[6:] + "/") for p in objects)
+            or receipt["target"] != target["scope"] or target["scope"] == other["scope"]):
+        raise ValueError("Mask reference needs distinct scopes of one imported asset")
+    for p in objects:
+        lo, hi = p["scene_rows"]
+        if (type(lo) is not int or type(hi) is not int or not 0 <= lo < hi
+                or len(p["position_m"]) != 3 or not all(map(math.isfinite, p["position_m"]))):
+            raise ValueError("Invalid mask reference placement")
+    if max(p["scene_rows"][0] for p in objects) < min(p["scene_rows"][1] for p in objects):
+        raise ValueError("Mask reference rows overlap")
+    field = "at." + target["scope"]
+    edits = receipt["edits"]
+    if ([e["applied"] for e in edits] != [{field: {MASK_SETTING: True}}, {field: None}]
+            or [e["change"] for e in edits] != [e["id"] for e in receipt["events"]]
+            or not first["frame"] < edits[0]["presented_frame"] < receipt["on"]["frame"]
+            < edits[1]["presented_frame"] < receipt["after"]["frame"]
+            or len({receipt[k]["revision"] for k in MASK_PHASES}) != 3):
+        raise ValueError("Mask reference does not prove the scoped edit and undo")
+    serial = 0
+    counts = {}
+    for name in MASK_PHASES:
+        row = receipt[name]
+        survey = row["winner_survey"]
+        readings = row["readings"]
+        if ([r["at"] for r in readings] != [target["scope"], other["scope"], root]
+                or any(r["setting"] != MASK_SETTING or r["value"] is not (i == 0 and name == "on")
+                       for i, r in enumerate(readings))
+                or name == "on" and readings[0]["from"] != target["scope"]):
+            raise ValueError("Mask reference has incorrect scoped readbacks")
+        if (row["pages_applied"] is not True or survey["state"] != "recorded"
+                or survey["revision"] != row["revision"]
+                or any(view[key] != first[key] for view in (survey, row) for key in ("camera", "viewport"))):
+            raise ValueError("Mask reference has an inactive or unmatched camera")
+        for key in ("before_image", "after_image"):
+            frame = row[key]
+            if ([mask_identity(p) for p in frame] != objects
+                    or any(p["startup_exact_cutout_rows"] != p["scene_rows"][1] - p["scene_rows"][0]
+                           for p in frame)
+                    or frame[0]["motion"] != ("wind pose uploaded" if name == "on" else "sheltered")
+                    or frame[1]["motion"] != "sheltered"
+                    or frame[1]["vertex_uploads"] != first["before_image"][1]["vertex_uploads"]):
+                raise ValueError("Mask reference has changing rows, ownership or sibling motion")
+        if not (max(p["frame"] for p in row["before_image"]) < survey["frame"]
+                < row["frame"] < min(p["frame"] for p in row["after_image"])):
+            raise ValueError("Mask reference observations do not bracket the image")
+        obs = survey["observation"]
+        state = dict(revision=row["revision"], presented_revision=row["revision"],
+                     presented_frame=survey["frame"], camera=row["camera"], viewport=row["viewport"],
+                     rendering=dict(nanite_observation=obs, nanite_pages=dict(
+                         applied=True, runtime=dict(feedback=survey["feedback"]))))
+        _, measured = mask_survey(state, row["revision"])
+        samples = [placement_samples(p, measured) for p in objects]
+        if (not all(samples) or survey["placements"] != [
+                dict(scope=p["scope"], scene_rows=p["scene_rows"], samples=n)
+                for p, n in zip(objects, samples)] or obs["observed_serial"] <= serial):
+            raise ValueError("Mask reference needs current positive counts for both placements")
+        serial = obs["observed_serial"]
+        counts[name] = samples
+    if not (first["after_image"][0]["vertex_uploads"] < receipt["on"]["before_image"][0]["vertex_uploads"]
+            < receipt["on"]["after_image"][0]["vertex_uploads"] < receipt["after"]["before_image"][0]["vertex_uploads"]):
+        raise ValueError("Mask reference does not prove moving and restored vertices")
+    return dict(placements=objects, camera=first["camera"], viewport=first["viewport"], samples=counts)
+
+
+MASK_SWITCHES = {"devlogs", "park-aaa-assets", "park-conservatory", "cluster-view", "nanite-lod",
+                 "nanite-pages", "shared-geometry", "virtual-geometry"}
+
+
+def mask_launch(folder, args, clustered):
+    command = (folder / "editor-arguments.json").read_bytes()
+    parsed = (folder / "editor-launch.json").read_bytes()
+    launch = json.loads(parsed)
+    resolved = launch.get("resolved", {})
+    if (json.loads(command).get("launch") != args or launch.get("parser") != "play"
+            or resolved.get("nanite-city") is not clustered or resolved.get("smooth-time") is not False
+            or any(resolved.get(k) is not True for k in MASK_SWITCHES)):
+        raise ValueError("Mask pair does not match the native play parser")
+    return dict(arguments=hashlib.sha256(command).hexdigest(), launch=hashlib.sha256(parsed).hexdigest())
+
+
+def mask_pair_plan(folder, args, commit):
+    """The prior capture chooses identities. Only a matching revision may be its ordinary control."""
+    required = {"--play", "--no-smooth-time"} | {"--" + k for k in MASK_SWITCHES}
+    if (not required.issubset(args) or any("--no-" + k in args for k in MASK_SWITCHES)
+            or "--smooth-time" in args or args.count("--nanite-city") + args.count("--no-nanite-city") != 1):
+        raise ValueError("--mask-pair needs an explicit private clustered or ordinary editor camera")
+    folder = folder.resolve()
+    inputs_data = (folder / "inputs.json").read_bytes()
+    mask_data = (folder / "editor-mask.json").read_bytes()
+    source = json.loads(inputs_data)
+    receipt = json.loads(mask_data)
+    ordinary = "--no-nanite-city" in args
+    expected = ["--nanite-city" if a == "--no-nanite-city" else a for a in args]
+    if (not isinstance(source, dict) or source.get("editor_check") is not True
+            or source.get("args") != expected or source.get("against") is not None
+            or not isinstance(source.get("commits"), dict) or len(source["commits"]) != 1
+            or any(source.get(k) for k in ("lamp_series", "atlas_check", "breakaway_check"))):
+        raise ValueError("Mask reference must match every launch argument except --nanite-city")
+    native = next(iter(source["commits"].values()))
+    if (not isinstance(native, str) or len(native) != 40 or any(c not in "0123456789abcdef" for c in native)
+            or ordinary and native != commit):
+        raise ValueError("Ordinary mask control needs a clustered reference from the same clean commit")
+    try:
+        plan = mask_reference(receipt)
+    except (KeyError, TypeError, AttributeError, IndexError) as error:
+        raise ValueError("Incomplete mask reference") from error
+    images = {}
+    for name in MASK_PHASES:
+        path = f"mask-motion/{name}.png"
+        if receipt[name].get("image") != path:
+            raise ValueError("Mask reference needs the recorded image for each phase")
+        png = (folder / path).read_bytes()
+        if not png.startswith(bytes.fromhex("89504e470d0a1a0a")):
+            raise ValueError("Mask reference image is missing")
+        images[name] = hashlib.sha256(png).hexdigest()
+    return dict(plan, mode="ordinary" if ordinary else "clustered", source=str(folder), source_commit=native,
+                parser_sha256=mask_launch(folder, expected, True),
+                inputs_sha256=hashlib.sha256(inputs_data).hexdigest(),
+                receipt_sha256=hashlib.sha256(mask_data).hexdigest(), image_sha256=images)
+
+
+def paired_mask_targets(plan, rows, initial):
+    targets = []
+    for expected in plan["placements"]:
+        p = rows.get(expected["scope"])
+        if (p is None or mask_identity(p) != expected or p["motion"] != "sheltered"
+                or "at." + p["scope"] in initial["values"]):
+            raise ValueError("Pinned mask placement missing, changed or already enabled")
+        owned = p["scene_rows"][1] - p["scene_rows"][0] if plan["mode"] == "clustered" else 0
+        if p["startup_exact_cutout_rows"] != owned:
+            raise ValueError("Pinned mask placement is on the wrong camera path")
+        targets.append(p)
+    return targets
+
+
 def inspect_mask(report, request, status, change, trace):
     """An extra exercise after ordinary editor restoration and history checks."""
     inputs = release.load_json(report / "inputs.json", {})
@@ -595,14 +750,19 @@ def inspect_mask(report, request, status, change, trace):
         choices = [a for a in args if a in ("--" + key, "--no-" + key)]
         return choices and choices[-1] == "--" + key
 
+    pair = inputs.get("mask_pair")
     if inputs.get("editor_check") is not True or not all(active(k) for k in ("park-aaa-assets", "park-conservatory")):
+        if pair:
+            raise ValueError("Pinned mask control requires both imported plant switches")
         return
-    diagnostics = bool(active("cluster-view"))
+    ordinary = pair is not None and pair["mode"] == "ordinary"
+    diagnostics = bool(active("cluster-view")) and not ordinary
     initial = status(survey=True) if diagnostics else status()
     revision = presented(initial)
     if not initial.get("offscreen") or not initial.get("editable"):
         raise ValueError("Plant check requires a private editable session")
-    targets = mask_targets(mask_placements(request, revision), initial, survey=diagnostics)
+    rows = mask_placements(request, revision)
+    targets = paired_mask_targets(pair, rows, initial) if pair else mask_targets(rows, initial, survey=diagnostics)
     if not targets:
         return
     target = targets[0]["scope"]
@@ -610,6 +770,11 @@ def inspect_mask(report, request, status, change, trace):
     scopes = [p["scope"] for p in targets] + [targets[0]["asset_scope"]]
     receipt = dict(state="incomplete", target=target, setting=MASK_SETTING,
                    scope="Exact rows at startup and subsequent vertex uploads. The viewport total alone cannot identify a plant.")
+    if pair:
+        receipt["mask_pair"] = pair
+        receipt["parser_sha256"] = mask_launch(report, args, not ordinary)
+        receipt["scope"] = ("Pinned ordinary rows with no cluster ownership. Vertex uploads and matched PNGs, "
+                            "no ordinary per-pixel owner counts." if ordinary else receipt["scope"])
     if diagnostics:
         receipt["winner_scope"] = ("Camera cutout winners by scene row before ordinary city depth is applied. "
                                    "Surveys and PNGs are distinct presentations of each revision.")
@@ -664,16 +829,28 @@ def inspect_mask(report, request, status, change, trace):
                              camera=image["camera"], viewport=image["viewport"], readings=readings,
                              before_image=before, after_image=after, observation=observation,
                              pages_applied=(rendering.get("nanite_pages") or {}).get("applied"))
+        if pair:
+            pages = rendering.get("nanite_pages") or {}
+            coverage = pages.get("coverage") or {}
+            if coverage.get("camera") is not (not ordinary) or coverage.get("parked") is not False:
+                raise ValueError("Pinned mask camera ownership did not take effect")
+            if ordinary and observation and (observation.get("source_shading_active")
+                                              or observation.get("cutout_visible_samples")):
+                raise ValueError("Ordinary camera still has clustered mask winners")
+            if any(image[k] != pair[k] for k in ("camera", "viewport")):
+                raise ValueError("Pinned mask camera or viewport changed")
+            receipt[name]["cluster_camera"] = coverage["camera"]
+            receipt[name]["camera_fallback"] = coverage.get("camera_fallback")
         if diagnostics:
             if not max(p["frame"] for p in before) < survey["frame"] < frame:
                 raise ValueError("Plant survey does not precede the image within its observations")
             receipt[name]["winner_survey"] = survey
         if name == "on":
-            if receipt[name]["pages_applied"] is not True:
+            if not ordinary and receipt[name]["pages_applied"] is not True:
                 raise ValueError("Exact cutout rows were selected but Nanite pages are inactive")
-            if observation and (observation.get("source_shading_active") is not True or observation.get("overflow") != 0):
+            if not ordinary and observation and (observation.get("source_shading_active") is not True or observation.get("overflow") != 0):
                 raise ValueError("Masked camera shading disabled or overflowed")
-            receipt["viewport_cutout_samples"] = observation.get("cutout_visible_samples") if observation else None
+            receipt["viewport_cutout_samples"] = observation.get("cutout_visible_samples") if observation and not ordinary else None
             if any(p["motion"] != "wind pose uploaded" for p in (before[0], after[0])) or not (
                     receipt["before"]["after_image"][0]["vertex_uploads"] < before[0]["vertex_uploads"]
                     < after[0]["vertex_uploads"]):
@@ -712,6 +889,8 @@ def inspect_mask(report, request, status, change, trace):
             totals = [receipt[k]["winner_survey"]["placements"][0]["samples"] for k in ("before", "on", "after")]
             receipt["target_winners"] = ("unavailable" if None in totals else
                                          "observed" if all(totals) else "zero in one or more surveys")
+        if pair and not ordinary:
+            mask_reference(dict(receipt, state="verified", edits=edits))
         receipt["state"] = "verified"
     except Exception as error:
         receipt["reason"] = str(error)

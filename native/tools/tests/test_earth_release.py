@@ -635,6 +635,57 @@ class Release(unittest.TestCase):
             self.assertEqual(run(args, editor_check=True), 0)
             launch.assert_called_once()
 
+    def test_editor_mask_pair_pins_native_source_and_verifier_through_capture(self):
+        from contextlib import nullcontext
+        from earth_perf import editor_proof, task_feed
+
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        seed = self.root / "clustered"
+        args = ["--play", "--no-smooth-time", "--no-nanite-city"]
+        commit = proof.revision(self.repo)
+        for invalid in (dict(), dict(editor_check=True, atlas_check=True),
+                        dict(editor_check=True, settings=self.root / "settings.json")):
+            with self.assertRaisesRegex(ValueError, "mask-pair"):
+                proof.execute(self.home, wrapper, self.repo, self.root / "bad", args, mask_pair=seed, **invalid)
+
+        for case in ("valid", "changed_source", "missing_receipt"):
+            report = self.root / case
+            source = dict(mode="ordinary", source_commit=commit, receipt_sha256="a" * 64)
+
+            def planner(folder, switches, revision):
+                self.assertEqual((folder, switches, revision), (seed, args, commit))
+                return source.copy()
+
+            def capture(cmd, cwd, env, out, current):
+                self.assertEqual((current, cwd), (report, self.repo / "native"))
+                self.assertEqual(env["EO_EDITOR_CHECK"], "1")
+                self.assertNotIn("--mask-pair", cmd)
+                inputs = json.loads((report / "inputs.json").read_bytes())
+                pair = inputs["mask_pair"]
+                self.assertEqual(pair["source_commit"], commit)
+                self.assertEqual(set(pair["verifier_sha256"]), {"editor_proof.py", "proof.py"})
+                if case == "changed_source":
+                    source["receipt_sha256"] = "b" * 64
+                if case != "missing_receipt":
+                    release.save_json(report / "editor-mask.json", dict(state="verified", mask_pair=pair))
+                out.write("Earth live READY\n")
+                return 0
+
+            with self.subTest(case=case), patch.object(Path, "home", return_value=self.root), \
+                    patch.object(proof, "build"), patch.object(proof, "editor_launch"), \
+                    patch.object(proof, "editor_home", return_value=self.home), \
+                    patch.object(editor_proof, "mask_pair_plan", side_effect=planner), \
+                    patch.object(task_feed, "active", return_value=nullcontext()), \
+                    patch.object(proof, "play_report", side_effect=capture):
+                expected = (nullcontext() if case == "valid" else
+                            self.assertRaisesRegex(ValueError, "changed" if case == "changed_source" else "receipt"))
+                with expected:
+                    self.assertEqual(proof.execute(self.home, wrapper, self.repo, report, args,
+                                                  editor_check=True, mask_pair=seed), 0)
+
     def test_private_editor_keeps_the_preflight_binary_through_relink(self):
         import contextlib
         import errno

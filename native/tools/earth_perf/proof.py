@@ -645,22 +645,25 @@ def path_trace_plan(task, args, frames, fixed_lighting):
 
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False,
             editor_check=False, light_check=False, light_reference=False, pt_frames=None, atlas_check=False, region_crossing=False,
-            breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None):
+            breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     with ExitStack() as lifetime:
         return _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
                         wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing,
-                        breakaway_check, lights_out, clip_light_grid, lamp_series)
+                        breakaway_check, lights_out, clip_light_grid, lamp_series, mask_pair)
 
 
 def _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
              wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing=False,
-             breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None):
+             breakaway_check=False, lights_out=False, clip_light_grid=False, lamp_series=None, mask_pair=None):
     task = mode(args)
     if lights_out and (task != "--shots" or not {"--true-sources", "--scene-light-capture"} <= set(args)
                        or {"--no-true-sources", "--no-scene-light-capture"}.intersection(args)
                        or light_check or light_reference or pt_frames is not None):
         raise ValueError("--lights-out requires --shots with --true-sources and --scene-light-capture")
+    if mask_pair is not None and (task != "--play" or not editor_check or breakaway_check or atlas_check
+                                  or lamp_series is not None or settings is not None or "--settings-layer" in args):
+        raise ValueError("--mask-pair requires an isolated --editor-check -- --play without saved settings")
     if lamp_series is not None:
         needs = {"--devlogs", "--scene-light-capture", "--light-samples", "--restir-di",
                  "--restir-ordered-proposals", "--restir-final-visibility", "--restir-split-direct",
@@ -694,8 +697,19 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
     base = base or root
     roots = list(dict.fromkeys([root, base]))
     commits = {str(r): revision(r) for r in roots}
-    report.mkdir(parents=True)
     inputs = dict(commits=commits, args=args, against=against)
+    if mask_pair is not None:
+        from . import editor_proof
+
+        def pinned_pair():
+            plan = editor_proof.mask_pair_plan(Path(mask_pair), args, commits[str(root)])
+            # --root may select a clean game revision different from this verifier.
+            plan["verifier_sha256"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                                       for p in (Path(__file__), Path(editor_proof.__file__))}
+            return plan
+
+        inputs["mask_pair"] = pinned_pair()
+    report.mkdir(parents=True)
     if lights_out:
         inputs["lights_out"] = True
     if lamp_series is not None:
@@ -766,6 +780,9 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             retry_parser = True
 
     def verify():
+        if mask_pair is not None and (inputs["mask_pair"] != pinned_pair()
+                                      or release.load_json(report / "inputs.json", {}) != inputs):
+            raise ValueError("Pinned mask reference or editor inputs changed during proof")
         if any(revision(r) != commits[str(r)] for r in roots):
             raise ValueError("Release inputs changed during proof")
         if "camera" in inputs and hashlib.sha256(camera.read_bytes()).hexdigest() != digest:
@@ -861,6 +878,10 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                 else:
                     rc = subprocess.call(cmd, env=env, cwd=root / "native", stdout=out, stderr=subprocess.STDOUT)
             verify()
+            if mask_pair is not None and not rc:
+                result = release.load_json(report / "editor-mask.json", {})
+                if result.get("state") != "verified" or result.get("mask_pair") != inputs["mask_pair"]:
+                    raise ValueError("Missing verified paired mask receipt")
             if task == "--shots" and not rc:
                 with log.open(errors="replace") as lines:
                     if any(map(renderer_error, lines)):
@@ -886,6 +907,9 @@ def run(argv):
                         help="wait for the current release to finish, without polling or stopping a game")
     parser.add_argument("--editor-check", action="store_true",
                         help="capture and validate local edits in a private play session")
+    parser.add_argument("--mask-pair", type=Path, metavar="CLUSTERED_REPORT",
+                        help="replay both plant scopes from a verified editor report. For --no-nanite-city "
+                             "use --root at the same clean game commit as the clustered report")
     parser.add_argument("--lamp-series", type=Path,
                         help="replay an editor light and receiver plan, recording native samples")
     parser.add_argument("--breakaway-check", action="store_true",
@@ -923,6 +947,6 @@ def run(argv):
                        light_check=opts.light_check, light_reference=opts.light_reference, pt_frames=opts.pt_frames,
                        atlas_check=opts.atlas_check, region_crossing=opts.region_crossing,
                        breakaway_check=opts.breakaway_check, lights_out=opts.lights_out,
-                       clip_light_grid=opts.clip_light_grid, lamp_series=opts.lamp_series)
+                       clip_light_grid=opts.clip_light_grid, lamp_series=opts.lamp_series, mask_pair=opts.mask_pair)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))
