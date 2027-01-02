@@ -75,6 +75,7 @@ struct Frame {
     gi: Option<gi::Capture>,
     reflection: Option<reflection::Capture>,
     di: Option<motion::Capture>,
+    di_extent: Option<[u32; 2]>,
     lamp_issue: Option<&'static str>,
     ao: Box<[Option<ao::Producer>; 2]>,
 }
@@ -84,6 +85,7 @@ impl Frame {
         self.gi = None;
         self.reflection = None;
         self.di = None;
+        self.di_extent = None;
         self.lamp_issue = None;
         self.camera = false;
         self.serial += 1;
@@ -198,12 +200,30 @@ impl Layer {
         (origin, center)
     }
 
+    // A one-pixel axis limits the square mean to one texel even when the
+    // other axis has multiple donors. Include those in the same DI copy,
+    // retaining the original patch origin and center for saved receipts.
+    fn copy_rect(&self, origin: [u32; 2], uv: [f32; 2], full: [u32; 2], wall: bool) -> ([u32; 2], [u32; 2]) {
+        if !wall || self.name != "restir_diffuse" {
+            return (origin, [self.side; 2]);
+        }
+        let p = pixel(uv, full);
+        let donor = [0, 1].map(|i| (p[i] / 2).min(self.size[i] - 1));
+        let start = [0, 1].map(|i| origin[i].min(donor[i].saturating_sub(1)));
+        let extent = [0, 1].map(|i| {
+            (origin[i] + self.side).max((donor[i] + 2).min(self.size[i])) - start[i]
+        });
+        debug_assert!(extent[0] * bytes_per_pixel(self.format).unwrap() as u32 <= PITCH && extent[1] <= SIDE);
+        (start, extent)
+    }
+
     // Existing capture patches already cover every tap of the 2x2
     // composite footprint. Keep their addressed texels rather than
     // averaging a silhouette or silently rounding an odd full-rate pixel.
     fn wall_grid(&self, uv: [f32; 2], full: [u32; 2], bytes: &[u8], start: usize, gold: bool) -> Result<Value> {
         let full_pixel = pixel(uv, full);
         let (origin, usual) = self.location_for(uv, full, gold);
+        let (origin, extent) = self.copy_rect(origin, uv, full, true);
         let half = full.map(|d| (d / 2).max(1));
         let center = if self.size == full {
             full_pixel
@@ -222,8 +242,8 @@ impl Layer {
         let mut rows = Vec::new();
         for y in center[1].saturating_sub(radius)..=center[1].saturating_add(radius).min(self.size[1]-1) {
             for x in center[0].saturating_sub(radius)..=center[0].saturating_add(radius).min(self.size[0]-1) {
-                ensure!(x >= origin[0] && x < origin[0] + self.side
-                    && y >= origin[1] && y < origin[1] + self.side,
+                ensure!(x >= origin[0] && x < origin[0] + extent[0]
+                    && y >= origin[1] && y < origin[1] + extent[1],
                     "wall donor outside captured patch: {}", self.name);
                 let at = start + (y-origin[1]) as usize * PITCH as usize + (x-origin[0]) as usize * bpp;
                 let rgba = self.linear_sample(bytes.get(at..at+bpp).ok_or_else(|| anyhow::anyhow!("wall donor bounds"))?);
@@ -378,9 +398,14 @@ impl Samples {
         enc: &mut wgpu::CommandEncoder,
         view: Option<&wgpu::TextureView>,
         scene_capture: bool,
+        active: (u32, u32),
     ) {
         if (scene_capture || self.wall_diagnostics()) && let Some(view) = view {
-            self.capture(enc, "restir_diffuse", view);
+            // Match RestirDi::encode. The other parity regions are edge
+            // irradiance and the rest of a DRS allocation can be stale.
+            let tex = view.texture();
+            let full = [active.0.clamp(1, tex.width()), active.1.clamp(1, tex.height())];
+            self.capture_layer(enc, "restir_diffuse", view, Some(full));
         }
     }
 
@@ -389,6 +414,16 @@ impl Samples {
         enc: &mut wgpu::CommandEncoder,
         name: &'static str,
         src: &wgpu::TextureView,
+    ) {
+        self.capture_layer(enc, name, src, None);
+    }
+
+    fn capture_layer(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        name: &'static str,
+        src: &wgpu::TextureView,
+        di_extent: Option<[u32; 2]>,
     ) {
         let tex = src.texture();
         if tex.sample_count() != 1
@@ -403,18 +438,17 @@ impl Samples {
         // gi::Capture reads the original contiguous prefix directly.
         assert!(layer < MAX_LAYERS || !gi::NAMES.contains(&name));
         let allocation = [tex.width(), tex.height()];
-        // Existing receiver probes address the half-rate anchor region,
-        // never the packed edge cells in the rest of the final texture.
-        let size = if name == "restir_diffuse" {
-            allocation.map(|n| (n / 2).max(1))
+        let (full, size) = if let Some(full) = di_extent {
+            f.di_extent = Some(full);
+            (full, full.map(|n| (n / 2).max(1)))
         } else {
-            allocation
+            (f.layers.first().map_or(allocation, |raster| raster.size), allocation)
         };
-        let full = f.layers.first().map_or(size, |raster| raster.size);
         let side = patch_side(full, size).min(PITCH / bytes_per_pixel(tex.format()).unwrap() as u32);
         let info = Layer { name, format: tex.format(), size, side };
         for (i, &uv) in self.uv.iter().enumerate() {
-            let ([x, y], _) = info.location_for(uv, full, f.gold);
+            let (origin, _) = info.location_for(uv, full, f.gold);
+            let ([x, y], [width, height]) = info.copy_rect(origin, uv, full, self.wall_taps);
             enc.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
                     texture: tex,
@@ -431,8 +465,8 @@ impl Samples {
                     },
                 },
                 wgpu::Extent3d {
-                    width: side,
-                    height: side,
+                    width,
+                    height,
                     depth_or_array_layers: 1,
                 },
             );
@@ -464,8 +498,17 @@ impl Samples {
         }
         for (j, l) in f.layers.iter().enumerate() {
             let mut patches = vec![];
+            let full = if l.name == "restir_diffuse" {
+                f.di_extent.ok_or_else(|| anyhow::anyhow!("missing active DI viewport"))?
+            } else {
+                f.layers[0].size
+            };
             for (i, &uv) in self.uv.iter().enumerate() {
-                let start = (layer_offset(j, self.uv.len(), i)) as usize;
+                let copied = layer_offset(j, self.uv.len(), i) as usize;
+                let (start_xy, center) = l.location_for(uv, full, f.gold);
+                let (origin, _) = l.copy_rect(start_xy, uv, full, self.wall_taps);
+                let start = copied + (start_xy[1] - origin[1]) as usize * PITCH as usize
+                    + (start_xy[0] - origin[0]) as usize * bytes_per_pixel(l.format).unwrap();
                 let mut sums = [0f64; 4];
                 let mut valid = 0;
                 let mut y_sum = 0.;
@@ -495,7 +538,6 @@ impl Samples {
                 let n = (l.side * l.side) as f64;
                 // Keep the addressed texel too. A 31-pixel mean can hide
                 // a 2-pixel silhouette or mix different compact HDR scales.
-                let (start_xy, center) = l.location_for(uv, f.layers[0].size, f.gold);
                 let at = start + (center[1] - start_xy[1]) as usize * PITCH as usize
                     + (center[0] - start_xy[0]) as usize * bytes_per_pixel(l.format).unwrap();
                 let pixel = l.linear_sample(&bytes[at..]);
@@ -535,7 +577,7 @@ impl Samples {
                     | "composite" | "scene" | "resolved" | "post_resolve" | "pre_dof"
                     | "pre_motion_blur" | "post_motion_blur" | "sun_trace_raw" | "sun_contact"
                     | "sun_temporal" | "sun_moments" | "sun_geometry" | "receiver_depth") {
-                    patch["wall_grid"] = l.wall_grid(uv, f.layers[0].size, &bytes, start, f.gold)?;
+                    patch["wall_grid"] = l.wall_grid(uv, full, &bytes, copied, f.gold)?;
                 }
                 patches.push(patch);
             }
@@ -617,7 +659,7 @@ mod tests {
             samples.begin();
             let mut enc = device.create_command_encoder(&Default::default());
             samples.capture(&mut enc, "raster", &view);
-            samples.capture_di(&mut enc, current.then_some(&view), scene);
+            samples.capture_di(&mut enc, current.then_some(&view), scene, (2, 2));
             ctx.queue.submit([enc.finish()]);
             let result = samples.read(&ctx).unwrap();
             let layers = result["layers"].as_object().unwrap();
@@ -627,6 +669,80 @@ mod tests {
                 let patch = &layers["restir_diffuse"]["patches"][0];
                 assert_eq!(patch["rgba"], json!([2.0, 1.0, 0.5, 1.0]));
                 assert!(patch.get("wall_grid").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn light_samples_di_active_anchors_exclude_edges_and_stale_drs_texels_gpu() {
+        use crate::ambient_bake::f16_bits;
+        let opts = crate::GpuOptions::default();
+        let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).unwrap();
+        let device = &ctx.device;
+        let uv = [[0., 0.], [0.25, 0.25], [0.5, 0.5], [0.75, 0.75], [1., 1.]];
+        let mut samples = Samples::new(device, uv.to_vec()).unwrap();
+        let size = wgpu::Extent3d { width: 7, height: 7, depth_or_array_layers: 1 };
+        let src = device.create_texture(&wgpu::TextureDescriptor {
+            label: None, size, mip_level_count: 1, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format: F::Rgba16Float, view_formats: &[],
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        });
+        let view = src.create_view(&Default::default());
+        // Keep the same allocation as the viewport changes. Only the upper
+        // left anchors have blue = 1. A packed edge or stale texel is bright.
+        for (full, half) in [
+            ([5, 5], [2, 2]), ([1, 1], [1, 1]), ([7, 1], [3, 1]),
+            ([1, 7], [1, 3]), ([6, 5], [3, 2]), ([7, 7], [3, 3]),
+        ] {
+            let mut data = Vec::new();
+            for y in 0..7 {
+                for x in 0..7 {
+                    let blue = if x < half[0] && y < half[1] { 1. }
+                        else if x < full[0] && y < full[1] { 16. } else { 64. };
+                    data.push([x as f32, y as f32, blue, 1.].map(f16_bits));
+                }
+            }
+            ctx.queue.write_texture(src.as_image_copy(), bytemuck::cast_slice(&data),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(7 * 8), rows_per_image: None }, size);
+            for wall in [false, true] {
+                samples.wall_taps = wall;
+                samples.begin();
+                let mut enc = device.create_command_encoder(&Default::default());
+                samples.capture(&mut enc, "raster", &view);
+                samples.capture_di(&mut enc, Some(&view), !wall, (full[0], full[1]));
+                ctx.queue.submit([enc.finish()]);
+                let result = samples.read(&ctx).unwrap();
+                let layers = &result["layers"];
+                assert_eq!(layers["raster"]["size"], json!([7, 7]));
+                let di = &layers["restir_diffuse"];
+                assert_eq!(di["size"], json!(half));
+                assert_eq!(di["side"], half[0].min(half[1]));
+                for (i, point) in uv.into_iter().enumerate() {
+                    let patch = &di["patches"][i];
+                    let [x, y] = pixel(point, half);
+                    assert_eq!(patch["pixel"], json!([x, y]));
+                    assert_eq!(patch["rgba"], json!([x as f32, y as f32, 1., 1.]), "{full:?} {point:?}");
+                    assert_eq!(patch["mean"][2], 1., "edge in patch at {full:?} {point:?}");
+                    assert_eq!(patch.get("wall_grid").is_some(), wall);
+                    if !wall { continue; }
+                    let grid = &patch["wall_grid"];
+                    let p = pixel(point, full);
+                    let center = [0, 1].map(|k| (p[k] / 2).min(half[k] - 1));
+                    assert_eq!(grid["full_pixel"], json!(p));
+                    assert_eq!(grid["center"], json!(center));
+                    let rows = grid["rows"].as_array().unwrap();
+                    let mut next = 0;
+                    for y in 0..half[1] {
+                        for x in 0..half[0] {
+                            if x.abs_diff(center[0]) <= 1 && y.abs_diff(center[1]) <= 1 {
+                                assert_eq!(rows[next]["pixel"], json!([x, y]));
+                                assert_eq!(rows[next]["rgba"], json!([x as f32, y as f32, 1., 1.]));
+                                next += 1;
+                            }
+                        }
+                    }
+                    assert_eq!(next, rows.len());
+                }
             }
         }
     }

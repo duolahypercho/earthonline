@@ -6927,7 +6927,7 @@ impl Renderer {
                 Some(st.pass.view().clone())
             });
             if let Some(m) = samples {
-                m.capture_di(enc, restir_view.as_ref(), scene_light::enabled());
+                m.capture_di(enc, restir_view.as_ref(), scene_light::enabled(), active_size);
             }
             if restir_view.is_none() {
                 // No camera or an unavailable G-buffer bypasses encode.
