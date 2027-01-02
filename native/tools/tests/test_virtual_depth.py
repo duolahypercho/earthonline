@@ -104,6 +104,122 @@ class VirtualSun(unittest.TestCase):
     def verify(self):
         return check.verify(self.on, self.off)
 
+    def controls(self):
+        ordinary = self.off.parent / "ordinary"
+        pair(ordinary, "ordinary", name="cross")
+        schedule(ordinary, [REQUEST])
+        for role, root in enumerate((self.on, self.off, ordinary)):
+            doc = json.loads((root / "cross.json").read_bytes())
+            extra = ["--scene-light-capture", "--light-samples", "--rt-gi",
+                     "--no-restir-di", "--no-dynamic-res"]
+            if role == 2:
+                extra[:0] = ["--cluster-view", "--bounded-draws", "--no-indirect-count"]
+            meta = json.loads((root / "inputs.json").read_bytes())
+            meta["args"].extend(extra)
+            save(root / "inputs.json", meta)
+            doc["command_line"][-2:-2] = extra
+            if role == 0:
+                pages = deepcopy(frame(doc)["virtual_shadow_maps"])
+                receipt(pages, True, over=True)
+                same = pages["caster_feedback"]
+                same["serial"] = pages["c0_table"]["serial"]
+                same["source_classes"]["static_redraw_mask"] = 255
+                layer(doc)["vsm"].update(overflow_mask=1, caster_feedback=same)
+            for item in doc["frames"]:
+                tick = item["sim_frame"]
+                item.setdefault("cluster_geometry", dict(submitted_serial=100+tick))
+                tap = dict(state="no_inline_sun", candidates=1, full_xy=[0, 0])
+                if tick == 6:
+                    tap.update(state=["overflow_cascade", "page_address", "ordinary_cascade"][role],
+                               depth=.4, normal_rgb10=1, response=[1, 0, 0, 0], world_m=[1.5, 0, -5],
+                               geometric_normal=[0, 1, 0], fine_slot=[0, 5, None][role], coarse_slot=None,
+                               overflow_mask=int(role == 0), rejected_mask=int(role == 0),
+                               cascade_visibility=.3, mixed_visibility=.3, visibility=.3, sun_strength=1)
+                    tap["class"] = "opaque"
+                record = dict(state="recorded", size=[1, 1], capacity=8, scene_frame=tick+100, samples=[tap])
+                item["light_samples"] = dict(frame=tick+100, uv=[[.5, .5]], sun_receivers=record,
+                    layers=dict(normal=dict(patches=[dict(pixel=[0, 0], rgba=[1/1023, 0, 0, 2/3])]),
+                                diffuse_factor=dict(patches=[dict(pixel=[0, 0], rgba=[1, 0, 0, 0])])))
+            save(root / "cross.json", doc)
+        return ordinary
+
+    def test_receiver_parity_does_not_replace_excluded_atlas_depth(self):
+        result = check.verify(self.on, self.off, ordinary=self.controls())
+        proof = result["overflow_fallback"]
+        self.assertEqual(proof["state"], "observed")
+        self.assertEqual(proof["totals"]["confirmed"], 1)
+        self.assertEqual(proof["samples"][0]["rejected_mask"], 1)
+        self.assertEqual(result["totals"]["compared_cells"], 7)
+        self.assertEqual(result["state"], "partial")
+
+    def test_missing_stale_wrong_slot_and_different_receiver_are_not_fallback(self):
+        ordinary = self.controls()
+        path = self.on / "cross.json"
+        raw = json.loads(path.read_bytes())
+        for field, changed in [("world_m", [1.5, 0, -6]), ("mixed_visibility", .9),
+                               ("visibility", .1), ("sun_strength", .5)]:
+            doc = deepcopy(raw)
+            frame(doc)["light_samples"]["sun_receivers"]["samples"][0][field] = changed
+            save(path, doc)
+            out = check.verify(self.on, self.off, ordinary=ordinary)["overflow_fallback"]
+            self.assertEqual(out["state"], "mismatch" if "visibility" in field else "unmeasured")
+        doc = deepcopy(raw)
+        del frame(doc)["light_samples"]["sun_receivers"]
+        save(path, doc)
+        self.assertEqual(check.verify(self.on, self.off, ordinary=ordinary)["overflow_fallback"]["state"],
+                         "unmeasured")
+        for corrupt in (
+                lambda r: r.update(scene_frame=105),
+                lambda r: r["samples"][0].update(overflow_mask=255),
+                lambda r: r["samples"][0].update(candidates=9),
+                lambda r: r["samples"][0].update(normal_rgb10=2),
+                lambda r: r["samples"][0].update(coarse_slot=0, fine_slot=None),
+                lambda r: r["samples"][0].update(fine_slot=None, rejected_mask=0)):
+            doc = deepcopy(raw)
+            corrupt(frame(doc)["light_samples"]["sun_receivers"])
+            save(path, doc)
+            with self.assertRaises(ValueError):
+                check.verify(self.on, self.off, ordinary=ordinary)
+
+    def test_replayed_samples_and_wrong_ordinary_controls_are_rejected(self):
+        ordinary = self.controls()
+        path = ordinary / "cross.json"
+        raw = json.loads(path.read_bytes())
+        doc = deepcopy(raw)
+        for item in doc["frames"]:
+            lights = item["light_samples"]
+            lights["frame"] += 1
+            lights["sun_receivers"]["scene_frame"] += 1
+        save(path, doc)
+        with self.assertRaisesRegex(ValueError, "stale sun frame"):
+            check.verify(self.on, self.off, ordinary=ordinary)
+        save(path, raw)
+        with self.assertRaisesRegex(ValueError, "wrong ordinary"):
+            check.verify(self.on, self.off, ordinary=self.on)
+
+    def test_partial_overflow_or_no_actual_lookup_is_unmeasured(self):
+        ordinary = self.controls()
+        path = self.on / "cross.json"
+        doc = json.loads(path.read_bytes())
+        tap = frame(doc)["light_samples"]["sun_receivers"]["samples"][0]
+        tap.update(fine_slot=None, rejected_mask=0, state="no_page_address")
+        save(path, doc)
+        out = check.verify(self.on, self.off, ordinary=ordinary)["overflow_fallback"]
+        self.assertEqual(out["state"], "unmeasured")
+        tap.update(fine_slot=0, coarse_slot=1, rejected_mask=1, state="partial_overflow")
+        save(path, doc)
+        frames = check.receiver_frames(doc)[1]
+        proof = check.collect({"secondary_layers": [REQUEST]}, doc, True)[1]
+        _, slots, _ = proof[("virtual_sun", 0, 6, 12)]
+        del slots[next(cell for cell, slot in slots.items() if slot == 1)]
+        slots[(1, 1, 1)] = 1
+        with self.subTest("valid coarse lookup survives fine rejection"):
+            references = json.loads((ordinary / "cross.json").read_bytes())
+            totals, rows = check.fallback_pairs("cross", [doc, references, references], [proof, {}])
+            self.assertEqual(frames[6]["samples"][0]["state"], "partial_overflow")
+            self.assertEqual(totals["partial_overflow"], 1)
+            self.assertFalse(rows)
+
     def test_remapped_slots_compare_interiors_in_both_halves(self):
         result = self.verify()
         self.assertEqual(result["state"], "observed")

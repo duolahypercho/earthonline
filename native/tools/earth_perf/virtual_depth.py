@@ -1,6 +1,10 @@
 """Compare virtual sun tile depths from matched native posed-cull and full-list clips.
 
-From native/ run python3 -m tools.earth_perf.virtual_depth CULLED FULL.
+From native/ run python3 -m tools.earth_perf.virtual_depth CULLED FULL [--ordinary CASCADES].
+The optional third arm checks EO_VSM_RECEIVER_EVIDENCE=1 on the same release and clip.
+Use --light-samples --scene-light-capture --rt-gi --no-restir-di --no-rt-shadows
+--no-dynamic-res --no-sun-clipmap --no-keep-sun-pages on all arms. CASCADES keeps
+--posed-page-cull and disables virtual maps. Use the same EO_LIGHT_SAMPLES UV file.
 Exit 0 reports measurements (including differences), 1 partial coverage, 2 invalid data.
 """
 import argparse
@@ -14,7 +18,7 @@ import sys
 from . import layer_pair as layers
 from . import sun_casters as casters
 from . import sun_reuse as sun
-from .light_receipts import count, finite, flag, require, xyz
+from .light_receipts import address, checked_geometry, count, finite, flag, require, surface, xyz
 
 
 KIND = "virtual_sun"
@@ -195,11 +199,132 @@ def compare(folders, key, saved):
     return row
 
 
-def verify(culled, full):
+def receiver_frames(doc):
+    """Only a composite winner can identify the surface that used the sun result."""
+    size = [doc["width"], doc["height"]]
+    args = doc["command_line"]
+    require(all(flag(args, k) is True for k in ("scene-light-capture", "light-samples", "rt-gi"))
+            and all(flag(args, k) is False for k in ("restir-di", "rt-shadows", "dynamic-res", "sun-clipmap"))
+            and flag(args, "vsm-compact-receivers") is not True, "wrong sun receiver controls")
+    frames, stamp = {}, None
+    for row in doc["frames"]:
+        lights = row.get("light_samples") or {}
+        record = lights.get("sun_receivers")
+        if not record:
+            continue
+        tick, frame = row["sim_frame"], lights["frame"]
+        uv = lights["uv"]
+        # The requested city cluster feedback and sample begin both advance
+        # once per encoded city frame, including warm-up. Bind the independent clocks.
+        submitted = row["cluster_geometry"]["submitted_serial"]
+        require(count(submitted) and count(frame) and submitted == frame > tick
+                and count(record["scene_frame"]) and record["scene_frame"] == frame
+                and 1 <= len(uv) <= 32 and all(len(p) == 2 and all(finite(v) and 0 <= v <= 1 for v in p)
+                                              for p in uv), "stale sun frame or invalid receiver coordinates")
+        require(stamp is None or stamp == (frame-tick, uv), "sun receiver clock or coordinates changed")
+        stamp = frame-tick, uv
+        if record["state"] == "unavailable":
+            require(record["reason"] and "samples" not in record, "unavailable sun record carries samples")
+            continue
+        taps = record["samples"]
+        require(record["state"] == "recorded" and record["capacity"] == 8 and record["size"] == size
+                and len(taps) == len(uv), "wrong sun receiver extent")
+        pixels = set()
+        for i, (tap, coord) in enumerate(zip(taps, uv)):
+            pixel = address(coord, size)
+            xy = tuple(2*min(p//2, max(0, n//2-1)) for p, n in zip(pixel, size))
+            require(all(map(count, tap["full_xy"])) and tuple(tap["full_xy"]) == xy and xy not in pixels
+                    and count(tap["candidates"]), "wrong or duplicate sun receiver pixel")
+            pixels.add(xy)
+            if tap["state"] in ("no_composite_sample", "glass_excluded", "candidate_overflow",
+                                "unsupported_people", "no_matching_fragment", "ambiguous_fragment",
+                                "no_inline_sun", "multiple_sun_calls", "no_c0_visibility"):
+                require("rejected_mask" not in tap, "unobserved receiver claims a rejection")
+                continue
+            require(1 <= tap["candidates"] <= 8 and tap["class"] in ("opaque", "props")
+                    and xyz(tap["world_m"]) and xyz(tap["geometric_normal"])
+                    and any(tap["geometric_normal"]) and surface(tap) is not None
+                    and all(finite(tap[k]) and -1e-5 <= tap[k] <= 1.00001 for k in
+                            ("cascade_visibility", "mixed_visibility", "visibility", "sun_strength"))
+                    and tap["sun_strength"] > 0, "invalid sun receiver")
+            checked_geometry(tap, lights, i)
+            slots = [s for s in (tap["fine_slot"], tap["coarse_slot"]) if s is not None]
+            mask, rejected = tap["overflow_mask"], tap["rejected_mask"]
+            require(all(count(s) and s < 8 for s in slots) and len(set(slots)) == len(slots)
+                    and count(mask) and mask < 256 and count(rejected), "invalid sun receiver slots")
+            visited = sum(1 << s for s in slots)
+            if flag(args, "virtual-shadow-maps"):
+                state = ("no_page_address" if not visited else "page_address" if not rejected
+                         else "overflow_cascade" if rejected == visited else "partial_overflow")
+            else:
+                require(not visited and not mask, "ordinary control has virtual slots")
+                state = "ordinary_cascade"
+            require(tap["state"] == state and rejected == visited & mask, "inconsistent biased sun rejection")
+        frames[tick] = record
+    return stamp and stamp[1], frames
+
+
+def fallback_pairs(name, docs, saved):
+    points, frames = zip(*(receiver_frames(doc) for doc in docs))
+    grids = [p for p in points if p is not None]
+    require(all(p == grids[0] for p in grids), "unmatched sun receiver coordinates")
+    counts, observations = Counter(), []
+    for role, captures, samples in zip(("culled", "full"), saved, frames):
+        for image, slots, proof in captures.values():
+            tick = image["sim_frame"]
+            if tick not in samples or tick not in frames[2]:
+                counts["unavailable_captures"] += 1
+                continue
+            active, control = samples[tick], frames[2][tick]
+            # Reject a mask inferred from delayed votes or a different draw.
+            levels = {slot: cell[0] for cell, slot in slots.items()}
+            for a, b in zip(active["samples"], control["samples"]):
+                if "rejected_mask" not in a:
+                    continue
+                require(a["overflow_mask"] == proof["overflow_mask"]
+                        and all(s is None or levels.get(s) == level
+                                for level, s in enumerate([a["fine_slot"], a["coarse_slot"]])),
+                        "sun lookup disagrees with same-submit caster table")
+                if a["state"] != "overflow_cascade":
+                    counts[a["state"]] += 1
+                    continue
+                counts["rejected_receivers"] += 1
+                if b["state"] != "ordinary_cascade" or any(a[k] != b[k] for k in
+                        ("full_xy", "class", "world_m", "geometric_normal", "depth",
+                         "normal_rgb10", "response", "sun_strength")):
+                    counts["unmatched_surface"] += 1
+                    continue
+                # A different mixed result can be hidden by the final fade.
+                # Both the sampled location and the returned sun term must
+                # agree. The near cascade lies before the distant fade.
+                expected = 1 - a["sun_strength"] * (1 - a["cascade_visibility"])
+                error = max(abs(a["visibility"] - expected), abs(b["visibility"] - expected),
+                            abs(a["cascade_visibility"] - a["mixed_visibility"]),
+                            abs(b["cascade_visibility"] - b["mixed_visibility"]),
+                            abs(a["cascade_visibility"] - b["cascade_visibility"]),
+                            abs(a["visibility"] - b["visibility"]))
+                passed = error <= 2**-22
+                counts["confirmed" if passed else "disagreed"] += 1
+                observations.append(dict(clip=name, side=role, sim_frame=tick,
+                    scene_frame=active["scene_frame"], control_frame=control["scene_frame"],
+                    owner=proof["owner"], table_serial=proof["table_serial"], xy=a["full_xy"],
+                    rejected_mask=a["rejected_mask"], cascade=a["cascade_visibility"],
+                    mixed=a["mixed_visibility"], returned=a["visibility"], ordinary=b["visibility"],
+                    max_abs_error=error, agrees=passed))
+    return counts, observations
+
+
+def verify(culled, full, *, ordinary=None):
     roots = (Path(culled), Path(full))
     plan = inputs(roots[0], "culled")
     require(plan == inputs(roots[1], "full"), "unmatched release, camera, settings or sun controls")
     specs, mode, (commit, _, _, _) = plan
+    fallback = None
+    if ordinary is not None:
+        ordinary = Path(ordinary)
+        _, _, control = inputs(ordinary, "ordinary")
+        require(mode == "two_level" and control == plan[2], "unmatched ordinary cascade release or plan")
+        fallback = dict(totals=Counter(), samples=[], controls={})
     identity, reports, controls, gaps = {}, {}, {}, []
     totals = Counter(compared_cells=0, paired_captures=0, evaluated_cells=0)
     depth = {kind: Counter() for kind in ("static", "posed")}
@@ -209,8 +334,8 @@ def verify(culled, full):
                             caster_check=casters.Receipts(posed))
                 for folder, posed in zip(roots, (True, False))]
         controls[name] = sun.compare(roots[0], arms[0], roots[1], arms[1])
-        captures = [collect(spec, json.loads((root / (name + ".json")).read_bytes()), posed)
-                    for root, posed in zip(roots, (True, False))]
+        docs = [json.loads((root / (name + ".json")).read_bytes()) for root in roots]
+        captures = [collect(spec, doc, posed) for doc, posed in zip(docs, (True, False))]
         keys, saved = zip(*captures)
         require(keys[0] == keys[1], "different virtual depth schedules")
         if not keys[0]:
@@ -218,6 +343,14 @@ def verify(culled, full):
         folders = [root / name for root in roots]
         rows = [compare(folders, key, saved) for key in keys[0]]
         reports[name] = rows
+        if fallback is not None:
+            off = sun.inspect(ordinary, spec, commit, "ordinary", identity, walking="player" in spec)
+            require(off["fallback_frames"] == {"disabled": len(off["frames"])}, "ordinary control did not disable virtual shadows")
+            fallback["controls"][name] = sun.compare(roots[0], arms[0], ordinary, off)
+            docs.append(json.loads((ordinary / (name + ".json")).read_bytes()))
+            counts, evidence = fallback_pairs(name, docs, saved)
+            fallback["totals"].update(counts)
+            fallback["samples"].extend(evidence)
         for row in rows:
             totals["requests"] += 1
             for side in ("culled", "full"):
@@ -241,7 +374,16 @@ def verify(culled, full):
     for kind, counts in depth.items():
         if not counts["trimmed_covered"] or not counts["ordinary_covered"]:
             gaps.append(f"{kind} depth absent from one or both arms")
+    if fallback is not None:
+        counts = fallback["totals"]
+        fallback["state"] = "mismatch" if counts["disagreed"] else "observed" if counts["confirmed"] else "unmeasured"
+        fallback["scope"] = ("Only same-draw all-rejected biased addresses on a matched C0 receiver. "
+                             "Partial overflow, delayed votes and whole images cannot certify fallback. "
+                             "Maximum absolute visibility difference allowed is 2^-22 (two float32 steps at one).")
+        if fallback["state"] != "observed":
+            gaps.append("overflow receiver parity " + fallback["state"])
     return dict(state="partial" if gaps else "observed", commit=commit, exe_sha256=identity["exe_sha256"],
+                **({"overflow_fallback": fallback} if fallback is not None else {}),
                 gaps=gaps, totals=totals, depth=depth, clips=reports, whole_image_controls=controls,
                 scope="World cell is [level, x, y]. Trimmed is posed-page-cull, ordinary is the full C0 list. "
                       "Both still use virtual pages. Gained and lost compare non-clear D16 texels in matched "
@@ -255,6 +397,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("culled", type=Path)
     parser.add_argument("full", type=Path)
+    parser.add_argument("--ordinary", type=Path, help="matched disabled virtual maps with sun receiver samples")
     try:
         report = verify(**vars(parser.parse_args()))
         print(json.dumps(report, indent=2, allow_nan=False))
