@@ -224,6 +224,13 @@ fn noinline_on() -> bool {
 
 /// The fragment stage's Metal text of `label` with `NOINLINE` applied.
 pub(super) fn noinline(label: Option<&str>, source: String) -> String {
+    // These full material variants can lose the compiler even on the last
+    // isolated retry. Keep the ordinary fragment and every vertex unchanged.
+    if let Some(name @ ("agent-opaque" | "agent-car-receiver" | "agent-opaque-car-rt" | "draw-opaque-special")) = label {
+        if for_size() && noinline_on() {
+            return keep_out(name, source, &["look_light"]);
+        }
+    }
     let rule = NOINLINE.iter().find(|(l, _)| label.map(base) == Some(*l) && noinline_on());
     match rule {
         Some((label, names)) => keep_out(label, source, names),
@@ -550,6 +557,26 @@ mod tests {
         assert_eq!(base("a-nearer"), "a-nearer");
         for label in KNOWN {
             assert!(NOINLINE.iter().any(|(l, _)| *l == label), "{label} has a rule");
+        }
+    }
+
+    #[test]
+    fn full_material_recovery_is_scoped_to_size_builds_and_exact_labels() {
+        let src = "float3 look_light(\n) {\n    return float3(1.);\n}\n";
+        for label in ["agent-opaque", "agent-car-receiver", "agent-opaque-car-rt", "draw-opaque-special"] {
+            let build = || noinline(Some(label), src.to_string());
+            assert_eq!(build(), src);
+            assert_eq!(with(&FRESH, build), src);
+            let recovery = with(&FOR_SIZE, build);
+            if noinline_on() {
+                assert_eq!(recovery, format!("__attribute__((noinline)) {src}"));
+            } else {
+                assert_eq!(recovery, src);
+            }
+            assert_eq!(build(), src);
+        }
+        for label in [None, Some("other"), Some("agent-opaque-depth"), Some("agent-opaque-near")] {
+            assert_eq!(with(&FOR_SIZE, || noinline(label, src.to_string())), src);
         }
     }
 

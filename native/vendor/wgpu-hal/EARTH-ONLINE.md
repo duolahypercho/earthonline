@@ -210,7 +210,10 @@ such an attempt also adds a comment of its own to the text it hands the compiler
 otherwise each bystander would look refused. A few labels the compiler cannot
 encode as written get named functions marked never to be inlined (`NOINLINE`,
 `EO_COMPILER_NOINLINE=0`; with that the two small ones among them are built for
-size at once, `KNOWN`, `EO_COMPILER_KNOWN=0`). The observer sees one
+size at once, `KNOWN`, `EO_COMPILER_KNOWN=0`). On size builds alone, the
+`agent-opaque`, `agent-opaque-car-rt`, `agent-car-receiver` and
+`draw-opaque-special` fragments keep `look_light` out of line. This also
+respects `EO_COMPILER_NOINLINE=0`. The observer sees one
 result and the total time across all attempts. The last failure reaches the
 caller unchanged. The retry tests run with `cargo test --release -p eo-render
 --lib pipeline_threads`.
