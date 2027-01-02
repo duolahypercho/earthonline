@@ -2040,6 +2040,9 @@ mod tests {
                 // the city by day as it is in the game: tunnels drawn, so the bores' pool keeps the
                 // passes running, with no bore's lamp resident (without it they never run at all)
                 r.look.sky.set_bore(None, true);
+                // The bare renderer assumes tunnel props are resident until
+                // the prop stream publishes its first list. This scene has none.
+                r.look.sky.set_tunnel_prop_lamps(false);
                 r.look.sky.set_shop_lights(&ctx.queue, &[interior_practical([0., -6., -4.], [0., -1., 0.], [1.; 3], 200., 4., 0.4, INTERIOR_TUBE_X_KIND, true)]);
                 let mut seen = Vec::new();
                 for height in [30., 30., -7., -7., 30., -7.] {
