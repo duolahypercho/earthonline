@@ -4,7 +4,10 @@ use super::*;
 use eo_ui::photo::PhotoRow;
 use std::path::Path;
 
-pub(super) const PAGE: &[&str] = &["Apply and restart", "Discard staged"];
+pub(super) const PAGE: &[&str] = &["Apply and restart", "Discard staged", "Show"];
+pub(super) const FILTER: usize = PAGE.len() - 1;
+const STAGED: &str = "Staged";
+const OTHER: &str = "Other renderer";
 // Only renderer controls belong here. Level, process and diagnostic switches
 // must never become restart actions just because they are paired CLI flags.
 const GROUPS: &[(&str, &[&str])] = &[
@@ -24,6 +27,14 @@ const GROUPS: &[(&str, &[&str])] = &[
             "cluster-cache",
             "cluster-geometry",
             "posed-page-cull",
+            "city-bins",
+            "city-clusters",
+            "cluster-hzb",
+            "cluster-view",
+            "cluster-fit",
+            "physical-materials",
+            "uv0-maps",
+            "material-parallax",
         ],
     ),
     (
@@ -44,6 +55,11 @@ const GROUPS: &[(&str, &[&str])] = &[
             "light-shadow-moving",
             "headlight-shadows",
             "stable-car-shadows",
+            "shadow-slope-bias",
+            "z-stabilize",
+            "soft-shadows",
+            "cascade-blend",
+            "rt-leaf-shadows",
         ],
     ),
     (
@@ -81,6 +97,10 @@ const GROUPS: &[(&str, &[&str])] = &[
             "probe-spatial-filter",
             "gi-contact",
             "gi-stability",
+            "room-contact-shade",
+            "surface-lighting",
+            "bounce-by-ray",
+            "room-diffuse",
         ],
     ),
     (
@@ -101,13 +121,23 @@ const GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Camera output",
-        &["hyper-tonemap", "exposure-rolloff", "agx", "hdr"],
+        &[
+            "hyper-tonemap",
+            "exposure-rolloff",
+            "agx",
+            "hdr",
+            "neutral-agx",
+            "photo-tonemap",
+            "scene-tonemap",
+            "natural-grade",
+        ],
     ),
 ];
 
 struct Entry {
     key: String,
-    name: &'static str,
+    name: String,
+    group: &'static str,
     state: String,
     note: String,
 }
@@ -115,6 +145,7 @@ struct Entry {
 #[derive(Default)]
 pub(super) struct Launch {
     entries: Vec<Entry>,
+    group: Option<&'static str>,
     staged: BTreeMap<String, bool>,
     host: Option<String>,
     sent: Option<String>,
@@ -147,70 +178,128 @@ fn supervisor(dir: &Path) -> Option<String> {
 
 impl Launch {
     fn discover(&mut self, report: &Value) {
+        // Resolve published keys exactly as render_plan does. Live options
+        // take precedence over startup aliases with the same name.
         let options = &report["options"];
-        let switches = &report["launch_switches"];
+        let advertised = options.as_object().into_iter().flatten().chain(
+            report["launch_switches"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(key, _)| options.get(key.as_str()).is_none()),
+        );
+        let mut available = BTreeMap::new();
+        for (key, v) in advertised {
+            let Some([on, off]) = v["switches"].as_array().map(Vec::as_slice) else {
+                continue;
+            };
+            let Some(name) = on.as_str().and_then(|s| s.strip_prefix("--")) else {
+                continue;
+            };
+            if name.is_empty() || off.as_str().and_then(|s| s.strip_prefix("--no-")) != Some(name) {
+                continue;
+            }
+            available.entry(name).or_insert((key, v));
+        }
+        self.entries.clear();
         for &(group, names) in GROUPS {
             for &name in names {
-                let on = format!("--{name}");
-                let off = format!("--no-{name}");
-                // Match the supervisor's precedence. A fallback alias cannot
-                // stage a different option or a live flag with the same key.
-                let Some((key, v)) = options
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|m| m.iter())
-                    .chain(
-                        switches
-                            .as_object()
-                            .into_iter()
-                            .flat_map(|m| m.iter())
-                            .filter(|(k, _)| options.get(k.as_str()).is_none()),
-                    )
-                    .find(|(_, v)| {
-                        v["switches"]
-                            .as_array()
-                            .is_some_and(|pair| pair.len() == 2 && pair[0] == on && pair[1] == off)
-                    })
-                else {
-                    continue;
-                };
-                if v["control"] != "launch" {
-                    continue;
+                if let Some((key, v)) = available.remove(name) {
+                    self.register(group, name, key, v);
                 }
-                let toggle = |b| if b { "On" } else { "Off" };
-                let state = if let Some(level) = v["level"].as_u64().filter(|&n| n > 0) {
-                    format!("Level {level}")
-                } else if let Some(b) = v["configured"].as_bool() {
-                    format!("Set {}", toggle(b))
-                } else if let Some(b) = v["requested"].as_bool() {
-                    format!("Asked {}", toggle(b))
-                } else {
-                    "Default".into()
-                };
-                let requires = v["requires"]
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(" · ")
-                    })
-                    .unwrap_or_default();
-                let note = if let Some(effect) = v["effect"].as_str() {
-                    format!("{group} · Restart required · {effect}")
-                } else if requires.is_empty() {
-                    format!("{group} · Restart required · See Technology for actual use")
-                } else {
-                    format!("{group} · Requires {requires}")
-                };
-                self.entries.push(Entry {
-                    key: key.clone(),
-                    name,
-                    state,
-                    note,
-                });
             }
         }
+        // Only the renderer's existing registries can expand this menu.
+        // The wider launch census also includes map, process and debug flags.
+        let fields = crate::flags::LOOK_OPTIONS
+            .iter()
+            .map(|(k, _)| *k)
+            .chain(crate::flags::LEVEL_OPTIONS.iter().map(|(k, _)| *k))
+            .collect::<std::collections::BTreeSet<_>>();
+        for (name, (key, v)) in available {
+            let group = if crate::flags::lumen::recognizes(&format!("--{name}")) {
+                if name.starts_with("restir-") || name.starts_with("lamp-") {
+                    "Direct light"
+                } else {
+                    "Ray lighting"
+                }
+            } else if fields.contains(key.as_str())
+                && options.get(key).is_some()
+                && key.rsplit('.').next().unwrap().replace('_', "-") == name
+            {
+                OTHER
+            } else {
+                continue;
+            };
+            self.register(group, name, key, v);
+        }
+        self.generation += 1;
+    }
+
+    fn register(&mut self, group: &'static str, name: &str, key: &str, v: &Value) {
+        if v["control"] != "launch" {
+            return;
+        }
+        let toggle = |b| if b { "On" } else { "Off" };
+        let state = if let Some(level) = v["level"].as_u64().filter(|&n| n > 0) {
+            format!("Level {level}")
+        } else if let Some(b) = v["configured"].as_bool() {
+            format!("Set {}", toggle(b))
+        } else if let Some(b) = v["requested"].as_bool() {
+            format!("Asked {}", toggle(b))
+        } else {
+            "Default".into()
+        };
+        let requires = v["requires"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            })
+            .unwrap_or_default();
+        let note = if let Some(effect) = v["effect"].as_str() {
+            format!("{group} · Restart required · {effect}")
+        } else if requires.is_empty() {
+            format!("{group} · Restart required · See Technology for actual use")
+        } else {
+            format!("{group} · Restart required · Requires {requires}")
+        };
+        self.entries.push(Entry {
+            key: key.to_owned(),
+            name: name.replace('-', " "),
+            group,
+            state,
+            note,
+        });
+    }
+
+    fn visible(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().filter(|e| match self.group {
+            None => true,
+            Some(STAGED) => self.staged.contains_key(&e.key),
+            Some(name) => e.group == name,
+        })
+    }
+
+    pub(super) fn browse(&mut self, step: i32) {
+        let groups: Vec<_> = [None, Some(STAGED)]
+            .into_iter()
+            .chain(
+                GROUPS
+                    .iter()
+                    .map(|(g, _)| *g)
+                    .chain(["Ray lighting", OTHER])
+                    .filter(|g| self.entries.iter().any(|e| e.group == *g))
+                    .map(Some),
+            )
+            .collect();
+        let i = groups
+            .iter()
+            .position(|&g| g == self.group)
+            .unwrap_or_default();
+        self.group = groups[(i as i32 + step).rem_euclid(groups.len() as i32) as usize];
         self.generation += 1;
     }
 
@@ -257,7 +346,7 @@ impl Launch {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.entries.len()
+        self.visible().count()
     }
 
     pub(super) fn rows(&self) -> Vec<PhotoRow> {
@@ -281,13 +370,17 @@ impl Launch {
                     .unwrap_or("Left stages Off · Right stages On · Enter clears one"),
             ),
         ];
-        for e in &self.entries {
+        rows.push(
+            PhotoRow::new(PAGE[FILTER], self.group.unwrap_or("All").into(), None)
+                .note("Left or right changes category. Staged shows every pending change."),
+        );
+        for e in self.visible() {
             let value = match self.staged.get(&e.key) {
                 Some(true) => format!("{} → On", e.state),
                 Some(false) => format!("{} → Off", e.state),
                 None => e.state.clone(),
             };
-            rows.push(PhotoRow::new(&e.name.replace('-', " "), value, None).note(&e.note));
+            rows.push(PhotoRow::new(&e.name, value, None).note(&e.note));
         }
         rows
     }
@@ -325,15 +418,19 @@ impl Launch {
                 self.staged.clear();
             }
             _ => {
-                let key = &self
-                    .entries
-                    .get(row - 2)
+                let key = self
+                    .visible()
+                    .nth(
+                        row.checked_sub(PAGE.len())
+                            .context("Select a renderer setting")?,
+                    )
                     .context("Select a renderer setting")?
-                    .key;
+                    .key
+                    .clone();
                 if confirm {
-                    self.staged.remove(key);
+                    self.staged.remove(&key);
                 } else {
-                    self.staged.insert(key.clone(), step > 0);
+                    self.staged.insert(key, step > 0);
                 }
             }
         }
@@ -356,12 +453,12 @@ mod tests {
         assert_eq!(menu.len(), 1);
         assert!(menu.entries[0].note.contains("hardware ray queries"));
         let path = Path::new(".");
-        menu.edit(path, 2, 1, false).unwrap();
+        menu.edit(path, 3, 1, false).unwrap();
         assert_eq!(
             menu.staged,
             BTreeMap::from([("software-rays-only".into(), true)])
         );
-        menu.edit(path, 2, -1, false).unwrap();
+        menu.edit(path, 3, -1, false).unwrap();
         assert_eq!(
             menu.staged,
             BTreeMap::from([("software-rays-only".into(), false)])
@@ -405,9 +502,9 @@ mod tests {
         ] {
             let i = menu.entries.iter().position(|e| e.key == key).unwrap();
             if key == "lighting.light_shadows" {
-                assert_eq!(menu.rows()[i + 2].value, "Level 32");
+                assert_eq!(menu.rows()[i + PAGE.len()].value, "Level 32");
             }
-            menu.edit(dir, i + 2, if enabled { 1 } else { -1 }, false)
+            menu.edit(dir, i + PAGE.len(), if enabled { 1 } else { -1 }, false)
                 .unwrap();
             expected.insert(key.to_owned(), enabled);
         }
@@ -450,20 +547,26 @@ mod tests {
         menu.refresh(&dir, survey);
         assert_eq!(menu.len(), 3);
         let rows = menu.rows();
-        assert_eq!(rows[2].value, "Default");
-        let cutouts = &rows[3];
+        assert_eq!(rows[3].value, "Default");
+        let cutouts = &rows[4];
         assert_eq!(cutouts.label, "sun cutout shadows");
         assert_eq!(cutouts.value, "Set Off");
-        assert!(cutouts.note.as_deref().unwrap().contains("Shadows · Restart required"));
-        assert_eq!(rows[4].value, "Set On");
-        menu.edit(&dir, 2, 1, false).unwrap();
-        menu.edit(&dir, 3, -1, false).unwrap();
-        assert_eq!(menu.rows()[3].value, "Set Off → Off");
-        menu.edit(&dir, 3, 1, true).unwrap();
-        assert_eq!(menu.rows()[3].value, "Set Off");
+        assert!(
+            cutouts
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("Shadows · Restart required")
+        );
+        assert_eq!(rows[5].value, "Set On");
         menu.edit(&dir, 3, 1, false).unwrap();
-        assert_eq!(menu.rows()[3].value, "Set Off → On");
         menu.edit(&dir, 4, -1, false).unwrap();
+        assert_eq!(menu.rows()[4].value, "Set Off → Off");
+        menu.edit(&dir, 4, 1, true).unwrap();
+        assert_eq!(menu.rows()[4].value, "Set Off");
+        menu.edit(&dir, 4, 1, false).unwrap();
+        assert_eq!(menu.rows()[4].value, "Set Off → On");
+        menu.edit(&dir, 5, -1, false).unwrap();
         assert!(menu.edit(&dir, 0, 1, true).is_err());
         let request = dir.join("restart.request");
         assert!(!request.exists());
@@ -507,5 +610,71 @@ mod tests {
         menu.edit(&dir, 1, 1, true).unwrap();
         assert!(menu.staged.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn renderer_launch_filters_stage_only_visible_keys_and_retain_other_groups() {
+        let mut menu = Launch::default();
+        let dir = Path::new(".");
+        let option = |name: &str| json!({"switches":[format!("--{name}"),format!("--no-{name}")], "control":"launch"});
+        menu.discover(&json!({
+            "options":{
+                "rt_gi":option("rt-gi"),
+                "aniso_16x":option("aniso-16x"),
+                "unknown":option("play"),
+                "tone":{"switches":["--agx","--no-agx"], "control":"live"}
+            },
+            "launch_switches":{
+                "city-bins":option("city-bins"),
+                "probe-adapt":option("lumen-adaptive-probes"),
+                "fake":option("aniso-16x"),
+                "logs":option("devlogs"),
+                "mode":option("play"),
+                "agx":option("agx")
+            }
+        }));
+        let first = PAGE.len();
+        assert_eq!(menu.len(), 4);
+        let epoch = menu.generation;
+        menu.browse(1);
+        assert!(menu.generation > epoch);
+        assert_eq!(menu.rows()[FILTER].value, STAGED);
+        assert_eq!(menu.len(), 0);
+        assert!(menu.edit(dir, first, 1, false).is_err());
+        for (group, label, step) in [
+            ("Geometry", "city bins", 1),
+            ("Diffuse", "rt gi", -1),
+            ("Ray lighting", "lumen adaptive probes", 1),
+            (OTHER, "aniso 16x", -1),
+        ] {
+            menu.browse(1);
+            let rows = menu.rows();
+            assert_eq!(rows[FILTER].value, group);
+            assert_eq!(rows.len(), first + 1);
+            assert_eq!(rows[first].label, label);
+            menu.edit(dir, first, step, false).unwrap();
+        }
+        menu.browse(1);
+        assert_eq!(menu.rows()[FILTER].value, "All");
+        menu.browse(1);
+        assert_eq!(menu.len(), 4);
+        assert_eq!(
+            menu.staged,
+            BTreeMap::from([
+                ("city-bins".to_string(), true),
+                ("rt_gi".to_string(), false),
+                ("probe-adapt".to_string(), true),
+                ("aniso_16x".to_string(), false)
+            ])
+        );
+        menu.edit(dir, first, 1, true).unwrap();
+        assert_eq!(menu.len(), 3);
+        assert!(!menu.staged.contains_key("city-bins"));
+        menu.browse(-1);
+        assert_eq!(menu.len(), 4);
+        menu.browse(1);
+        menu.edit(dir, 1, 0, true).unwrap();
+        assert_eq!(menu.len(), 0);
+        assert!(menu.staged.is_empty());
+        assert!(menu.sent.is_none());
     }
 }

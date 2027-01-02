@@ -715,6 +715,12 @@ impl Session {
             _ if PAGES[idx].0 == "Logs" => {
                 return self.drawer.log_input(key, target, diff, self.enabled);
             }
+            _ if PAGES[idx].0 == "Renderer" && d.row == launch::FILTER => {
+                if matches!(key, ArrowLeft | ArrowRight | Enter) {
+                    self.drawer.launch.browse(diff);
+                }
+                return Ok(());
+            }
             _ if !self.enabled => bail!("Read-only session. Editing is unavailable."),
             _ if !confirms(target, key) => bail!("Press Enter to confirm"),
             _ if key == Backspace || target == "Undo" || target == "Redo" => {
@@ -1150,8 +1156,13 @@ impl eo_ui::photo::EditorProject for Session {
         }
         self.drawer.displayed = Some(self.drawer.intent(&self.scene, &self.properties, idx));
         let rows = self.rows(idx);
-        if matches!(PAGES[idx].0, "Objects" | "Logs") && self.drawer.row >= rows.len() {
-            self.drawer.row = 0;
+        if self.drawer.row >= rows.len() {
+            match PAGES[idx].0 {
+                "Objects" | "Logs" => self.drawer.row = 0,
+                // A cleared staged row must never move focus to Apply and restart.
+                "Renderer" => self.drawer.row = launch::FILTER,
+                _ => {}
+            }
         }
         let d = &self.drawer;
         PhotoPanel::editor(
