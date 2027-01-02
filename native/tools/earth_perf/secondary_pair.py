@@ -7,6 +7,7 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+import re
 import struct
 import sys
 
@@ -23,6 +24,52 @@ CITY = ("--no-nanite-city", "--nanite-city")
 BINS = dict(banked=16, static_trimmed=16, static_kept=16, ordinary_models=64)
 GEOMETRY = ("object", "kind", "group", "role", "material", "base_vertex",
             "source_first", "source_count", "min", "max")
+
+
+# Addresses belong to one local upload. Verify them against its source draw
+# before comparing the same placed primitive across two independent allocators.
+PRIMITIVE = ("object", "source", "revision", "part", "resolved_material",
+             "upload_sha256", "index_count")
+
+
+def verify_upload(item, serial, frame, asset, target, tracked):
+    u = item.get("upload")
+    if u is None:
+        return
+    require(isinstance(u, dict)
+            and all(count(u[k]) and u[k] < 2**32 for k in
+                    ("base_object", "base_index", "index_offset", "group", "scene_id", "part",
+                     "resolved_material", "first_index", "index_count"))
+            and type(u["base_vertex"]) is int and u["base_vertex"] == item["base_vertex"]
+            and u["base_object"] + u["part"] == u["scene_id"] == item["object"]
+            and u["base_index"] + u["index_offset"] == u["first_index"] == item["source_first"]
+            and u["index_offset"] % 3 == 0 and u["index_count"] == item["source_count"]
+            and u["group"] == item["group"] and u["resolved_material"] == item["material"]
+            and count(u["frame"]) and u["frame"] == frame
+            and count(u["serial"]) and u["serial"] == serial, "upload differs from submitted draw")
+    require(isinstance(u["source"], str) and u["source"].strip()
+            and isinstance(u["object"], str) and re.fullmatch("[0-9a-f]{16}", u["object"])
+            and all(isinstance(u[k], str) and re.fullmatch("[0-9a-f]{64}", u[k])
+                    for k in ("revision", "upload_sha256")), "invalid upload identity")
+    if asset:
+        require(all(u[k] == asset[k] for k in PRIMITIVE), "upload differs from camera registration")
+    if target:
+        require(tracked.get(u["object"]) == target and all(u[k] == target[k] for k in ("revision", "source")),
+                "upload differs from tracked model")
+
+
+def same_source(item, full):
+    addresses = ("base_vertex", "source_first")
+    require(all(item[k] == full[k] for k in GEOMETRY if k not in addresses),
+            "different source geometry or material")
+    moved = any(item[k] != full[k] for k in addresses)
+    left, right = item.get("upload"), full.get("upload")
+    if left is not None or right is not None or moved:
+        require(left is not None and right is not None,
+                "paired upload identity required for relocated or individually identified spans")
+        require(all(left[k] == right[k] for k in (*PRIMITIVE, "index_offset")),
+                "different uploaded primitive or material")
+    return moved
 
 
 def inputs(folder, enabled):
@@ -191,6 +238,7 @@ def observe(kind, record, source, serial, enabled, camera, counters):
             owners, history, tracked, samples = camera
             target = next((m for m in tracked.values() if m["group"] == item["group"]), None)
             asset = owner_at(item, s["planes"], owners, history, tracked) if banked else None
+            verify_upload(item, serial, record["frame"], asset, target, tracked)
             if target and asset:
                 require(tracked.get(asset["object"]) == target, "wrong tracked object key")
             spans[item["object"]] = dict(item, tracked=target and target["id"],
@@ -277,7 +325,10 @@ def compare(a, b):
             if full is None:
                 c["missing_ordinary_model"] += 1
                 continue
-            require(all(item[k] == full[k] for k in GEOMETRY), "different source geometry or material")
+            if same_source(item, full):
+                c["verified_relocations"] += 1
+            if item.get("upload") is not None:
+                c["paired_uploads"] += 1
             trimmed = item["count"] < item["source_count"]
             c["paired_trimmed" if trimmed else "paired_kept"] += 1
             c["camera_sampled"] += int(item["camera_sample"])
@@ -298,6 +349,7 @@ def compare(a, b):
                     commands=on["commands"], control_commands=off["commands"],
                     bound=on["bound"], control_bound=off["bound"],
                     span=item, control_slot=full["slot"], control_count=full["count"],
+                    control_upload=full.get("upload"),
                     images=[a[3][tick], b[3][tick]]))
     for kind, c in counts.items():
         if not c["paired_trimmed"]:

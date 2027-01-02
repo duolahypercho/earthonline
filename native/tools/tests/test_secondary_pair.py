@@ -209,6 +209,49 @@ class SecondarySource(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "visible leaf"):
             pair.verify(self.on, self.off)
 
+    def relocate(self):
+        for folder, doc, serial, frame, base, first in (
+                (self.on, self.enabled, 80, 120, 7, 12),
+                (self.off, self.control, 480, 700, 47, 30)):
+            item = last(doc)["probe"]["sources"]["spans"][0]
+            item.update(first=first, source_first=first, base_vertex=base)
+            item["upload"] = dict(
+                object=hashlib.sha256(b"house").digest()[:8][::-1].hex(), part=2,
+                source="front.glb", revision="c"*64, upload_sha256="d"*64,
+                scene_id=22, group=2, resolved_material=9, base_object=20,
+                base_vertex=base, base_index=first-6, index_offset=6,
+                first_index=first, index_count=6, serial=serial, frame=frame)
+            save(folder / "road.json", doc)
+
+    def test_relocation_needs_both_local_bindings_and_identical_uploaded_bytes(self):
+        self.relocate()
+        report = pair.verify(self.on, self.off)
+        self.assertEqual(report["state"], "observed")
+        counts = report["clips"]["road"]["counts"]["probe"]
+        self.assertEqual((counts["paired_uploads"], counts["verified_relocations"]), (1, 1))
+        for edit in (None, dict(part=1, base_object=21), dict(base_index=21, index_offset=9),
+                     dict(group=1), dict(resolved_material=0), dict(frame=701), dict(serial=481),
+                     dict(base_vertex=46), dict(first_index=3), dict(index_count=3),
+                     dict(object="0"*16), dict(source="other.glb"), dict(revision="a"*64),
+                     dict(upload_sha256="e"*64), dict(upload_sha256="bad")):
+            doc = deepcopy(self.control)
+            span = last(doc)["probe"]["sources"]["spans"][0]
+            if edit is None:
+                span.pop("upload")
+            else:
+                span["upload"].update(edit)
+            save(self.off / "road.json", doc)
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                pair.verify(self.on, self.off)
+
+    def test_identical_digests_cannot_contradict_camera_registration(self):
+        self.relocate()
+        for folder, doc in ((self.on, self.enabled), (self.off, self.control)):
+            last(doc)["probe"]["sources"]["spans"][0]["upload"]["upload_sha256"] = "b"*64
+            save(folder / "road.json", doc)
+        with self.assertRaisesRegex(ValueError, "camera registration"):
+            pair.verify(self.on, self.off)
+
     def test_control_must_preserve_geometry_and_draw_the_full_range(self):
         for edit in (dict(source_first=21, first=21), dict(count=3), dict(bank=0),
                      dict(base_vertex=0), dict(max=[8, 1, 1]), dict(material=8)):
