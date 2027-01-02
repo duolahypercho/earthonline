@@ -6,6 +6,8 @@ For paired contact pixels use CONTACT_CLIPS --against DISABLED_CLIPS --require P
 For multiview cards use CARD_MASKS --against CARD_FIRST --require P-L07.
 For shared lights use CARD_MASKS --against CARD_DIRECT --require P-L09.
 This compares sampled RGB and mask reads. Moving and offscreen emitters need separate evidence.
+For Lite use LITE_FIELD --against BASE_FIELD --require P-L11.
+For probes use ADAPTIVE --against FIXED --probe-arms SPATIAL GUIDED --require P-L16.
 For ReSTIR use GATHER --against SCREEN_PROBES --require P-L12.
 For native field refinement use FIELD --against LEGACY_CACHE --require P-L13.
 For fixed native path captures use REF --against CONTROL --require P-L21.
@@ -1106,12 +1108,13 @@ def check_grid(uv, grid):
 
 
 def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity=None, card_identity=None,
-                gi_identity=None):
+                gi_identity=None, probe_identity=None, probe_role=None):
     from .light_receipts import clip_frame, clip_sequence, flag
     from . import reflection_receipts, radiosity_receipts
     doc = read(folder / (spec["name"] + ".json"))
     step = clip_sequence(spec, doc, commit, vsm)
-    paired_identity = next((x for x in (contact_identity, card_identity, gi_identity) if x is not None), None)
+    paired_identity = next((x for x in (contact_identity, card_identity, gi_identity, probe_identity)
+                            if x is not None), None)
     if paired_identity is not None:
         from . import contact_pixels, sun_reuse
         line = sun_reuse.clip_command(folder, doc, commit, paired_identity)
@@ -1146,8 +1149,12 @@ def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity
         if contact_identity is not None:
             contact_pixels.attach(out, row, flags["gi-contact"], sha)
         skip = (contact_identity is not None and out["contact_display"]["gap"] == "unaligned_or_missing_gi"
-                or gi_identity is not None and (sample.get("gi_route") or {}).get("status") == "unaligned_extent")
+                or gi_identity is not None and (sample.get("gi_route") or {}).get("status") == "unaligned_extent"
+                or probe_identity is not None and (sample.get("gi_route") or {}).get("status") != "recorded")
         out["taps"] = clip_taps(sample) if out["state"] == "recorded" and not skip else []
+        if probe_identity is not None:
+            from . import probe_receipts
+            probe_receipts.attach(row, out, probe_role, series[-1] if series else None)
         if contact_identity and contact_identity.get("source") and not out["contact_display"]["gap"]:
             gather_support(row, out, False)
             contact_pixels.bind_taps(out, sample, contact_identity["source"])
@@ -1377,16 +1384,21 @@ def fixed_light(run, index, frames):
     return data, light(data, spec, entry, frames)
 
 
-def verify(path, against=None, earlier=None):
+def verify(path, against=None, earlier=None, *, probe_arms=None, require_lite=False):
     path = Path(path)
     folder = path if path.is_dir() else path.parent
     info = read(folder / "inputs.json")
     check(not earlier or "path_trace" in info, "Earlier references require a fixed path capture")
+    check(not probe_arms or ("--clip" in info.get("args", []) and against and not require_lite),
+          "Probe arms require adaptive and fixed clip folders")
     if info.get("region_crossing") is True:
         check(folder == path and against is None, "Use one complete regional report")
         return regional_cards(folder, info)
     if "--clip" in info.get("args", []):
         check(folder == path, "Use the full clip report folder")
+        if against and (require_lite or probe_arms):
+            from . import probe_receipts
+            return probe_receipts.compare(folder, Path(against), probe_arms)
         return clip_report(folder, Path(against) if against is not None else None)
     if "path_trace" in info:
         from .lumen_reference import compare
@@ -1467,12 +1479,16 @@ def main(argv=None):
     parser.add_argument("--against", type=Path, help="Matched clip, real-time path, or fixed-light control without cards or glass reprojection")
     parser.add_argument("--earlier", type=Path, nargs=2, metavar=("LOW", "MID"),
                         help="Earlier fixed reference windows for the same path, with --against")
+    parser.add_argument("--probe-arms", type=Path, nargs=2, metavar=("SPATIAL", "GUIDED"),
+                        help="Add spatial-only and guided-only controls to ADAPTIVE --against FIXED")
     parser.add_argument("--require", choices=TASKS, action="append", default=[],
-                        help="Require each draw. P-L07, P-L09, P-L12, P-L13 and P-L15 need their matched clip pair, P-L18 paired closed slabs "
+                        help="Require each draw. P-L07, P-L09, P-L11, P-L12, P-L13 and P-L15 need their matched clip pair, "
+                             "P-L16 needs all four probe arms, P-L18 paired closed slabs "
                              "and P-L08 class coverage across paired poses")
     args = parser.parse_args(argv)
     try:
-        report = verify(args.report, args.against, args.earlier)
+        report = verify(args.report, args.against, args.earlier, probe_arms=args.probe_arms,
+                        require_lite="P-L11" in args.require)
         for pose in report["observations"]:
             pose["measured"] = [k for k, v in pose["tasks"].items() if v["state"] == "measured"]
         print(json.dumps(report, indent=2, allow_nan=False))
@@ -1493,6 +1509,7 @@ def main(argv=None):
             if not required:
                 return 0
         for task, field in (("P-L07", "multiview_pair"), ("P-L08", "surface_classes"), ("P-L09", "card_direct_pair"),
+                            ("P-L11", "lite_pair"), ("P-L16", "probe_pair"),
                             ("P-L12", "gather_pair"), ("P-L13", "radiance_pair")):
             if task in required:
                 summary = report.get(field, {})
