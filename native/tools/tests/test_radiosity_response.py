@@ -63,6 +63,85 @@ def events(on, off):
     return rr.compare({"name": "visibility"}, on, off)["card_reveals"]
 
 
+def reveal_step(edge=10):
+    on, off = reveal_clips()
+    for rows in (on, off):
+        for i in range(len(rows), edge + 6):
+            row = deepcopy(rows[-1])
+            row["frame"] = i
+            row["card_probes"]["frame"] = 20 + i
+            rows.append(row)
+        for i in range(edge, len(rows)):
+            rows[i]["view"]["time_of_day"] = 20
+            tap(rows[i]).update(direct=[2.]*3, changes=2 if i == edge else 0,
+                                history=("capture_changed" if i == edge else "retained") if rows is on else "uncached",
+                                indirect=[1. if rows is on and i < edge + 2 else 2.]*3)
+    return dict(STEP, hour_step_at_s=edge/60), on, off
+
+
+class ExposedResponse(unittest.TestCase):
+    def test_distinct_recovery_noise_and_actual_light_change_on_one_card(self):
+        spec, on, off = reveal_step()
+        tap(on[8])["indirect"] = [.8]*3
+        report = rr.compare(spec, on, off)
+        self.assertFalse(report["light_steps"])  # the same step cannot also satisfy static
+        event, = report["card_reveals"]
+        self.assertEqual(event["extra_ticks"], 1)
+        hold = event["held_noise"]
+        self.assertEqual((hold["start"], hold["end"]), (7, 9))
+        self.assertGreater(hold["on_variance"], 0)
+        self.assertEqual(hold["off_variance"], 0)
+        step = event["light_step"]
+        self.assertEqual(step["held_noise"], hold)
+        self.assertEqual((step["tick"], step["extra_ticks"]), (10, 2))
+        self.assertEqual(rr.reveal_summary([event])["state"], "measured")
+
+    def test_no_clock_step_or_early_step_does_not_turn_recovery_into_light_lag(self):
+        spec, on, off = reveal_step()
+        event, = events(on[:10], off[:10])
+        self.assertIsNotNone(event["held_noise"])
+        self.assertIsNone(event["light_step"])
+        short, = rr.compare(*reveal_step(9))["card_reveals"]
+        self.assertIsNone(short["held_noise"])
+        self.assertEqual(rr.reveal_summary([event, short])["state"], "incomplete")
+
+    def test_no_step_across_lost_surface_changed_projection_or_view(self):
+        for edit in (lambda row: row["card_probes"].update(frame=100),
+                     lambda row: row["view"].update(camera=[.5]*5),
+                     lambda row: tap(row).update(primitive=99),
+                     lambda row: tap(row)["projection"].__setitem__(0, 1065353216),
+                     lambda row: tap(row).update(geometry=4, integrated=False)):
+            spec, on, off = reveal_step()
+            edit(on[11])
+            edit(off[11])
+            event, = rr.compare(spec, on, off)["card_reveals"]
+            self.assertIsNone(event["light_step"])
+            self.assertEqual(rr.reveal_summary([event])["state"], "incomplete")
+
+    def test_uncertain_or_censored_receiver_cannot_borrow_a_different_static_response(self):
+        spec, on, off = reveal_step()
+        for rows in (on, off):
+            base = deepcopy(tap(rows[0]))
+            for i, row in enumerate(rows):
+                other = deepcopy(base)
+                other["source"]["slot"] = other["projection"][7] = 18
+                other["source"]["source"]["rt_key"] = "Tile(22)"
+                other.update(page=9, direct=[1. if i < 10 else 2.]*3, indirect=[1. if i < 10 else 2.]*3,
+                             history=("capture_changed" if i == 10 else "retained") if rows is on else "uncached",
+                             changes=2 if i == 10 else 0)
+                row["card_probes"]["samples"].append(other)
+        for row in on[10:]:
+            tap(row)["indirect"] = [1.]*3
+        result = rr.compare(spec, on, off)
+        static, = result["light_steps"]
+        self.assertEqual(static["extra_ticks"], 0)
+        event, = result["card_reveals"]
+        self.assertEqual(event["extra_ticks"], 1)
+        self.assertIsNone(event["light_step"]["extra_ticks"])
+        summary = rr.reveal_summary([event])
+        self.assertEqual((summary["state"], summary["censored_steps"]), ("incomplete", 1))
+
+
 class CardReveal(unittest.TestCase):
     def test_first_clear_and_recovery_use_control_in_card_space(self):
         a, b = reveal_clips()
@@ -172,6 +251,7 @@ class VehicleResponse(unittest.TestCase):
         change, = result["moving"]["light_steps"]
         self.assertEqual((change["on_ticks"], change["off_ticks"], change["extra_ticks"]), (2, 0, 2))
         self.assertEqual(change["observed_through_ticks"], 5)
+        self.assertEqual(change["held_noise"], {k: row[k] for k in change["held_noise"]})
         a, b = vehicles()
         tap(a[4])["indirect"] = [2.] * 3
         change, = rr.compare(STEP, a, b)["moving"]["light_steps"]
@@ -250,6 +330,7 @@ class Response(unittest.TestCase):
             baseline, = report["stationary_windows"]
             self.assertEqual((baseline["start"], baseline["end"], baseline["off_variance"]), (0, 2, 0.))
             self.assertGreater(baseline["on_variance"], 0.)
+            self.assertEqual(event["held_noise"], {k: baseline[k] for k in event["held_noise"]})
 
     def test_isolated_spike_or_last_sample_is_not_a_response(self):
         a, b = clips()

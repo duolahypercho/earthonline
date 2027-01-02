@@ -2,6 +2,7 @@
 
 From native run python3 -m tools.earth_perf.radiosity_response ON --against OFF
 Use --require static, moving or disoccluded for one class. The default requires all three.
+Disoccluded requires a timed reveal, held noise and a separate step on the same card.
 Exit 1 for missing measurements and 2 for invalid inputs. No task state changes.
 """
 import argparse
@@ -141,10 +142,48 @@ def visibility(a, b, taps):
     return clear, blocked
 
 
-def reveals(series, reference, frames):
+def held_noise(sample, start):
+    return dict(start=start, end=start+len(sample)-1,
+                on_variance=statistics.pvariance(t["on"] for t in sample),
+                off_variance=statistics.pvariance(t["off"] for t in sample),
+                residual_variance=statistics.pvariance(t["on"]-t["off"] for t in sample))
+
+
+def after_reveal(event, after, ray, key, tracks, series, reference, steps):
+    """Do not reuse the initial clear level or either recovery crossing for steady noise."""
+    event.update(held_noise=None, light_step=None)
+    if event["extra_ticks"] is None:
+        return
+    start = event["clear_tick"]
+    skip = max(HOLD, max(event["on_ticks"], event["off_ticks"]) + 2)
+    if len(after) < skip + HOLD or not all(t["retained"] and t["unchanged"] for t in after[skip:]):
+        return
+    end = start + len(after)
+    first = series[start]["view"]
+
+    def continuous(n):
+        view = series[n]["view"]
+        return (view["camera"] == first["camera"] and view["lens"] == first["lens"]
+                and all(run[n]["card_probes"]["frame"] == run[start]["card_probes"]["frame"] + n - start
+                        for run in (series, reference)))
+
+    if not all(continuous(n) for n in range(start, end)):
+        return
+    event["held_noise"] = held_noise(after[-HOLD:], end - HOLD)
+    # The existing step verifier holds the same primitive, atlas, pages, position,
+    # projection and view across the whole response. Also require an unambiguous
+    # ray in every draw. No gap or unrelated step may complete this reveal.
+    step = steps.get(key)
+    if (step and step["tick"] == end
+            and all(tracks[n][0].get(ray, (None,))[0] == key and continuous(n)
+                    for n in range(end, len(tracks)))):
+        event["light_step"] = step
+
+
+def reveals(series, reference, frames, steps):
     """Clear, one or more observed closer blockers, then the same clear receiver."""
     tracks = [visibility(a, b, taps) for a, b, taps in zip(series, reference, frames)]
-    events = []
+    events, exposed = [], set()
     for i, (clear, _) in enumerate(tracks):
         if i < 2:
             continue
@@ -195,8 +234,11 @@ def reveals(series, reference, frames):
                                          if level is not None and level > 0 else None)
             on, off = event["on_ticks"], event["off_ticks"]
             event["extra_ticks"] = on - off if None not in (on, off) else None
+            after_reveal(event, after, ray, key, tracks, series, reference, steps)
             events.append(event)
-    return events
+            if event["light_step"]:
+                exposed.add(key)
+    return events, exposed
 
 
 def pair(a, b):
@@ -254,7 +296,8 @@ def response(taps, edge, *, moving=False):
         return None  # No clean reference change above its own variation.
     delta = statistics.median(tail) - statistics.median(before)
     result = dict(tick=edge, owner=base[0]["owner"], page=base[0]["page"], face=base[0]["face"],
-                  reference_delta=delta, observed_through_ticks=len(after)-1)
+                  reference_delta=delta, observed_through_ticks=len(after)-1,
+                  held_noise=held_noise(base, edge-HOLD))
     for mode in ("on", "off"):
         baseline = statistics.median(t[mode] for t in base)
         result[mode + "_ticks"] = first_half([t[mode] for t in after], baseline, delta)
@@ -335,11 +378,8 @@ def moving_windows(series, reference, edge):
                            face=x["face"], local_offset_m=local)
             if (edge is None or tick < edge) and all(
                     v["direct"] == sample[0]["direct"] and v["hour"] == sample[0]["hour"] for v in sample):
-                windows.append(dict(**surface, start=sample[0]["tick"], end=tick,
-                                    travel_m=math.dist(sample[0]["center"], center),
-                                    on_variance=statistics.pvariance(t["on"] for t in sample),
-                                    off_variance=statistics.pvariance(t["off"] for t in sample),
-                                    residual_variance=statistics.pvariance(t["on"]-t["off"] for t in sample)))
+                windows.append(dict(**surface, **held_noise(sample, sample[0]["tick"]),
+                                    travel_m=math.dist(sample[0]["center"], center)))
             if edge is not None and tick == edge + HOLD - 1 and len(run) >= HOLD * 2:
                 # Keep this list by reference. It grows only while the same
                 # contiguous trajectory, camera and direct light persist.
@@ -354,7 +394,7 @@ def moving_windows(series, reference, edge):
 
 def compare(spec, series, reference):
     check(len(series) == len(reference) > 0, "Unmatched clips")
-    steady, changes, groups, frames, views = [], [], {}, [], []
+    steady, steps, groups, frames, views = [], {}, {}, [], []
     dynamic = unavailable = 0
     edge = step_tick(spec, series)
 
@@ -362,9 +402,8 @@ def compare(spec, series, reference):
         run = groups.pop(key)
         if len(run) >= HOLD:
             start, first = run[0]
-            steady.append(dict(start=start, end=run[-1][0], owner=first["owner"], page=first["page"],
-                               face=first["face"], on_variance=statistics.pvariance(t["on"] for _, t in run),
-                               off_variance=statistics.pvariance(t["off"] for _, t in run)))
+            steady.append(dict(owner=first["owner"], page=first["page"], face=first["face"],
+                               **held_noise([t for _, t in run], start)))
 
     for tick, (a, b) in enumerate(zip(series, reference)):
         check(a["frame"] == tick, "Missing paired tick")
@@ -392,12 +431,29 @@ def compare(spec, series, reference):
         for key in sorted(set.intersection(*(set(group) for group in span))):
             event = response([group[key] for group in span], edge)
             if event:
-                changes.append(event)
+                steps[key] = event
+    events, exposed = reveals(series, reference, frames, steps)
+    # A single post-reveal step cannot independently cover the static class.
+    changes = [s for k, s in steps.items() if k not in exposed]
     steady.sort(key=lambda w: (w["start"], w["page"]))
     return dict(name=spec["name"], draws=len(frames), unavailable=unavailable, step_tick=edge,
                 nonstatic_pairs=dynamic, stationary_windows=steady, light_steps=changes,
                 moving=moving_windows(series, reference, edge),
-                card_reveals=reveals(series, reference, frames))
+                card_reveals=events)
+
+
+def reveal_summary(events):
+    timed = sum(e["extra_ticks"] is not None for e in events)
+    windows = sum(e["held_noise"] is not None for e in events)
+    steps = [e["light_step"] for e in events if e["light_step"]]
+    measured = sum(e["extra_ticks"] is not None for e in steps)
+    return dict(state="measured" if measured else "incomplete" if events else "unavailable",
+                paired_reveals=len(events), timed=timed, steady_windows=windows,
+                measured_steps=measured, censored_steps=len(steps)-measured,
+                scope="A closer other-owner hit blocks the fixed card probe. Recovery is timed against "
+                "its first clear control median. Noise uses three subsequent retained draws. "
+                "Light lag requires a separate clock step on that same exposed card immediately "
+                "after the hold. No screen-space visibility is inferred.")
 
 
 def verify(on, off):
@@ -415,25 +471,21 @@ def verify(on, off):
     static = dict(state="measured" if holds and measured else "incomplete", steady_windows=holds,
                   measured_steps=measured, censored_steps=len(steps)-measured)
     events = [e for c in clips for e in c["card_reveals"]]
-    timed = sum(e["extra_ticks"] is not None for e in events)
-    disoccluded = dict(state="measured" if timed else "incomplete" if events else "unavailable",
-                       paired_reveals=len(events), timed=timed,
-                       scope="Card projection only. A nearer hit on another owner blocks a fixed probe. "
-                       "Recovery starts on the first clear draw at half the unfiltered three-draw median. "
-                       "No screen-space visibility or lighting change is inferred.")
+    disoccluded = reveal_summary(events)
     windows = sum(len(c["moving"]["steady_windows"]) for c in clips)
     changed = [e for c in clips for e in c["moving"]["light_steps"]]
     delays = sum(e["extra_ticks"] is not None for e in changed)
     motion = dict(state="measured" if windows and delays else "incomplete" if windows or changed else "unavailable",
                   steady_windows=windows, measured_steps=delays, censored_steps=len(changed)-delays,
                   scope="Rigid vehicles in translation, fixed primitive and surface offset. Three consecutive "
-                  "draws per hold. Residual is filtered minus reference. Scene variation may affect both.")
+                  "draws per hold. Moving cards are uncached on both arms. Residual is filter-enabled "
+                  "minus reference. Scene variation may affect both.")
     complete = all(row["state"] == "measured" for row in (static, motion, disoccluded))
     return dict(commit=commit, executable=identity["exe_sha256"],
                 state="measured" if complete else "partial" if holds or steps or events or windows or changed else "unavailable",
                 static=static, moving=motion,
                 disoccluded=disoccluded,
-                clips=clips, scope="Outgoing card luminance before gathering. Variance covers retained holds of "
+                clips=clips, scope="Outgoing card luminance before gathering. Variance covers matched holds of "
                 "at least three ticks, excluding any step response. It can include scene variation. "
                 "Lag is the first of two consecutive "
                 "ticks reaching half the unfiltered median change from each run's baseline. Null means "
