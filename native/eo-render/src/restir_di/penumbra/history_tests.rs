@@ -145,6 +145,7 @@ fn check_support(with_history: bool, three_lamps: bool) {
     // passes to its right. Swap the two colours while retaining support.
     let only_blue = [red, GpuLight { pos: [2., 4., 0.], ..blue }];
     let only_red = [GpuLight { pos: [2., 4., 0.], ..red }, blue];
+    let dim_blue = [only_red[0], GpuLight { intensity: 0.01, ..blue }];
     // Top mode traces the three red lamps separately. Both residuals
     // clear the blocker, but only one of them can win the draw.
     let five = [
@@ -175,6 +176,7 @@ fn check_support(with_history: bool, three_lamps: bool) {
         ("blue clear", &only_blue, [0.; 2], 1, [2.; 2]),
         ("red clear", &only_red, [0.; 2], 1, [1.; 2]),
         ("red clear", &only_red, [0.; 2], 1, [2.; 2]),
+        ("dim blue blocked", &dim_blue, [0.; 2], 1, [1.; 2]),
         ("blocked pair edge", &overlaps, [0., 3.], 1, [1.; 2]),
         ("top residual", &five, [0.; 2], 1, [1.; 2]),
         ("top residual", &five, [0.; 2], 1, [2.; 2]),
@@ -405,6 +407,16 @@ fn check_support(with_history: bool, three_lamps: bool) {
                 continue;
             }
             let age = expected[x % 2];
+            if name == "dim blue blocked" {
+                let tap = &audit["samples"][x % 2];
+                assert!(tap["unshadowed_rgb"][2].as_f64().unwrap() > 0.);
+                assert_eq!(tap["centre_visible_rgb"][2].as_f64(), Some(0.));
+                assert!(free[2] > 0. && free[3] > 0.999);
+                assert!(resolved[0] > 0.);
+                assert_eq!(resolved[2], 0., "{name} x={x} {resolved:?}");
+                assert_eq!(history[2], age);
+                continue;
+            }
             if name == "top residual" {
                 let tap = &audit["samples"][x % 2];
                 let lamps = tap["sources"].as_array().unwrap();

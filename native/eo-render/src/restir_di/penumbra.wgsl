@@ -174,7 +174,7 @@ fn rdi_shaded(r: DiReservoir, surf: RdiSurface) -> RdiSplitLight {
             if (at >= rdi_light_count()) { continue; }
             let extra = rdi_trace_leader(surf, rdi_light_at(at));
             result.visible += extra.visible;
-            result.blocked_leaders += extra.blocked_leaders;
+            result.blocked += extra.blocked;
         }
     }
     result.visible = max(result.visible, vec3f(0.));
@@ -238,7 +238,7 @@ fn restir_shade_ratio(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let sampled = textureLoad(rdi_support, hp, 0).a >= 2.;
                 // A residual drawn from several lamps estimates brightness.
                 // Its colour cannot stand in for the untraced contributors.
-                let spectrum = select(got, max(free - lighting.blocked_leaders, vec3f(0.)), sampled);
+                let spectrum = select(got, max(free - lighting.blocked, vec3f(0.)), sampled);
                 let limit = clamp(lk_luma(spectrum) / max(lk_luma(free), 1e-6), 0., 1.);
                 textureStore(rdi_history_out, hp, vec4f(rdi_stored_free(spectrum), limit));
             }
@@ -435,7 +435,8 @@ fn restir_history_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
         let lit = textureLoad(rdi_support, hp, 0);
         if (lit.a == 0.) {
             rgb = vec3f(0.);
-        } else if (lit.a < 1.) {
+        } else {
+            // Even a fully rounded half-float share can hide a blocked channel.
             rgb = min(free, lit.rgb * min(1., filtered / lit.a));
         }
     }

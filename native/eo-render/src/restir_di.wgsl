@@ -586,11 +586,11 @@ fn rdi_split_reuse(here: DiReservoir, donor: DiReservoir, n: vec3f, other_n: vec
     return changed;
 }
 
-// Only the explicitly traced leaders can be removed from the incident
-// spectrum. A residual draw stands for every remaining lamp, in luminance.
+// Subtract only the actual incident energy of a blocked source. The
+// weighted residual represents the other lamps in luminance alone.
 struct RdiSplitLight {
     visible: vec3f,
-    blocked_leaders: vec3f,
+    blocked: vec3f,
 }
 
 fn rdi_trace_leader(s: RdiSurface, light: RtLocalLight) -> RdiSplitLight {
@@ -607,8 +607,10 @@ fn rdi_split_light(s: RdiSurface, r: DiReservoir) -> RdiSplitLight {
         let pick = rdi_light_at(r.light_idx);
         // Divide before scaling. The sampled chromaticity has unit Y,
         // so even a weak donor cannot exceed the receiver's total Y.
-        let unit = rdi_eval_irradiance(s.world, s.n, pick) / r.p_hat;
-        result.visible += (unit * r.weight_sum) * rdi_visibility_ray(s.world, s.n, s.view_dist, pick);
+        let incident = rdi_eval_irradiance(s.world, s.n, pick);
+        let visibility = rdi_visibility_ray(s.world, s.n, s.view_dist, pick);
+        result.visible += ((incident / r.p_hat) * r.weight_sum) * visibility;
+        result.blocked += incident * (1. - visibility);
     }
     return result;
 }
