@@ -107,6 +107,20 @@ class MaskDepth(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, error):
                 self.verify()
 
+    def test_mask_depth_compares_submitted_poses_before_crediting_openings(self):
+        vsm.locked_with_poses(self.on)
+        control = vsm.locked_with_poses(self.off)
+        report = self.verify()
+        self.assertEqual(report["capture_locks"]["cross"]["agent_poses"]["matched_draws"], 3)
+        for change in (lambda row: row.pop("agent_pose"),
+                       lambda row: row["agent_pose"].update(sha256="d" * 64),
+                       lambda row: row["agent_pose"].update(feed_current=False)):
+            doc = deepcopy(control)
+            change(vsm.frame(doc))
+            vsm.save(self.off / "cross.json", doc)
+            with self.assertRaisesRegex(ValueError, "agent pose"):
+                self.verify()
+
     def test_exact_projected_depth_ignores_closer_casters_guard_and_posed_layers(self):
         report = self.verify()
         self.assertEqual(report["state"], "observed", report["gaps"])

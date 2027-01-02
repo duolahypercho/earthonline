@@ -18,11 +18,12 @@ import sys
 from . import layer_pair as layers
 from . import sun_casters as casters
 from . import sun_reuse as sun
-from .light_receipts import address, checked_geometry, count, finite, flag, require, surface, xyz
+from .light_receipts import address, checked_geometry, count, digest, finite, flag, require, surface, xyz
 
 
 KIND = "virtual_sun"
 BORDER = 4
+EMPTY_SHA256 = digest(b"")
 
 
 def inputs(folder, role):
@@ -32,6 +33,66 @@ def inputs(folder, role):
             and flag(args, "indirect-count") is False and "--no-count-emulation" not in args,
             "expected bounded cluster clip with emulated counts")
     return specs, mode, profile
+
+
+def hex_digest(value, size):
+    return isinstance(value, str) and len(value) == size and all(c in "0123456789abcdef" for c in value)
+
+
+def check_agent_poses(args, docs):
+    """The initial placement fingerprint precedes warmup and cannot identify a saved draw."""
+    agents = [doc.get("agents") for doc in docs]
+    require(all(isinstance(a, dict) and type(a.get("on")) is bool for a in agents),
+            "capture lock missing agent state")
+    enabled = agents[0]["on"]
+    requested = flag(args, "agents")
+    require(all(a["on"] is enabled for a in agents) and requested in (None, enabled),
+            "capture lock agent state mismatch")
+    frames = [doc["frames"] for doc in docs]
+    if not enabled and not any("agent_pose" in row for rows in frames for row in rows):
+        return None  # Historical agent-off captures had no per-draw receipts.
+
+    require(frames[0] and all(len(rows) == len(frames[0]) for rows in frames),
+            "capture lock unmatched agent pose schedule")
+    result = dict(state="submitted" if enabled else "disabled", matched_draws=len(frames[0]))
+    diagnostic = ""
+    if enabled:
+        initial = [a.get("pose_digest") for a in agents]
+        require(all(d is None or hex_digest(d, 16) for d in initial), "invalid initial agent pose digest")
+        result.update(initial_pose_digests=initial,
+                      initial_poses_match=None if None in initial else len(set(initial)) == 1)
+        diagnostic = f" (initial pose digests {initial})"
+        require(all(a.get("ready") is True and a.get("sync_capture") is True
+                    and count(a.get("feed_late_steps")) and a["feed_late_steps"] == 0 for a in agents),
+                f"capture lock agent placement was not synchronized{diagnostic}")
+
+    last = None
+    for rows in zip(*frames):
+        tick = rows[0]["sim_frame"]
+        baseline = None
+        for arm, row in enumerate(rows):
+            pose = row.get("agent_pose")
+            where = f"at tick {tick} arm {arm + 1}{diagnostic}"
+            require(row["sim_frame"] == tick and isinstance(pose, dict),
+                    f"missing or unmatched capture lock agent pose {where}")
+            if not enabled:
+                require(pose == {"state": "disabled"}, f"invalid disabled agent pose {where}")
+                continue
+            clock = pose.get("sim_time_s")
+            require(pose.get("state") == "submitted" and pose.get("feed_current") is True
+                    and count(pose.get("count")) and hex_digest(pose.get("sha256"), 64)
+                    and (pose["count"] == 0) == (pose["sha256"] == EMPTY_SHA256),
+                    f"invalid or stale submitted agent pose {where}")
+            require(finite(clock) and clock >= 0 and finite(row.get("sun_sim_time_s"))
+                    and clock == row["sun_sim_time_s"] and (last is None or clock > last),
+                    f"unmatched agent pose clock {where}")
+            current = clock, pose["count"], pose["sha256"]
+            require(baseline is None or current == baseline,
+                    f"different submitted agent poses {where}, (time, count, sha256) {baseline} vs {current}")
+            baseline = current
+        if enabled:
+            last = baseline[0]
+    return result
 
 
 def check_capture_lock(args, docs):
@@ -51,9 +112,8 @@ def check_capture_lock(args, docs):
                 and all(count(lock.get(k)) for k in ("stable_rounds_needed", "stable_rounds", "rounds"))
                 and 0 < lock["stable_rounds_needed"] <= lock["stable_rounds"] <= lock["rounds"],
                 "capture lock did not hold")
-        digest = lock.get("pack_digest")
-        require(isinstance(digest, str) and len(digest) == 16 and all(c in "0123456789abcdef" for c in digest),
-                "invalid capture lock pack digest")
+        pack_digest = lock.get("pack_digest")
+        require(hex_digest(pack_digest, 16), "invalid capture lock pack digest")
         # Compare the actual lists too. The native fingerprint includes both
         # resident lists and the counts deferred under arena pressure.
         packs = []
@@ -67,7 +127,7 @@ def check_capture_lock(args, docs):
                         and (count(row[2]) if kind == "kit" else type(row[2]) is bool) for row in rows)),
                     f"invalid capture lock {kind} packs")
             packs.append((rows, deferred))
-        current = digest, packs
+        current = pack_digest, packs
         require(baseline is None or current == baseline, "different capture lock packs or digest")
         baseline = current
         # A clip can keep drawing after the lock ends. Animated agents can
@@ -76,7 +136,11 @@ def check_capture_lock(args, docs):
             require(row.get("streaming_settled") is True and count(row.get("uploads_pending"))
                     and row["uploads_pending"] == 0,
                     f"capture lock lost streaming stability at tick {row['sim_frame']}")
-    return dict(pack_digest=baseline[0], arms=len(docs), saved_frames_per_arm=len(docs[0]["frames"]))
+    result = dict(pack_digest=baseline[0], arms=len(docs), saved_frames_per_arm=len(docs[0]["frames"]))
+    poses = check_agent_poses(args, docs)
+    if poses is not None:
+        result["agent_poses"] = poses
+    return result
 
 
 def submission(row, layer, posed):

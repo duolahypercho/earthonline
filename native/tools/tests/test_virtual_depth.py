@@ -99,6 +99,7 @@ def locked(root):
     save(root / "inputs.json", meta)
     doc = json.loads((root / "cross.json").read_bytes())
     doc["command_line"][-2:-2] = ["--capture-lock"]
+    doc["agents"] = dict(on=False)
     doc["settle_at_start"] = dict(
         settled=True, stale_left=0, uploads_pending=0, kit_packs=[[5120, 2, 42]],
         street_packs=[[5671, 3, True]], kit_deferred=1, street_deferred=0,
@@ -106,6 +107,20 @@ def locked(root):
                   stable_rounds_needed=8, pack_digest="1234567890abcdef"))
     for row in doc["frames"]:
         row.update(streaming_settled=True, uploads_pending=0, bytes_uploaded=2199480)
+    save(root / "cross.json", doc)
+    return doc
+
+
+def locked_with_poses(root, enabled=True):
+    doc = locked(root)
+    if enabled:
+        doc["agents"].update(on=True, ready=True, sync_capture=True, feed_late_steps=0,
+                             pose_digest="fedcba9876543210")
+    for row in doc["frames"]:
+        row["agent_pose"] = (dict(state="submitted", count=1, feed_current=True,
+                                  sim_time_s=row["sun_sim_time_s"],
+                                  sha256=hashlib.sha256(bytes([row["frame"]])*64).hexdigest())
+                             if enabled else dict(state="disabled"))
     save(root / "cross.json", doc)
     return doc
 
@@ -178,6 +193,97 @@ class VirtualSun(unittest.TestCase):
             save(ordinary / "cross.json", changed)
             with self.assertRaisesRegex(ValueError, "different capture lock packs"):
                 check.verify(self.on, self.off, ordinary=ordinary)
+
+    def test_every_saved_agent_pose_matches_across_virtual_and_ordinary_controls(self):
+        ordinary = self.controls()
+        for root in (self.on, self.off, ordinary):
+            doc = locked_with_poses(root)
+        doc["agents"]["pose_digest"] = "0" * 16
+        save(ordinary / "cross.json", doc)
+        report = check.verify(self.on, self.off, ordinary=ordinary)
+        poses = report["capture_locks"]["cross"]["agent_poses"]
+        self.assertEqual(poses["state"], "submitted")
+        self.assertFalse(poses["initial_poses_match"])
+        self.assertEqual(poses["initial_pose_digests"][-1], "0" * 16)
+        self.assertEqual(poses["matched_draws"], 3)
+        self.assertNotIn("secondary_layers", doc["frames"][-1])
+        for i, field, value in ((0, "count", 2), (1, "sha256", "b"*64), (2, "sim_time_s", .25)):
+            changed = deepcopy(doc)
+            row = changed["frames"][i]
+            row["agent_pose"][field] = value
+            if field == "sim_time_s":
+                row["sun_sim_time_s"] = value
+            save(ordinary / "cross.json", changed)
+            with self.assertRaisesRegex(ValueError, f"different submitted agent poses at tick {i*6} arm 3"):
+                check.verify(self.on, self.off, ordinary=ordinary)
+
+    def test_matching_draws_do_not_excuse_late_or_unavailable_initial_placement(self):
+        locked_with_poses(self.on)
+        doc = locked_with_poses(self.off)
+        for change in (dict(ready=False), dict(sync_capture=False), dict(feed_late_steps=1),
+                       dict(feed_late_steps=False), dict(pose_digest="missing")):
+            changed = deepcopy(doc)
+            changed["agents"].update(change)
+            save(self.off / "cross.json", changed)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "agent"):
+                self.verify()
+
+    def test_initial_placement_cannot_substitute_for_current_primary_uploads(self):
+        for root in (self.on, self.off):
+            doc = locked_with_poses(root)
+            for row in doc["frames"]:
+                row.pop("agent_pose")
+            save(root / "cross.json", doc)
+        with self.assertRaisesRegex(ValueError, "missing .*agent pose at tick 0"):
+            self.verify()
+
+    def test_identically_stale_or_malformed_agent_uploads_fail_even_without_a_depth_request(self):
+        docs = [locked_with_poses(root) for root in (self.on, self.off)]
+        for change in (
+                dict(state="disabled"), dict(feed_current=1), dict(feed_current=False),
+                dict(count=True), dict(count=-1), dict(count=0), dict(sha256="g"*64),
+                dict(sha256="a"*63), dict(sha256=hashlib.sha256(b"").hexdigest()),
+                dict(sim_time_s=True), dict(sim_time_s=.1), dict(sim_time_s=float("nan"))):
+            for root, doc in zip((self.on, self.off), docs):
+                changed = deepcopy(doc)
+                changed["frames"][-1]["agent_pose"].update(change)
+                save(root / "cross.json", changed)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "agent pose"):
+                self.verify()
+
+    def test_empty_street_requires_published_empty_bytes_and_an_advancing_clock(self):
+        for root in (self.on, self.off):
+            doc = locked_with_poses(root)
+            for row in doc["frames"]:
+                row["agent_pose"].update(count=0, sha256=hashlib.sha256(b"").hexdigest())
+            save(root / "cross.json", doc)
+        poses = self.verify()["capture_locks"]["cross"]["agent_poses"]
+        self.assertTrue(poses["initial_poses_match"])
+        self.assertEqual(poses["matched_draws"], 3)
+        for root in (self.on, self.off):
+            doc = json.loads((root / "cross.json").read_bytes())
+            row = doc["frames"][1]
+            row["agent_pose"]["sim_time_s"] = row["sun_sim_time_s"] = 0
+            save(root / "cross.json", doc)
+        with self.assertRaisesRegex(ValueError, "agent pose clock"):
+            self.verify()
+
+    def test_disabled_pose_needs_consistent_active_state_across_controls(self):
+        locked_with_poses(self.on, False)
+        full = locked_with_poses(self.off, False)
+        poses = self.verify()["capture_locks"]["cross"]["agent_poses"]
+        self.assertEqual(poses, dict(state="disabled", matched_draws=3))
+        for change in (lambda d: d.pop("agents"), lambda d: d["agents"].update(on=0),
+                       lambda d: d["agents"].update(on=True), lambda d: d["frames"][0].pop("agent_pose"),
+                       lambda d: frame(d).update(agent_pose=None),
+                       lambda d: frame(d)["agent_pose"].update(count=5)):
+            changed = deepcopy(full)
+            change(changed)
+            save(self.off / "cross.json", changed)
+            with self.assertRaisesRegex(ValueError, "agent"):
+                self.verify()
+        with self.assertRaisesRegex(ValueError, "agent state mismatch"):
+            check.check_capture_lock(["--capture-lock", "--agents"], [full, full])
 
     def test_lock_must_have_flushed_settled_and_stayed_current(self):
         locked(self.on)
