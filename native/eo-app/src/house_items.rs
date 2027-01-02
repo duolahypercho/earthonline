@@ -1040,7 +1040,9 @@ impl HouseItems {
                         out_to = self.glass_out_to(p, &now, s.at, l.radius_m);
                     }
                 }
-                if !(s.on && s.visible) {
+                // Faces and indirect lighting must agree on which lamps
+                // survived the item's visibility, switch and scoped overrides.
+                if !(s.on && s.visible && s.candela as f32 > 0. && s.color.iter().any(|&v| v as f32 > 0.)) {
                     return None;
                 }
                 let at = DVec3::from_array(pose.to_world(l.level, s.at)).as_vec3().to_array();
@@ -1133,7 +1135,6 @@ pub struct ItemStream {
     round: Vec<(Arc<KitEntry>, f64)>,
     open_round: Vec<Arc<KitEntry>>,
     slots: [Option<Held>; HOUSES],
-    lights: Vec<GpuShopLight>,
     /// How much of its real rooms a house's panes show, by building; the houses left out show none.
     shown: BTreeMap<u32, f32>,
     shown_at: Instant,
@@ -1152,7 +1153,6 @@ impl ItemStream {
             round: vec![],
             open_round: vec![],
             slots: std::array::from_fn(|_| None),
-            lights: vec![],
             shown: BTreeMap::new(),
             shown_at: Instant::now(),
             turning: false,
@@ -1182,10 +1182,6 @@ impl ItemStream {
         }
         let held: Vec<u32> = self.slots.iter().flatten().map(|h| h.building).collect();
         self.shown.retain(|b, _| held.contains(b));
-    }
-
-    pub fn lights(&self) -> &[GpuShopLight] {
-        &self.lights
     }
 
     /// Loaded plans and worked switches for scoped editing. A candidate that
@@ -1359,8 +1355,8 @@ impl ItemStream {
     }
 
     /// Drops the houses left behind, starts the nearer ones, queues the meshes that arrived and
-    /// keeps the traced scene in step. True when the lamps' lights changed. `eye` and `forward`
-    /// stand in for the player in a still.
+    /// keeps the traced scene in step. Returns the powered lamps of resident plans.
+    /// `eye` and `forward` stand in for the player in a still.
     #[allow(clippy::too_many_arguments)]
     pub fn pump(
         &mut self,
@@ -1371,7 +1367,7 @@ impl ItemStream {
         kit: &KitRuntime,
         eye: Vec3,
         forward: Vec3,
-    ) -> bool {
+    ) -> Vec<GpuShopLight> {
         let (at, look, may_start) = match self.walker {
             Some(w) => (w.feet, w.forward, w.on_foot || w.mps <= START_MPS),
             None => (eye.as_dvec3(), forward, true),
@@ -1503,9 +1499,7 @@ impl ItemStream {
             });
             lights.extend(on.into_iter().map(|(_, light)| light));
         }
-        let changed = lights != self.lights;
-        self.lights = lights;
-        changed
+        lights
     }
 
     /// Uploads that finished.
@@ -1868,6 +1862,43 @@ mod tests {
         assert_eq!(faces, [None, Some("left"), Some("right")]);
         let on = |lamp: &str| items.lamp_lights(&plan, "a", &pose(false), |l| Some(l == lamp)).into_iter().map(|(of, _)| of).collect::<Vec<_>>();
         assert_eq!((on("a"), on("b"), on("")), (vec!["left"], vec!["right"], vec![]));
+    }
+
+    #[test]
+    fn room_switch_controller_changes_only_the_powered_plan_lamps() {
+        use crate::house_interact::InteractTarget;
+        use eo_player::world::{BuildingSet, CollisionWorld, GroundProvider};
+
+        struct Flat;
+        impl GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0. }
+        }
+
+        let mut materials = MaterialTable::new();
+        let items = items(&mut materials);
+        let mut plan = plan();
+        plan.parts[0] = serde_json::from_str(r#"{"id":"button","placement":"unit","handle":[0,0,0],
+            "prompt":"switch","seconds":1,"drives":["glow"],"motion":{"type":"press","offset":[0,0.01,0]}}"#).unwrap();
+        plan.lamps = vec![serde_json::from_str(r#"{"id":"glow","at":[1,1,1],"color":[0,1,0],
+            "candela":5,"belongs_to":"mug"}"#).unwrap()];
+        let pose = pose(false);
+        let mut hi = HouseInteraction::new(Default::default());
+        hi.add_plan_house(3, "test-room", &plan, &pose);
+        let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        let mut player = eo_player::Player::new(DVec3::ZERO, 0.);
+        let count = |plan: &HousePlan, hi: &HouseInteraction| {
+            items.lamp_lights(plan, "test-room", &pose, |id| hi.plan_lamp_on(3, id)).len()
+        };
+        assert_eq!(count(&plan, &hi), 0);
+        for expected in [1, 0, 1] {
+            assert!(hi.trigger(InteractTarget::Part(0), &mut player, None, &mut world));
+            assert_eq!(count(&plan, &hi), expected);
+        }
+        plan.lamps[0].candela = 0.;
+        assert_eq!(count(&plan, &hi), 0);
+        plan.lamps[0].candela = 5.;
+        plan.lamps[0].color = [0.; 3];
+        assert_eq!(count(&plan, &hi), 0);
     }
 
     #[test]

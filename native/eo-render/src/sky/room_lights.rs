@@ -81,7 +81,14 @@ impl RoomLights {
         crate::indoor_white::lamps_colour(&self.white.values, eye, inside)
     }
 
-    pub(super) fn replace(&mut self, lights: &[GpuShopLight], source: bool) {
+    fn note_switch(&mut self) {
+        self.switch_revision = self.switch_revision.wrapping_add(1);
+    }
+
+    pub(super) fn replace(&mut self, lights: &[GpuShopLight], source: bool, plan_lamps_changed: bool) {
+        if plan_lamps_changed {
+            self.note_switch();
+        }
         self.replay = true;
         self.points = Arc::new(lights.iter().map(LampPoint::of).collect());
         self.white = Slots::default();
@@ -119,7 +126,7 @@ impl RoomLights {
         self.replay = false;
         self.fixtures.truncate(lights.len());
         if switched {
-            self.switch_revision = self.switch_revision.wrapping_add(1);
+            self.note_switch();
         }
         self.update(first, lights, source, false);
         retired
@@ -185,7 +192,7 @@ mod tests {
         let mut room = RoomLights::default();
         let green = lamp(420., [0., 1., 0.]);
         let blue = lamp(420., [0., 0., 1.]);
-        room.replace(&[green], true);
+        room.replace(&[green], true, false);
         assert_eq!(room.colour(true, green.pos, |_| true), Some(green.colour));
         assert_eq!(room.colour(false, green.pos, |_| panic!("muted lamp sampled")), None);
         assert_eq!(room.colour(true, green.pos, |_| true), Some(green.colour));
@@ -199,7 +206,7 @@ mod tests {
         let mut room = RoomLights::new(Some(InteriorShadowLights::default()));
         let off = lamp(0., [1.; 3]);
         let on = lamp(420., [1.; 3]);
-        room.replace(&[off], true);
+        room.replace(&[off], true, false);
         assert!(!room.has_interior() && !casts(&room) && room.practicals.is_empty());
         assert_eq!(room.colour(true, on.pos, |_| true), None);
         let dark = room.points.clone();
@@ -225,11 +232,35 @@ mod tests {
     }
 
     #[test]
+    fn room_switch_in_a_streamed_plan_retires_light_even_after_the_last_lamp_leaves() {
+        let mut room = RoomLights::default();
+        let plan = lamp(300., [0., 1., 0.]);
+        let fixed = lamp(420., [1.; 3]);
+        let off = lamp(0., [1.; 3]);
+        room.replace(&[fixed, plan], true, true);
+        assert!(room.patch(0, &[off], true));
+        let before = room.switch_revision;
+        // The streamed list drops the only powered fixture. Replaying the
+        // other room's existing override must not charge another switch.
+        room.replace(&[fixed], true, true);
+        assert!(!room.patch(0, &[off], true));
+        assert_eq!(room.switch_revision, before + 1);
+        assert_eq!(room.colour(true, plan.pos, |_| true), None);
+        room.replace(&[fixed, plan], true, true);
+        assert!(!room.patch(0, &[off], true));
+        assert_eq!(room.switch_revision, before + 2);
+        assert_eq!(room.colour(true, plan.pos, |_| true), Some(plan.colour));
+        room.replace(&[fixed, plan], true, false);
+        assert!(!room.patch(0, &[off], true));
+        assert_eq!(room.switch_revision, before + 2);
+    }
+
+    #[test]
     fn room_switches_follow_the_live_patch_across_streaming_and_flicker() {
         let mut room = RoomLights::default();
         let on = lamp(420., [1.; 3]);
         let off = lamp(0., [1.; 3]);
-        room.replace(&[on, off], true);
+        room.replace(&[on, off], true, false);
         assert!(!room.patch(0, &[on, off], true));
         assert_eq!(room.switch_revision, 0);
         // Switch two coincident fixtures in opposite directions. The net
@@ -241,19 +272,19 @@ mod tests {
                 pos: [cd, 0., 1.],
                 ..on
             };
-            room.replace(&[moving, on, off], true);
+            room.replace(&[moving, on, off], true, false);
             assert!(!room.patch(1, &[off, lamp(cd, [1.; 3])], true));
             assert_eq!(room.switch_revision, 1);
         }
         // Restoring the initial power after another rebase is still an
         // edit, even though it now exactly matches the uploaded base.
-        room.replace(&[on, off], true);
+        room.replace(&[on, off], true, false);
         assert!(room.patch(0, &[on, off], true));
         assert_eq!(room.switch_revision, 2);
         assert!(!room.patch(0, &[on, off], true));
         assert_eq!(room.switch_revision, 2);
         let mut first = RoomLights::default();
-        first.replace(&[on], true);
+        first.replace(&[on], true, false);
         assert!(first.patch(0, &[off], true));
         assert_eq!(first.switch_revision, 1);
     }
@@ -268,7 +299,7 @@ mod tests {
             kind: crate::garage_lights::ENTRY_KIND,
             ..red
         };
-        room.replace(&[garage, red, green, off], true);
+        room.replace(&[garage, red, green, off], true, false);
         let before = room.points.clone();
         assert_eq!(room.practicals.len(), 2);
         assert_eq!(room.colour(true, red.pos, |_| true), Some([0.25, 0.75, 0.]));
@@ -286,7 +317,7 @@ mod tests {
         assert_eq!(room.practicals.len(), 2);
         assert!(room.patch(1, &[off, off], true));
         assert!(room.has_garage() && !room.has_interior() && !casts(&room));
-        room.replace(&[], true);
+        room.replace(&[], true, false);
         assert!(!room.has_garage() && !room.has_interior() && room.points.is_empty());
     }
 
@@ -302,7 +333,7 @@ mod tests {
             kind: INTERIOR_TUBE_Z_KIND,
             ..on
         };
-        room.replace(&[on, far], true);
+        room.replace(&[on, far], true, false);
         assert!(casts(&room));
         room.patch(0, &[far], true);
         assert!(!casts(&room));
@@ -311,7 +342,7 @@ mod tests {
         assert!(room.has_interior() && !casts(&room));
         assert_eq!(room.practicals, [(far.pos, far.security)]);
         // Legacy gather still uses the original conservative mapped flag.
-        room.replace(&[lamp(0., [1.; 3])], false);
+        room.replace(&[lamp(0., [1.; 3])], false, false);
         assert_eq!(room.practicals.len(), 1);
     }
 }

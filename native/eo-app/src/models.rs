@@ -2315,6 +2315,16 @@ impl ShopLightRegistration {
         Self { explicit: source_lighting.then_some(initial), windows: None, garages: vec![], lamps: vec![], open_lamps: vec![], moving: vec![], porch: vec![] }
     }
 
+    /// Compare the resolved plan emitters before concatenating windows,
+    /// garages and moving lights. A switched-off lamp leaves this list.
+    fn set_plan_lamps(&mut self, lamps: Vec<GpuShopLight>) -> bool {
+        if self.lamps == lamps {
+            return false;
+        }
+        self.lamps = lamps;
+        true
+    }
+
     fn set_windows(&mut self, mut windows: Vec<GpuShopLight>, legacy_prefix: impl FnOnce(&mut Vec<GpuShopLight>)) {
         if self.explicit.is_none() {
             legacy_prefix(&mut windows);
@@ -2785,14 +2795,15 @@ impl ModelRuntime {
                 self.garage_rx = None;
             }
         }
-        if self.kit_ready
+        let plan_lamps_changed = if self.kit_ready
             && let Some(items) = &mut self.items
             && let Some(kit) = &self.kit
-            && items.pump(renderer, &ctx.queue, &world.authored, &mut self.uploads, kit, cam, view.map_or(Vec3::ZERO, |v| v.forward()))
         {
-            self.bases.shop_lights.lamps = items.lights().to_vec();
-            lights_changed = true;
-        }
+            let lamps = items.pump(renderer, &ctx.queue, &world.authored, &mut self.uploads, kit, cam, view.map_or(Vec3::ZERO, |v| v.forward()));
+            self.bases.shop_lights.set_plan_lamps(lamps)
+        } else {
+            false
+        };
         // (`--interior-light`) the ceiling lamps of the open houses follow the hour
         if let Some(items) = &self.items
             && eo_render::room_base::asked()
@@ -2833,7 +2844,7 @@ impl ModelRuntime {
             self.bases.shop_lights.porch = kit.fit_lights();
             lights_changed = true;
         }
-        if lights_changed {
+        if lights_changed || plan_lamps_changed {
             let all = self.bases.shop_lights.snapshot(|| {
                 let mut lights = collect_interior_shop_lights(world, self.interior_volumes, self.rail_lighting);
                 if self.interior_volumes && (eo_render::look::shader_features().enclosed_light || eo_render::room_base::asked())
@@ -2843,7 +2854,7 @@ impl ModelRuntime {
                 }
                 lights
             });
-            renderer.look.sky.set_shop_lights(&ctx.queue, &all);
+            renderer.look.sky.set_streamed_shop_lights(&ctx.queue, &all, plan_lamps_changed);
             self.stucco_house_light_base = world.stucco_house.as_ref().map(|_| {
                 let mut base = 0u32;
                 if self.bases.shop_lights.explicit.is_none() && self.bases.shop_lights.windows.is_some()
@@ -3894,6 +3905,31 @@ mod supermarket_light_tests {
                 assert_eq!(snapshot(&s), [&explicit[..], &[garage]].concat());
             }
         });
+    }
+
+    #[test]
+    fn room_switch_plan_registration_ignores_other_streams_and_detects_removal() {
+        use super::{GpuShopLight, ShopLightRegistration};
+        let lamp = GpuShopLight {
+            pos: [0., 2., 0.], candela: 420., colour: [0., 1., 0.], range: 8., ..Default::default()
+        };
+        let window = GpuShopLight { pos: [20., 0., 0.], ..lamp };
+        let car = GpuShopLight { pos: [10., 0., 0.], ..lamp };
+        for source in [true, false] {
+            let mut registration = ShopLightRegistration::new(source, vec![]);
+            assert!(!registration.set_plan_lamps(vec![]));
+            assert!(registration.set_plan_lamps(vec![lamp]));
+            registration.set_windows(vec![window], |_| {});
+            registration.moving = vec![car];
+            assert!(!registration.set_plan_lamps(vec![lamp]));
+            assert_eq!(registration.snapshot(Vec::new), [window, lamp, car]);
+            let dimmed = GpuShopLight { candela: 40., ..lamp };
+            assert!(registration.set_plan_lamps(vec![dimmed]));
+            assert!(registration.set_plan_lamps(vec![]));
+            assert_eq!(registration.snapshot(Vec::new), [window, car]);
+            assert!(!registration.set_plan_lamps(vec![]));
+            assert!(registration.set_plan_lamps(vec![lamp]));
+        }
     }
 
     #[test]

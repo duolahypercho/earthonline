@@ -3807,10 +3807,18 @@ impl SkyGpu {
     }
 
     pub fn set_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
+        self.set_streamed_shop_lights(queue, lights, false);
+    }
+
+    /// The caller can identify changed room emitters before unrelated
+    /// storefront, traffic and garage lights are merged into this upload.
+    pub fn set_streamed_shop_lights(
+        &self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight], plan_lamps_changed: bool,
+    ) {
         if crate::lab::enabled() {
             self.state.lock().unwrap().lab_shops = lights.to_vec();
         }
-        self.write_shop_lights(queue, lights);
+        self.write_shop_lights(queue, lights, plan_lamps_changed);
     }
 
     /// (lab `response`, toggle `lab_lamp_off`) Write the game's lamps again, the
@@ -3835,7 +3843,7 @@ impl SkyGpu {
             lights[nearest].candela = 0.0;
             lights[nearest].security = 0.0;
         }
-        self.write_shop_lights(queue, &lights);
+        self.write_shop_lights(queue, &lights, false);
         Some(place)
     }
 
@@ -3844,9 +3852,14 @@ impl SkyGpu {
         self.state.lock().unwrap().room_lights.points.clone()
     }
 
-    fn write_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
+    fn write_shop_lights(
+        &self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight], plan_lamps_changed: bool,
+    ) {
         let mut s = self.state.lock().unwrap();
-        s.room_lights.replace(lights, self.source_lighting);
+        s.room_lights.replace(lights, self.source_lighting, plan_lamps_changed);
+        if plan_lamps_changed {
+            self.clear_light_hold(queue);
+        }
         // (`--light-by-cause`) a whole new list: anything can have changed
         crate::light_by_cause::everywhere(crate::light_by_cause::LAMP);
         if s.lamp_records.replace(lights, self.source_lighting) {
