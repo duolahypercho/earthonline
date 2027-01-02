@@ -403,6 +403,31 @@ fn survey_active(surface: &Value, family: &str) -> bool {
         }))
 }
 
+// These switches describe the same camera cut as the planet section.
+// A regional draw can use terrain clusters without any Kit objects, and
+// screen probes can run without the optional surface cache or ground scans.
+fn regional_controls(status: &mut Value, args: &[String]) {
+    use serde_json::json;
+    status["launch_switches"]["planet-clusters"] = json!({
+        "control":"launch", "switches":["--planet-clusters","--no-planet-clusters"],
+        "requested":crate::last_switch_in(args, "planet-clusters").unwrap_or(false),
+        "requires":["--planet","surface-level cut","stitched terrain or indexed opaque kit geometry",
+            "compute shaders","indirect execution","indirect first instance","sufficient device buffer limits"],
+        "active":status["planet"]["clusters"]["active"]==true,
+    });
+    let lighting = &status["planet"]["lighting"];
+    let submitted = lighting["live"] == true && lighting["opaque_submissions"].as_u64().unwrap_or(0) > 0;
+    status["launch_switches"]["planet-lumen"] = json!({
+        "control":"launch", "switches":["--planet-lumen","--no-planet-lumen"],
+        "requested":crate::last_switch_in(args, "planet-lumen").unwrap_or(false),
+        "requires":["--planet","--rt-gi","--lumen-screen-probes","ray queries","opaque composite",
+            "single-sample colour target","registered detail cut in camera range",
+            "path tracing, ReSTIR DI and SHARC inactive"],
+        "screen_probe_group":"--lumen", "primary_sun":"--rt-shadows",
+        "active":submitted
+    });
+}
+
 fn world_controls(status: &mut Value, compiled: &eo_render::look::ShaderFeatures, args: &[String]) {
     use serde_json::json;
     for &(name, parents) in crate::measured::WORLD {
@@ -1017,21 +1042,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requested":args.iter().any(|a| a=="--planet") && !args.iter().any(|a| a=="--no-planet"),
         "requires":["--play","fly-mode"], "active":renderer.planet_scene().is_some()
     });
-    status["launch_switches"]["planet-clusters"] = json!({
-        "control":"launch", "switches":["--planet-clusters","--no-planet-clusters"],
-        "requested":args.iter().rev().find(|a| matches!(a.as_str(), "--planet-clusters"|"--no-planet-clusters"))
-            .is_some_and(|a| a=="--planet-clusters"),
-        "requires":["--planet","surface-level cut","resident indexed kit buildings","indirect first instance"],
-        "active":status["planet"]["clusters"]["active"]==true,
-    });
-    status["launch_switches"]["planet-lumen"] = json!({
-        "control":"launch", "switches":["--planet-lumen","--no-planet-lumen"],
-        "requested":args.iter().rev().find(|a| matches!(a.as_str(), "--planet-lumen"|"--no-planet-lumen"))
-            .is_some_and(|a| a=="--planet-lumen"),
-        "requires":["--planet","--lumen","surface detail","ray queries"],
-        "primary_sun":"--rt-shadows",
-        "active":renderer.planet_lighting_status().is_some_and(|s|s["live"]==true && s["opaque_submissions"].as_u64().unwrap_or(0)>0)
-    });
+    regional_controls(&mut status, &args);
     status["launch_switches"]["planet-surface-detail"] = json!({
         "control":"launch", "switches":["--planet-surface-detail","--no-planet-surface-detail"],
         "requested":args.iter().rev().find(|a| matches!(a.as_str(), "--planet-surface-detail"|"--no-planet-surface-detail"))
@@ -1565,6 +1576,60 @@ pub(crate) fn apply_layer_limits(raw: &[String], look: &mut LookOptions) {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn regional_controls_report_terrain_without_buildings_and_probes_without_cards() {
+        use serde_json::json;
+        let mut status = json!({"planet":{
+            "objects":0, "surface":null,
+            "clusters":{"active":true, "kit":{"active":false}, "terrain":{"active":true}},
+            "lighting":{"live":true, "opaque_submissions":3, "card_history":{"ready":false}}
+        }});
+        let args = ["--planet", "--planet-clusters", "--planet-lumen", "--rt-gi",
+            "--lumen-screen-probes", "--no-lumen-surface-cache"].map(String::from);
+        regional_controls(&mut status, &args);
+        let controls = &status["launch_switches"];
+        for key in ["planet-clusters", "planet-lumen"] {
+            assert_eq!(controls[key]["requested"], true);
+            assert_eq!(controls[key]["active"], true);
+        }
+        let clusters = controls["planet-clusters"]["requires"].as_array().unwrap();
+        for input in ["stitched terrain or indexed opaque kit geometry", "compute shaders",
+                      "indirect execution", "indirect first instance"] {
+            assert!(clusters.contains(&json!(input)), "missing {input}");
+        }
+        assert!(!clusters.contains(&json!("resident indexed kit buildings")));
+        assert_eq!(controls["planet-lumen"]["screen_probe_group"], "--lumen");
+        let gi = controls["planet-lumen"]["requires"].as_array().unwrap();
+        for input in ["--rt-gi", "--lumen-screen-probes", "ray queries", "single-sample colour target"] {
+            assert!(gi.contains(&json!(input)), "missing {input}");
+        }
+        for optional in ["--lumen", "--lumen-surface-cache", "--planet-surface-detail", "surface detail"] {
+            assert!(!gi.contains(&json!(optional)), "optional {optional} marked required");
+        }
+    }
+
+    #[test]
+    fn regional_controls_preserve_requested_switches_during_fallback() {
+        use serde_json::json;
+        let args = ["--no-planet-clusters", "--planet-clusters", "--planet-lumen"].map(String::from);
+        for lighting in [Value::Null, json!({"live":true,"opaque_submissions":0}),
+                         json!({"live":false,"opaque_submissions":4})] {
+            let mut status = json!({"planet":{"clusters":{"active":false}, "lighting":lighting}});
+            regional_controls(&mut status, &args);
+            for key in ["planet-clusters", "planet-lumen"] {
+                assert_eq!(status["launch_switches"][key]["requested"], true);
+                assert_eq!(status["launch_switches"][key]["active"], false);
+            }
+        }
+        let mut status = json!({"planet":null});
+        let off = ["--planet-clusters", "--no-planet-clusters", "--planet-lumen", "--no-planet-lumen"];
+        regional_controls(&mut status, &off.map(String::from));
+        for key in ["planet-clusters", "planet-lumen"] {
+            assert_eq!(status["launch_switches"][key]["requested"], false);
+            assert_eq!(status["launch_switches"][key]["active"], false);
+        }
+    }
 
     #[test]
     fn surveyed_parking_requires_a_bound_scan_of_the_right_family() {

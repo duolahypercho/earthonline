@@ -370,20 +370,30 @@ and `--no-planet-trace-finishes` keep the underlying terrain response.
 The lighting report records a bound survey and traced frames after
 publication. It cannot establish that a ray struck any particular lot.
 
-On a ray-query device, use `--planet-lumen --lumen --rt-gi --rt-reflect`
-with `--lumen-radiance-cache --rt-shadows` for local GI, reflections and sun
-visibility. The renderer builds a bounded acceleration structure for
-the resident surface and buildings. A cut retires the previous region
-and its lighting history. Coarse flight and unavailable lighting data
-use the raster fallback. `--no-planet-lumen` disables the regional path.
-`--no-planet` or `--no-fly-mode` disables it. `--no-planet-cache` skips
-planetary disk caching. The
+For regional GI on a ray-query device, use `--planet --planet-lumen`
+with `--rt-gi --lumen-screen-probes --msaa 1`. The opaque composite needs
+active screen probes and a single-sample colour target. Path tracing,
+ReSTIR DI and SHARC must be inactive. The `--lumen` group also enables
+screen probes. The surface cache and `--planet-surface-detail` are optional.
+Use `--rt-reflect` for reflections. For daylight sun visibility, enable
+shadows and use `--rt-shadows`.
+
+The renderer registers nearby terrain and eligible buildings in a bounded
+acceleration structure. A new cut retires the previous region and its
+lighting history. Coarse flight, an out-of-range camera or unavailable
+trace data use raster lighting. Check `planet.lighting.fallback_reason`
+and `planet.lighting.opaque_submissions` for the current cut.
+`--no-planet-lumen` disables regional GI. `--no-planet` or `--no-fly-mode`
+disables regional flight. `--no-planet-cache` skips planetary disk caching. The
 [combined integration checklist](../Docs/COMBINED-INTEGRATION-CHECKLIST.md)
 covers the Lumen history reset and supervised SF return checks.
 
-`--planet-clusters` lets the GPU select the visible opaque groups of resident
-regional kit buildings with the current camera. Each leaf keeps up to 128
-source triangles. The cut allows up to 32,768 groups and 32,768 leaves.
+`--planet-clusters` lets the GPU select stitched terrain and opaque regional
+kit geometry independently for the current camera. Terrain can run without
+a building package. The surface view needs compute shaders, indirect draws
+with first-instance support and sufficient device buffer capacity.
+Each leaf keeps up to 128 source triangles. Each selection allows up to
+32,768 leaves. The kit selection also allows up to 32,768 objects.
 The GPU joins adjacent selected index ranges of the same object and
 vertex base before drawing. A gap or rejected leaf ends the draw. Keeping
 continuous ranges together preserves the source draw's interpolation.
@@ -393,9 +403,11 @@ selected records and the actual submitted spans after a 112-byte header.
 The reader expands the spans against the original leaves and checks both
 arrays, including unused slots. Readback is off in ordinary play.
 Glass keeps its own draw. Lighting and collision keep the full admitted
-geometry. An incompatible cut or device uses direct draws for the whole
-cut, as does `--no-planet-clusters` (the default). The
-`planet.clusters` status reports the route, memory and encoded draws.
+geometry. Unavailable selections use direct draws for their geometry.
+`--no-planet-clusters` (the default) keeps both paths direct.
+`planet.clusters.kit` and `planet.clusters.terrain` report the current
+routes. When both are active, the kit receipt includes the terrain commands
+under `terrain_submission`.
 An encoded draw alone does not establish pixel visibility.
 
 `--planet-package <file.json>` mounts a local region. For version 1 supply
@@ -2963,7 +2975,7 @@ online, and crate-level kill switches.
 | Surveyed regional benches (`--planet-furniture`) | `--no-planet-furniture` |
 | Mapped regional trees (`--planet-trees`) | `--no-planet-trees` |
 | Regional lighting (`--planet-lumen`) | `--no-planet-lumen` |
-| Regional kit clusters (`--planet-clusters`) | `--no-planet-clusters` |
+| Regional terrain and kit clusters (`--planet-clusters`) | `--no-planet-clusters` |
 | Secondary kit walls (`--pcg-city-infill`) | `--no-pcg-city-infill` |
 | Floor trim on fitted kit walls (`--pcg-opening-trim`) | `--no-pcg-opening-trim` |
 | Compact sun receivers (`--vsm-compact-receivers`) | `--no-vsm-compact-receivers` |
