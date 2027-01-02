@@ -291,6 +291,24 @@ impl crate::Renderer {
             .insert(object, model);
     }
 
+    /// Clip commands use scene IDs from this same resident roster. Resolve
+    /// the requested groups only, independent of HLOD and camera paging.
+    pub(crate) fn tracked_model_scene_ids(&self, groups: &[u32]) -> std::collections::BTreeSet<u32> {
+        let bounds = self.draw_bounds.lock().unwrap();
+        let mut ids = std::collections::BTreeSet::new();
+        for model in bounds.secondary.uploads.live.values() {
+            for (i, part) in model.parts.iter().enumerate() {
+                if let Some(part) = part
+                    && groups.contains(&part.draw.lod_group)
+                    && let Some(id) = model.base.object.checked_add(i as u32)
+                {
+                    ids.insert(id);
+                }
+            }
+        }
+        ids
+    }
+
     /// A clip can track an authored placement even without camera paging
     /// or the bounded list observer. Only published uploads are candidates.
     pub fn tracked_model_upload(&self, b: &AuthoredBuilding, object: u32) -> Option<Value> {

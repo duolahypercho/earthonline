@@ -6479,6 +6479,9 @@ impl Renderer {
                         draw_compacted(&mut pass, bound, self.main_lists.as_ref(), list, &self.draw_buf, offset, &self.counter_buf, counter, self.object_count);
                         pass.set_pipeline(pipeline);
                     }
+                    if counter != 4 && replay.is_none() && control.is_none() && binned.is_none() {
+                        hlod::observer::record_opaque(self.object_count, offset, counter, bound);
+                    }
                     draw_compacted(&mut pass, bound, self.main_lists.as_ref(), list, &self.draw_buf, offset, &self.counter_buf, counter, self.object_count);
                 } else {
                     let k = (offset != 0) as usize;
@@ -7727,7 +7730,11 @@ impl<'a> UploadTexture<'a> {
 
 /// Map a MAP_READ buffer, wait, copy out, unmap.
 pub fn read_mapped(ctx: &GpuContext, buf: &wgpu::Buffer) -> Result<Vec<u8>> {
-    let slice = buf.slice(..);
+    read_mapped_prefix(ctx, buf, buf.size())
+}
+
+fn read_mapped_prefix(ctx: &GpuContext, buf: &wgpu::Buffer, bytes: u64) -> Result<Vec<u8>> {
+    let slice = buf.slice(..bytes);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);

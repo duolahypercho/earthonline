@@ -5,7 +5,9 @@ use super::{HlodGpu, HlodRuntime, MAX_CELLS, STATE_CELL, STATE_DISTRICT, STATE_N
 use crate::{GpuContext, Renderer, authored::GpuLodGroup};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::cell::Cell;
+use std::cell::RefCell;
+
+mod ordinary;
 
 pub const MAX_MODELS: usize = 16;
 const GROUP: u64 = size_of::<GpuLodGroup>() as u64;
@@ -18,14 +20,31 @@ struct Draw {
     bound: u32,
 }
 
+#[derive(Default)]
+struct Capture {
+    far: Draw,
+    opaque: ordinary::Lists,
+}
+
 thread_local! {
-    static CAMERA: Cell<Option<Draw>> = const { Cell::new(None) };
+    static CAMERA: RefCell<Option<Capture>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn record_opaque(objects: u32, offset: u64, counter: u64, bound: Option<u32>) {
+    CAMERA.with_borrow_mut(|camera| {
+        if let Some(capture) = camera {
+            capture.opaque.record(objects, offset, counter, bound);
+        }
+    });
 }
 
 // Observe the issuing call, including a measured zero limit. Never use
 // commands left in the buffer by an earlier camera or a skipped pass.
 pub(super) fn record_draw(gpu: &HlodGpu, bound: Option<u32>) {
-    if let Some(mut draw) = CAMERA.get() {
+    CAMERA.with_borrow_mut(|camera| {
+        let Some(Capture { far: draw, .. }) = camera else {
+            return;
+        };
         draw.calls += 1;
         draw.bound = if gpu.fallback {
             gpu.frame_bound()
@@ -35,8 +54,7 @@ pub(super) fn record_draw(gpu: &HlodGpu, bound: Option<u32>) {
                 .unwrap_or(MAX_CELLS)
                 .min(MAX_CELLS)
         };
-        CAMERA.set(Some(draw));
-    }
+    });
 }
 
 struct Target {
@@ -101,7 +119,8 @@ impl Target {
 pub struct Watch {
     targets: Vec<Target>,
     staging: wgpu::Buffer,
-    draw: Draw,
+    far_bytes: u64,
+    frame: Capture,
 }
 
 impl Watch {
@@ -119,8 +138,14 @@ impl Watch {
             renderer.planet.is_none() && groups.iter().all(|&g| g < renderer.group_count),
             "tracked model group unavailable in this scene"
         );
-        let size =
+        let far_bytes =
             groups.len() as u64 * ROW + COUNTERS + u64::from(MAX_CELLS) * crate::DRAW_ARGS_BYTES;
+        let size = far_bytes
+            + if renderer.compact {
+                ordinary::BUDGET
+            } else {
+                0
+            };
         let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("clip-model-lod"),
             size,
@@ -130,20 +155,22 @@ impl Watch {
         Ok(Self {
             targets: groups.iter().map(|&g| Target::new(g, runtime)).collect(),
             staging,
-            draw: Draw::default(),
+            far_bytes,
+            frame: Capture::default(),
         })
     }
 
     pub fn capture(&mut self, encode: impl FnOnce()) {
-        struct Restore(Option<Draw>);
+        struct Restore(Option<Capture>);
         impl Drop for Restore {
             fn drop(&mut self) {
-                CAMERA.set(self.0);
+                CAMERA.set(self.0.take());
             }
         }
-        let _restore = Restore(CAMERA.replace(Some(Draw::default())));
+        let _restore = Restore(CAMERA.replace(Some(Capture::default())));
         encode();
-        self.draw = CAMERA.take().unwrap_or_default();
+        self.frame = CAMERA.take().unwrap_or_default();
+        self.frame.opaque.plan();
     }
 
     pub fn copy(&self, renderer: &Renderer, enc: &mut wgpu::CommandEncoder) {
@@ -160,30 +187,47 @@ impl Watch {
             );
             at += ROW;
         }
-        if self.draw.calls == 1
+        let draw = self.frame.far;
+        if draw.calls == 1
             && let Some(gpu) = renderer.hlod.get()
         {
             enc.copy_buffer_to_buffer(&gpu.count_buf, 0, &self.staging, at, COUNTERS);
-            if self.draw.bound != 0 {
+            if draw.bound != 0 {
                 enc.copy_buffer_to_buffer(
                     &gpu.cmd_buf,
                     0,
                     &self.staging,
                     at + COUNTERS,
-                    u64::from(self.draw.bound) * crate::DRAW_ARGS_BYTES,
+                    u64::from(draw.bound) * crate::DRAW_ARGS_BYTES,
                 );
             }
         }
+        self.frame
+            .opaque
+            .copy(renderer, enc, &self.staging, self.far_bytes);
     }
 
     pub fn read(&self, ctx: &GpuContext, renderer: &Renderer) -> Result<Value> {
-        let bytes = crate::read_mapped(ctx, &self.staging)?;
-        decode(
+        let bytes = crate::read_mapped_prefix(
+            ctx,
+            &self.staging,
+            self.far_bytes + self.frame.opaque.bytes(),
+        )?;
+        let (far, opaque) = bytes.split_at(self.far_bytes as usize);
+        let mut report = decode(
             &self.targets,
             renderer.hlod.get().is_some(),
-            self.draw,
-            &bytes,
-        )
+            self.frame.far,
+            far,
+        )?;
+        let groups = self
+            .targets
+            .iter()
+            .map(|target| target.group)
+            .collect::<Vec<_>>();
+        let ids = renderer.tracked_model_scene_ids(&groups);
+        report["opaque_draws"] = self.frame.opaque.decode(opaque, &ids);
+        Ok(report)
     }
 }
 
