@@ -423,6 +423,7 @@ impl State {
         // that particular slot passed the same-submit GPU mask.
         Some(serde_json::json!({
             "owner":owner, "serial":encoded.serial, "source_epoch":epoch,
+            "source_epoch_scope":"First plan using this atlas source after global invalidation. Content identity must be checked separately.",
             "eye":frame.eye, "forward":frame.forward, "view_proj_columns":frame.vp,
             "axes":frame.axes, "origin":&origin[..frame.spans().len()], "span_m":frame.spans(),
             "cell_slots":pairs, "static_redraw_mask":redraw,
@@ -498,7 +499,7 @@ impl Maps {
 
     pub(crate) fn depth_stamp(&self, request: DepthRequest) -> Option<DepthStamp> {
         let state = self.state.lock().unwrap();
-        state.pages.depth_stamp(request, self.owner, self.epoch.load(Ordering::Relaxed), self.tile)
+        state.pages.depth_stamp(request, self.owner, self.epoch.current(), self.tile)
     }
 
     /// Use this submission's bins even if the normal feedback ring is full.
@@ -513,10 +514,37 @@ struct MapsState {
     feedback: bounds::Feedback<Ticket>,
 }
 
+// A revision is the first plan serial to see a source after a global
+// invalidation. Upload pumps may split the same data into many writes
+// between plans. Zero revokes the old source immediately, including while
+// the renderer has no active projection. Only an active plan can publish.
+#[derive(Default)]
+struct SourceEpoch(AtomicU64);
+
+impl SourceEpoch {
+    fn invalidate(&self) {
+        self.0.store(0, Ordering::Release);
+    }
+
+    fn current(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+
+    // The maps state lock serializes plans. A concurrent invalidation
+    // after this point must stay pending for the next plan.
+    fn publish(&self, serial: u64) -> u64 {
+        debug_assert_ne!(serial, 0);
+        match self.0.compare_exchange(0, serial, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => serial,
+            Err(epoch) => epoch,
+        }
+    }
+}
+
 pub(crate) struct Maps {
     owner: u64,
     state: Mutex<MapsState>,
-    epoch: AtomicU64,
+    epoch: SourceEpoch,
     moved: Mutex<Vec<crate::shadow_local::Bounds>>,
     spared: std::sync::atomic::AtomicBool,
     tile: u32,
@@ -609,7 +637,7 @@ impl Maps {
         Self {
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             state: Mutex::new(state),
-            epoch: AtomicU64::new(0),
+            epoch: SourceEpoch::default(),
             moved: Default::default(),
             spared: Default::default(),
             tile: side / 4,
@@ -650,13 +678,14 @@ impl Maps {
     }
 
     pub fn source_changed(&self) {
-        self.epoch.fetch_add(1, Ordering::Relaxed);
+        self.epoch.invalidate();
     }
 
     pub fn cut(&self) {
         let mut state = self.state.lock().unwrap();
         state.pages.drop_for("camera cut");
         state.pages.current = None;
+        self.source_changed();
     }
 
     pub fn update(
@@ -698,7 +727,7 @@ impl Renderer {
         };
         let state = maps.state.lock().unwrap();
         let pages = &state.pages;
-        let epoch = maps.epoch.load(Ordering::Relaxed);
+        let epoch = maps.epoch.current();
         let stale = pages.encoded.as_ref().is_some_and(|t| t.source_epoch != epoch);
         let mut stats = if stale {
             serde_json::json!({"active":false,"fallback_reason":"source_changed"})
@@ -796,7 +825,7 @@ impl Renderer {
         let excluded = rect.map(|area| {
             frame.reserve_c0(self.look.options.shadow_map, area, origin, &mut counts)
         }).unwrap_or_default();
-        let source_epoch = maps.epoch.load(Ordering::Relaxed);
+        let source_epoch = maps.epoch.publish(serial);
         let keeping = self.shadow_casters.as_ref().filter(|_| crate::shadow_bounds::keep::on());
         st.cache.keep = keeping.is_some();
         // (`--local-shadow-updates`) drop what moved casters can reach, keep the rest
@@ -1271,6 +1300,65 @@ mod tests {
                     assert_eq!(touched > 0, regional);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn vsm_source_epoch_tracks_first_valid_plan_after_each_write_batch() {
+        let sequence = |writes| {
+            let source = SourceEpoch::default();
+            let mut state = State::default();
+            for _ in 0..writes {
+                source.invalidate();
+            }
+            let first = source.publish(state.begin_frame(Some(view())));
+            let held = source.publish(state.begin_frame(Some(view())));
+            source.invalidate();
+            state.begin_frame(None);
+            assert_eq!(source.current(), 0, "inactive projection cannot publish");
+            let next = source.publish(state.begin_frame(Some(view())));
+            source.invalidate();
+            let again = source.publish(state.begin_frame(Some(view())));
+            [first, held, next, again]
+        };
+        assert_eq!(sequence(1), [1, 1, 4, 5]);
+        assert_eq!(sequence(257), sequence(1));
+    }
+
+    #[test]
+    fn vsm_source_epoch_revokes_current_depth_and_redraws_retained_slots() {
+        for keep in [false, true] {
+            let source = SourceEpoch::default();
+            let mut state = State::default();
+            let frame = view();
+            state.current = Some(frame);
+            state.cache.keep = keep;
+            let mut counts = [0; CELLS];
+            counts[36] = 1;
+            let plan = |state: &mut State| {
+                let serial = state.begin_frame(Some(frame));
+                let epoch = source.publish(serial);
+                state.cache.plan(frame, epoch, 512, frame.origin(), &counts)
+            };
+            let cold = plan(&mut state);
+            assert!(cold.pages[0].redraw);
+            let warm = plan(&mut state);
+            assert!(!warm.pages[0].redraw);
+            let request = DepthRequest { owner: 23, serial: state.frame };
+            let mut encoded = EncodedTable::new(state.frame, source.current(), &warm);
+            encoded.feedback_recorded = Some(true);
+            state.encoded = Some(encoded);
+            assert!(state.depth_stamp(request, 23, source.current(), 512).is_some());
+            for _ in 0..2 {
+                source.invalidate();
+                assert!(state.table_status(23, source.current()).is_none());
+                assert!(state.depth_stamp(request, 23, source.current(), 512).is_none());
+            }
+            let changed = plan(&mut state);
+            assert_eq!(changed.invalidated, 1);
+            assert!(changed.pages[0].redraw);
+            assert_eq!(source.current(), state.frame);
+            assert!(!plan(&mut state).pages[0].redraw);
         }
     }
 
