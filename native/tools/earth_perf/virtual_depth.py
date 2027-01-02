@@ -34,6 +34,51 @@ def inputs(folder, role):
     return specs, mode, profile
 
 
+def check_capture_lock(args, docs):
+    """A fixed view can finish settling without ever obtaining its requested pack lock."""
+    if "--capture-lock" not in args:
+        return None
+    require(args.count("--capture-lock") == 1 and "--no-capture-lock" not in args,
+            "ambiguous capture lock controls")
+    baseline = None
+    for doc in docs:
+        start = doc.get("settle_at_start")
+        require(isinstance(start, dict) and start.get("settled") is True
+                and all(count(start.get(k)) and start[k] == 0 for k in ("stale_left", "uploads_pending")),
+                "capture lock started with unsettled streaming")
+        lock = start.get("lock")
+        require(isinstance(lock, dict) and lock.get("locked") is True and lock.get("flushed") is True
+                and all(count(lock.get(k)) for k in ("stable_rounds_needed", "stable_rounds", "rounds"))
+                and 0 < lock["stable_rounds_needed"] <= lock["stable_rounds"] <= lock["rounds"],
+                "capture lock did not hold")
+        digest = lock.get("pack_digest")
+        require(isinstance(digest, str) and len(digest) == 16 and all(c in "0123456789abcdef" for c in digest),
+                "invalid capture lock pack digest")
+        # Compare the actual lists too. The native fingerprint includes both
+        # resident lists and the counts deferred under arena pressure.
+        packs = []
+        for kind in ("kit", "street"):
+            require(kind + "_packs" in start and kind + "_deferred" in start,
+                    f"missing capture lock {kind} packs")
+            rows, deferred = start[kind + "_packs"], start[kind + "_deferred"]
+            require((rows is None and deferred is None) or
+                    (count(deferred) and isinstance(rows, list) and all(
+                        isinstance(row, list) and len(row) == 3 and count(row[0]) and count(row[1])
+                        and (count(row[2]) if kind == "kit" else type(row[2]) is bool) for row in rows)),
+                    f"invalid capture lock {kind} packs")
+            packs.append((rows, deferred))
+        current = digest, packs
+        require(baseline is None or current == baseline, "different capture lock packs or digest")
+        baseline = current
+        # A clip can keep drawing after the lock ends. Animated agents can
+        # upload bytes on a settled draw, so inspect the streaming queue.
+        for row in doc["frames"]:
+            require(row.get("streaming_settled") is True and count(row.get("uploads_pending"))
+                    and row["uploads_pending"] == 0,
+                    f"capture lock lost streaming stability at tick {row['sim_frame']}")
+    return dict(pack_digest=baseline[0], arms=len(docs), saved_frames_per_arm=len(docs[0]["frames"]))
+
+
 def submission(row, layer, posed):
     """Join the private copy to this draw. The ordinary async receipt describes an older draw."""
     pages = row["virtual_shadow_maps"]
@@ -318,7 +363,7 @@ def verify(culled, full, *, ordinary=None):
     roots = (Path(culled), Path(full))
     plan = inputs(roots[0], "culled")
     require(plan == inputs(roots[1], "full"), "unmatched release, camera, settings or sun controls")
-    specs, mode, (commit, _, _, _) = plan
+    specs, mode, (commit, _, args, _) = plan
     fallback = None
     if ordinary is not None:
         ordinary = Path(ordinary)
@@ -326,6 +371,7 @@ def verify(culled, full, *, ordinary=None):
         require(mode == "two_level" and control == plan[2], "unmatched ordinary cascade release or plan")
         fallback = dict(totals=Counter(), samples=[], controls={})
     identity, reports, controls, gaps = {}, {}, {}, []
+    locks = {}
     totals = Counter(compared_cells=0, paired_captures=0, evaluated_cells=0)
     depth = {kind: Counter() for kind in ("static", "posed")}
     for spec in specs:
@@ -335,7 +381,15 @@ def verify(culled, full, *, ordinary=None):
                 for folder, posed in zip(roots, (True, False))]
         controls[name] = sun.compare(roots[0], arms[0], roots[1], arms[1])
         docs = [json.loads((root / (name + ".json")).read_bytes()) for root in roots]
-        captures = [collect(spec, doc, posed) for doc, posed in zip(docs, (True, False))]
+        if fallback is not None:
+            off = sun.inspect(ordinary, spec, commit, "ordinary", identity, walking="player" in spec)
+            require(off["fallback_frames"] == {"disabled": len(off["frames"])}, "ordinary control did not disable virtual shadows")
+            fallback["controls"][name] = sun.compare(roots[0], arms[0], ordinary, off)
+            docs.append(json.loads((ordinary / (name + ".json")).read_bytes()))
+        lock = check_capture_lock(args, docs)
+        if lock is not None:
+            locks[name] = lock
+        captures = [collect(spec, doc, posed) for doc, posed in zip(docs[:2], (True, False))]
         keys, saved = zip(*captures)
         require(keys[0] == keys[1], "different virtual depth schedules")
         if not keys[0]:
@@ -344,10 +398,6 @@ def verify(culled, full, *, ordinary=None):
         rows = [compare(folders, key, saved) for key in keys[0]]
         reports[name] = rows
         if fallback is not None:
-            off = sun.inspect(ordinary, spec, commit, "ordinary", identity, walking="player" in spec)
-            require(off["fallback_frames"] == {"disabled": len(off["frames"])}, "ordinary control did not disable virtual shadows")
-            fallback["controls"][name] = sun.compare(roots[0], arms[0], ordinary, off)
-            docs.append(json.loads((ordinary / (name + ".json")).read_bytes()))
             counts, evidence = fallback_pairs(name, docs, saved)
             fallback["totals"].update(counts)
             fallback["samples"].extend(evidence)
@@ -384,6 +434,7 @@ def verify(culled, full, *, ordinary=None):
             gaps.append("overflow receiver parity " + fallback["state"])
     return dict(state="partial" if gaps else "observed", commit=commit, exe_sha256=identity["exe_sha256"],
                 **({"overflow_fallback": fallback} if fallback is not None else {}),
+                **({"capture_locks": locks} if locks else {}),
                 gaps=gaps, totals=totals, depth=depth, clips=reports, whole_image_controls=controls,
                 scope="World cell is [level, x, y]. Trimmed is posed-page-cull, ordinary is the full C0 list. "
                       "Both still use virtual pages. Gained and lost compare non-clear D16 texels in matched "

@@ -220,7 +220,8 @@ def verify(masked, solid):
     roots = (Path(masked), Path(solid))
     profile = inputs(roots[0], True)
     require(profile == inputs(roots[1], False), "Mismatched pane, scoped layer, camera, release or switches")
-    specs, mode, build, _, _, _, pane = profile
+    specs, mode, build, _, args, _, pane = profile
+    locks = {}
     identity, results, gaps = {}, {}, []
     totals = {"sun": Counter(), virtual.KIND: Counter()}
     for spec in specs:
@@ -232,8 +233,11 @@ def verify(masked, solid):
         for a, b in zip(*(run["frames"] for run in runs)):
             require(all(a[k] == b[k] for k in ("sim_frame", "file", "camera", "time_of_day", "lens")),
                     "Unmatched sun camera or clock")
-        captured = [collect(spec, json.loads((root / (name+".json")).read_bytes()), enabled)
-                    for root, enabled in zip(roots, (True, False))]
+        docs = [json.loads((root / (name+".json")).read_bytes()) for root in roots]
+        lock = virtual.check_capture_lock(args, docs)
+        if lock is not None:
+            locks[name] = lock
+        captured = [collect(spec, doc, enabled) for doc, enabled in zip(docs, (True, False))]
         keys, saved, controls = zip(*captured)
         require(keys[0] == keys[1], "Mismatched sun layer schedules")
         results[name] = rows = []
@@ -255,6 +259,7 @@ def verify(masked, solid):
         if depth["nearer"]:
             gaps.append(f"{kind}: nearer depths require inspection")
     return dict(state="partial" if gaps else "observed", gaps=gaps, build=build, pane=pane, clips=results,
+                **({"capture_locks": locks} if locks else {}),
                 totals=totals, scope="Counts are projected texel centers per capture and virtual level. "
                 "A solid reference on the plane followed by clear or farther depth is consistent with "
                 "an opening. It cannot identify the exact caster, alpha coverage or sub-texel holes. "

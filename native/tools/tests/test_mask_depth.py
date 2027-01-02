@@ -90,6 +90,23 @@ class MaskDepth(unittest.TestCase):
     def verify(self):
         return check.verify(self.on, self.off)
 
+    def test_locked_pane_requires_matching_stable_pack_contents(self):
+        vsm.locked(self.on)
+        control = vsm.locked(self.off)
+        report = self.verify()
+        self.assertEqual(report["state"], "observed")
+        self.assertEqual(report["capture_locks"]["cross"]["pack_digest"], "1234567890abcdef")
+        for change, error in (
+                (lambda d: d["settle_at_start"]["lock"].update(pack_digest="1234567890abcdee"),
+                 "different capture lock packs"),
+                (lambda d: d["settle_at_start"]["lock"].update(locked=False), "capture lock did not hold"),
+                (lambda d: vsm.frame(d).update(uploads_pending=1), "lost streaming stability")):
+            doc = deepcopy(control)
+            change(doc)
+            vsm.save(self.off / "cross.json", doc)
+            with self.assertRaisesRegex(ValueError, error):
+                self.verify()
+
     def test_exact_projected_depth_ignores_closer_casters_guard_and_posed_layers(self):
         report = self.verify()
         self.assertEqual(report["state"], "observed", report["gaps"])

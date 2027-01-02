@@ -93,6 +93,23 @@ def fixture(root, posed):
     return json.loads((root / "cross.json").read_bytes())
 
 
+def locked(root):
+    meta = json.loads((root / "inputs.json").read_bytes())
+    meta["args"].append("--capture-lock")
+    save(root / "inputs.json", meta)
+    doc = json.loads((root / "cross.json").read_bytes())
+    doc["command_line"][-2:-2] = ["--capture-lock"]
+    doc["settle_at_start"] = dict(
+        settled=True, stale_left=0, uploads_pending=0, kit_packs=[[5120, 2, 42]],
+        street_packs=[[5671, 3, True]], kit_deferred=1, street_deferred=0,
+        lock=dict(locked=True, flushed=True, rounds=12, stable_rounds=8,
+                  stable_rounds_needed=8, pack_digest="1234567890abcdef"))
+    for row in doc["frames"]:
+        row.update(streaming_settled=True, uploads_pending=0, bytes_uploaded=2199480)
+    save(root / "cross.json", doc)
+    return doc
+
+
 class VirtualSun(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -142,6 +159,59 @@ class VirtualSun(unittest.TestCase):
                                 diffuse_factor=dict(patches=[dict(pixel=[0, 0], rgba=[1, 0, 0, 0])])))
             save(root / "cross.json", doc)
         return ordinary
+
+    def test_requested_lock_matches_resident_and_deferred_packs_in_all_three_controls(self):
+        ordinary = self.controls()
+        for root in (self.on, self.off, ordinary):
+            doc = locked(root)
+        report = check.verify(self.on, self.off, ordinary=ordinary)
+        self.assertEqual(report["capture_locks"]["cross"], dict(
+            pack_digest="1234567890abcdef", arms=3, saved_frames_per_arm=len(doc["frames"])))
+        self.assertEqual(report["overflow_fallback"]["state"], "observed")
+        for change in (
+                lambda s: s["lock"].update(pack_digest="1234567890abcdee"),
+                lambda s: s.update(kit_packs=[[5120, 2, 43]]),
+                lambda s: s.update(street_packs=[[5671, 3, False]]),
+                lambda s: s.update(kit_deferred=0)):
+            changed = deepcopy(doc)
+            change(changed["settle_at_start"])
+            save(ordinary / "cross.json", changed)
+            with self.assertRaisesRegex(ValueError, "different capture lock packs"):
+                check.verify(self.on, self.off, ordinary=ordinary)
+
+    def test_lock_must_have_flushed_settled_and_stayed_current(self):
+        locked(self.on)
+        full = locked(self.off)
+        for change in (
+                lambda s: s.pop("lock"),
+                lambda s: s.pop("street_packs"),
+                lambda s: s.update(kit_packs=[[5120, 2, True]]),
+                lambda s: s.update(settled=False),
+                lambda s: s.update(uploads_pending=1),
+                lambda s: s.update(stale_left=1),
+                lambda s: s["lock"].update(locked=False),
+                lambda s: s["lock"].update(flushed=False),
+                lambda s: s["lock"].update(stable_rounds=7),
+                lambda s: s["lock"].update(pack_digest="01234")):
+            changed = deepcopy(full)
+            change(changed["settle_at_start"])
+            save(self.off / "cross.json", changed)
+            with self.assertRaisesRegex(ValueError, "capture lock"):
+                self.verify()
+        for index, changes in ((1, dict(uploads_pending=1)), (0, dict(streaming_settled=False)),
+                               (1, dict(uploads_pending=False)), (1, dict(streaming_settled=None))):
+            changed = deepcopy(full)
+            changed["frames"][index].update(changes)
+            save(self.off / "cross.json", changed)
+            with self.assertRaisesRegex(ValueError, "lost streaming stability"):
+                self.verify()
+
+    def test_unlocked_crossing_does_not_require_a_fixed_set_of_resident_packs(self):
+        frame(self.full).update(streaming_settled=False, uploads_pending=4)
+        save(self.off / "cross.json", self.full)
+        result = self.verify()
+        self.assertNotIn("capture_locks", result)
+        self.assertEqual(result["state"], "observed")
 
     def test_receiver_parity_does_not_replace_excluded_atlas_depth(self):
         result = check.verify(self.on, self.off, ordinary=self.controls())
