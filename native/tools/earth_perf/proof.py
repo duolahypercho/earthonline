@@ -722,6 +722,13 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             inputs["lumen_clip_evidence"] = True
         args, camera, digest = capture_plan(task, args, root, report)
         inputs["camera"] = dict(path=str(camera.relative_to(report)), sha256=digest)
+        skin = {"--cluster-view", "--rt-scene-match", "--hero-locomotion"}
+        if (inputs.get("lumen_clip_evidence") and skin <= set(args)
+                and not any("--no-" + flag[2:] in args for flag in skin)):
+            clips = json.loads(camera.read_bytes())
+            if (isinstance(clips, list) and clips
+                    and all(isinstance(c, dict) and isinstance(c.get("player"), dict) for c in clips)):
+                inputs["skin_clip_evidence"] = True
         if "--settings-layer" in args:
             if args.count("--settings-layer") != 1:
                 raise ValueError("Capture needs a single settings layer")
@@ -789,6 +796,9 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             env.pop("EO_LAMP_SERIES", None)
             if lamp_series is not None:
                 env.update(EO_LAMP_SERIES="1", EO_LIGHT_SAMPLES=str(points.resolve()))
+            env.pop("EO_RT_PLAYER_WITNESS", None)
+            if inputs.get("skin_clip_evidence"):
+                env["EO_RT_PLAYER_WITNESS"] = "1"
             if inputs.get("lumen_clip_evidence"):
                 env["EO_LUMEN_EVIDENCE"] = "1"
                 if clip_light_grid:

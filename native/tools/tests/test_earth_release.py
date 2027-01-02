@@ -529,6 +529,36 @@ class Release(unittest.TestCase):
             self.assertEqual(bool(inputs.get("lumen_clip_evidence")), i == 0)
             self.assertEqual(launch.call_args.kwargs["env"].get("EO_LUMEN_EVIDENCE"), "1" if i == 0 else None)
 
+    def test_skin_clip_witness_is_scoped_to_diagnostic_walks(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        route = self.root / "walk.json"
+        required = ["--play-look", "--devlogs", "--scene-light-capture", "--cluster-view",
+                    "--rt-scene-match", "--hero-locomotion"]
+        walks = [{"player": {"steps": []}}]
+        cases = [("--clip", required, walks, True),
+                 ("--clip", required + ["--no-nanite-lod", "--no-posed-page-cull"], walks, True),
+                 ("--shots", required, walks, False),
+                 ("--clip", required, [], False),
+                 ("--clip", required, walks + [{"name": "other"}], False)]
+        for flag in required:
+            cases.append(("--clip", [x for x in required if x != flag], walks, False))
+            cases.append(("--clip", required + ["--no-" + flag[2:]], walks, False))
+        for i, (mode, switches, plan, expected) in enumerate(cases):
+            folder = self.root / str(i)
+            route.write_text(json.dumps(plan))
+            args = [mode, str(route), *switches]
+            with self.subTest(args=args, plan=plan), patch.dict(os.environ, EO_RT_PLAYER_WITNESS="1"), \
+                    patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                    patch.object(subprocess, "call", return_value=0) as launch:
+                self.assertEqual(proof.execute(self.home, wrapper, self.repo, folder, args), 0)
+                inputs = json.loads((folder / "inputs.json").read_text())
+                self.assertEqual(bool(inputs.get("skin_clip_evidence")), expected)
+                self.assertEqual(launch.call_args.kwargs["env"].get("EO_RT_PLAYER_WITNESS"),
+                                 "1" if expected else None)
+
     def test_clip_light_grid_is_pinned_and_exclusive_to_diagnostic_clips(self):
         from earth_perf import lumen_receipts, light_receipts
         self.make_repo()
