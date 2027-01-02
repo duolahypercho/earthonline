@@ -188,6 +188,59 @@ def probe_filter(c, probes):
                     "Guidance and child placement require separate observations.", c, cells)
 
 
+def probe_sampling(data, draw=None, previous=None, requested=None):
+    """Separate current child counts from late readbacks and unstamped archives."""
+    if data is None:
+        data = {}
+    check(isinstance(data, dict), "Invalid probe sampling record")
+    sample = data.get("placements")
+    check(sample is None or isinstance(sample, dict), "Invalid adaptive placements")
+    source = sample.get("gi_frame") if sample is not None else None
+
+    def report(state):
+        return dict(data, placements=sample if state == "current" else None,
+                    placement_provenance=dict(state=state, source_gi_frame=source))
+
+    if "gi_frame" not in data:
+        check(sample is None or "gi_frame" not in sample, "Placement without a GI clock")
+        return report("unknown")
+    frame = data["gi_frame"]
+    route = data["adaptive"]
+    active = route["active"]
+    check(type(active) is bool and type(route["requested"]) is bool
+          and (requested is None or route["requested"] is requested)
+          and (not active or route["requested"]), "Invalid adaptive request")
+    check(frame is None or (count(frame) and frame > 0), "Invalid GI clock")
+    if draw is not None and frame is not None:
+        # GI counts every encode attempt. gi_trace counts successful traces.
+        # A skipped startup draw can leave an offset between the two clocks.
+        check(draw["submissions"]["screen_probes"] == "submitted" and frame >= draw["gi_trace"],
+              "Unsubmitted probe GI clock")
+        prior = (previous or {}).get("probes", {}).get("gi_frame")
+        if prior is not None:
+            check(0 < draw["gi_trace"] - previous["gi_trace"] <= frame - prior
+                  <= draw["frame"] - previous["frame"], "Inconsistent probe GI clock")
+    if not active:
+        check(sample is None, "Inactive adaptive placements")
+        return report("inactive")
+    check(frame is not None and data["filter"]["active"] is False and counts(data, "filter_mode") == [0],
+          "Invalid adaptive atlas")
+    if draw is not None:
+        # The adaptive gather reads the raw atlas. It precludes the spatial
+        # filter and the GI contact correction that depends on that filter.
+        filtered = draw["tasks"]["P-L16"]["counters"]
+        check(draw["owner"] == "screen probes" and draw["submissions"]["probe_visibility"] == "submitted"
+              and not (filtered and filtered["cells"]) and draw["tasks"]["P-L15"]["counters"] is None,
+              "Wrong adaptive gather owner")
+    if sample is None:
+        return report("pending")
+    refused, children = counts(sample, "refused children")
+    check(children <= refused and count(source) and 0 < source <= frame, "Invalid adaptive placement sample")
+    if draw is None:
+        return report("survey_only")
+    return report("current" if source == frame else "delayed")
+
+
 def groom(c, probes, screen_trace):
     if c is None:
         return evidence(False, MISSING["P-L05"], None)
@@ -557,6 +610,8 @@ def editor(d):
         (gpu, ("software_vehicles", "terrain_visibility", "lumen_hair")),
         (lumen, ("world_cache", "probe_sampling", "reference", "gi_contact", "final_gather")))
         for key in keys if key in src}
+    if "probe_sampling" in lumen:
+        out["survey_only"]["probe_sampling"] = probe_sampling(lumen["probe_sampling"])
     if state != "recorded":
         check(state in ("waiting", "residency", "unavailable")
               and isinstance(s["reason"], str) and s["reason"].strip()
@@ -672,7 +727,7 @@ def world_counters(out, cache):
     out["world_cache"] = cache
 
 
-def clip_observation(row):
+def clip_observation(row, *, previous=None, adaptive_requested=None):
     """Validate the same one-draw counters as stills without a second visibility capture."""
     s = row["lumen_evidence"]
     tick = row["sim_frame"]
@@ -697,8 +752,8 @@ def clip_observation(row):
         check(gather[k]["active"] is (owner == name) and
               (owner == name or not sum(out["tasks"][task]["counters"].values())), "Gather ownership mismatch")
     check(count(s["gi_trace"]) and s["gi_trace"] > 0, "Missing clip trace")
-    out.update(gi_trace=s["gi_trace"], owner=owner, probes=lumen["probe_sampling"],
-               history=lumen["history"], denoiser=row["lumen_denoiser"])
+    out.update(gi_trace=s["gi_trace"], owner=owner, history=lumen["history"], denoiser=row["lumen_denoiser"])
+    out["probes"] = probe_sampling(lumen["probe_sampling"], out, previous, adaptive_requested)
     return out
 
 
@@ -832,7 +887,8 @@ def clip_series(folder, spec, commit, vsm, flags, grid=None):
         serial = sample["frame"]
         check(count(serial) and (previous is None or serial == previous + step), "Missing or repeated light frame")
         previous = serial
-        out = clip_observation(row)
+        out = clip_observation(row, previous=series[-1] if series else None,
+                               adaptive_requested=flags.get("lumen-adaptive-probes"))
         taps = clip_taps(sample) if out["state"] == "recorded" else []
         out.update(name=spec["name"] + "/" + str(n), view=view, uv=sample["uv"], taps=taps, scene_frame=serial)
         reflection_receipts.attach(out, row, flags.get("lumen-reflections"))

@@ -151,6 +151,20 @@ def light(receipt, scene_frame=144):
     return verify.light(shot, spec, dict(name="shop", frame=144), 72)
 
 
+def adaptive_clip():
+    sample = observation()
+    sample["final_gather"].update(restir_receivers=0, restir_fallback=0)
+    sample["counters"].pop("gi_contact", None)
+    passes = sample["submissions"]["passes"]
+    passes["probe_visibility"] = dict(passes["screen_probes"])
+    probes = dict(gi_frame=35, adaptive=dict(requested=True, active=True),
+                  filter=dict(active=False), filter_mode=0,
+                  placements=dict(gi_frame=35, refused=36, children=3))
+    return dict(sim_frame=72, lumen_evidence=still(sample), lumen_denoiser={},
+                lumen=dict(final_gather=dict(owner="screen probes", restir=dict(active=False),
+                                             lite=dict(active=False)), probe_sampling=probes, history=None))
+
+
 class LumenReceipts(unittest.TestCase):
     def test_rebase_requires_cold_capture_then_warm_reuse_across_presented_cells(self):
         import hashlib
@@ -343,6 +357,79 @@ class LumenReceipts(unittest.TestCase):
         row["lumen"]["final_gather"].update(owner="screen probes", restir=dict(active=False))
         with self.assertRaisesRegex(ValueError, "ownership mismatch"):
             verify.clip_observation(row)
+
+    def test_only_same_frame_adaptive_placements_are_attributed(self):
+        row = adaptive_clip()
+        probes = row["lumen"]["probe_sampling"]
+        sample = probes["placements"]
+        # GI attempts are not the successful-trace, clip or scene clock.
+        out = verify.clip_observation(row, adaptive_requested=True)
+        self.assertEqual(out["probes"]["placements"], sample)
+        self.assertEqual(out["probes"]["placement_provenance"]["state"], "current")
+        self.assertEqual(out["tasks"]["P-L16"]["state"], "unmeasured")
+        sample.update(refused=0, children=0)
+        self.assertEqual(verify.clip_observation(row)["probes"]["placements"]["children"], 0)
+        sample["gi_frame"] -= 1
+        delayed = verify.clip_observation(row)["probes"]
+        self.assertIsNone(delayed["placements"])
+        self.assertEqual(delayed["placement_provenance"], dict(state="delayed", source_gi_frame=34))
+        probes["placements"] = None
+        self.assertEqual(verify.clip_observation(row)["probes"]["placement_provenance"]["state"], "pending")
+        probes["adaptive"]["active"] = False
+        self.assertEqual(verify.clip_observation(row)["probes"]["placement_provenance"]["state"], "inactive")
+
+    def test_unstamped_and_survey_placements_are_context_only(self):
+        row = adaptive_clip()
+        probes = row["lumen"]["probe_sampling"]
+        record = editor(observation())
+        record["renderer"]["earth_status"]["rendering"]["lumen"] = dict(probe_sampling=probes)
+        survey = verify.editor(record)["survey_only"]["probe_sampling"]
+        self.assertEqual(survey["placement_provenance"]["state"], "survey_only")
+        self.assertIsNone(survey["placements"])
+        del probes["gi_frame"], probes["placements"]["gi_frame"]
+        for report in [verify.clip_observation(row)["probes"],
+                       verify.editor(record)["survey_only"]["probe_sampling"]]:
+            self.assertIsNone(report["placements"])
+            self.assertEqual(report["placement_provenance"]["state"], "unknown")
+        self.assertEqual(probes["placements"]["children"], 3)
+
+    def test_invalid_adaptive_samples_cannot_claim_a_draw(self):
+        for key, value in (("gi_frame", 36), ("gi_frame", 0), ("gi_frame", True),
+                           ("children", 37), ("children", False), ("refused", -1)):
+            with self.subTest(key=key, value=value):
+                row = adaptive_clip()
+                row["lumen"]["probe_sampling"]["placements"][key] = value
+                self.assertRaises(ValueError, verify.clip_observation, row)
+        for change in (lambda p: p.pop("gi_frame"), lambda p: p["placements"].pop("gi_frame"),
+                       lambda p: p.update(gi_frame=30), lambda p: p.update(gi_frame=None),
+                       lambda p: p["adaptive"].update(active=False),
+                       lambda p: p["adaptive"].update(requested=False),
+                       lambda p: p["filter"].update(active=True)):
+            row = adaptive_clip()
+            change(row["lumen"]["probe_sampling"])
+            self.assertRaises(ValueError, verify.clip_observation, row)
+        row = adaptive_clip()
+        self.assertRaises(ValueError, verify.clip_observation, row, adaptive_requested=False)
+        row["lumen"]["final_gather"]["owner"] = "other"
+        self.assertRaises(ValueError, verify.clip_observation, row)
+        row = adaptive_clip()
+        counters = row["lumen_evidence"]["surface_cache"]["counters"]
+        counters["probe_filter"] = dict(cells=3, shared=2, positive_taps=5, radiance_changed=1)
+        self.assertRaisesRegex(ValueError, "adaptive gather owner", verify.clip_observation, row)
+        del counters["probe_filter"]
+        counters["gi_contact"] = observation()["counters"]["gi_contact"]
+        self.assertRaisesRegex(ValueError, "adaptive gather owner", verify.clip_observation, row)
+
+    def test_adaptive_clock_cannot_repeat_across_new_clip_draws(self):
+        row = adaptive_clip()
+        prior = verify.clip_observation(row)
+        row["sim_frame"] = row["lumen_evidence"]["shot_frame"] = 73
+        row["lumen_evidence"]["draw_submissions"]["shot_frame"] = 73
+        row["lumen_evidence"]["gi_trace"] += 1
+        with self.assertRaisesRegex(ValueError, "GI clock"):
+            verify.clip_observation(row, previous=prior)
+        row["lumen"]["probe_sampling"]["gi_frame"] += 1
+        self.assertIsNone(verify.clip_observation(row, previous=prior)["probes"]["placements"])
 
     def test_clip_comparison_rejects_moving_receivers_and_reports_variance(self):
         def layer(pixel, value, alpha=1.):
