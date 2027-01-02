@@ -19,8 +19,17 @@ COUNTS = (1, 8, 32, 64)
 SAMPLES = ("first", "later-1", "later-2", "later-3")
 
 
+def coordinates(words):
+    # The same GPU location can contain either sign of zero.
+    return tuple(0 if w == 0x80000000 else w for w in words)
+
+
 def point(point_m):
-    return struct.unpack("<3I", struct.pack("<3f", *point_m))
+    return coordinates(struct.unpack("<3I", struct.pack("<3f", *point_m)))
+
+
+def address(lamp):
+    return point(lamp["position"]) + struct.unpack("<I", struct.pack("<f", lamp["range"]))
 
 
 def layouts(plan):
@@ -32,13 +41,19 @@ def layouts(plan):
     spacing = options.get("spacing_m", .25)
     # Nested sets keep each light's id and horizontal offset as the count increases.
     grid = sorted((x*x + z*z, x, z) for x in range(-4, 5) for z in range(-4, 5))[:64]
+    occupied = set()
     for label, (x, y, z) in (("origin", origin), ("translated", target)):
         lights = {}
         for i, (_, dx, dz) in enumerate(grid):
             position = [x + dx*spacing, y, z + dz*spacing]
             series.position(position)
             lights[f"light.{plan['id'][:42]}_s{i:02}"] = dict(plan["lamp"], position=position)
-        require(len({point(l["position"]) for l in lights.values()}) == 64, "Collapsed lamp positions")
+        positions = {point(l["position"]) for l in lights.values()}
+        require(len(positions) == 64, "Collapsed lamp positions")
+        # DI records positions, not editor IDs. A different ID at an old
+        # position cannot establish that the translated grid was submitted.
+        require(occupied.isdisjoint(positions), "Lamp layouts overlap at GPU precision")
+        occupied.update(positions)
         yield label, lights
 
 
@@ -165,15 +180,20 @@ def shadow(row, requested, prior, gaps):
     return True
 
 
-def sources(lamps, row):
+def sources(lamps, row, reserved):
     """Count unique sampled positions. A point absent from the grid may still be drawn."""
-    lookup = {point(v["position"]) + struct.unpack("<I", struct.pack("<f", v["range"])): k
-              for k, v in lamps.items()}
+    lookup = {address(v): k for k, v in lamps.items()}
     matches = {}
     for rank, source in row["light_samples"]["di_clip"]["sources"].items():
         w = source["words"]
-        name = lookup.get((*w[:3], w[7]))
-        if name and w[13] == 2:
+        if w[13] != 2:
+            continue
+        sampled = (*coordinates(w[:3]), w[7])
+        name = lookup.get(sampled)
+        # A previous placement or an unrelated city light at the same
+        # address would make the staged source attribution ambiguous.
+        require(name or sampled not in reserved, "Sampled an inactive staged position")
+        if name:
             require(tuple(w[8:11]) == point([0, -1, 0]), "Unexpected staged point direction")
             matches.setdefault(name, []).append(int(rank))
     unique = {r[0]: key for key, r in matches.items() if len(r) == 1}
@@ -219,6 +239,7 @@ def read(root, requested):
     require(not any(k.startswith("light.") for k in values), "Occupied baseline")
     specs = list(stages(run["resolved_plan"], run["asset"], saved["limit"]))
     require(len(saved["stages"]) == len(specs), "Incomplete count or placement sweep")
+    reserved = {address(v) for _, patch in specs for k, v in patch.items() if k.startswith("light.")}
     missing = [n for n in COUNTS if n > saved["limit"]]
     gaps = {"insufficient_editor_capacity"} if missing else set()
     report, records, vsm, previous = {}, {}, {}, samples[-1]
@@ -251,7 +272,7 @@ def read(root, requested):
                 gaps.add(name + "_receiver_" + counters["reason"])
             elif not counters["receivers"][lane]["visits"]:
                 gaps.add(name + "_receiver_unobserved")
-            ranks, uncertain = sources(lamps, row)
+            ranks, uncertain = sources(lamps, row, reserved)
             found.update(ranks.values())
             ambiguous.update(uncertain)
             di = row["light_samples"]["di_clip"]

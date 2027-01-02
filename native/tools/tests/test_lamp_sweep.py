@@ -16,7 +16,7 @@ from earth_perf import lamp_series as series, lamp_sweep as sweep, light_receipt
 
 
 def plan():
-    return dict(wire.plan(), relative_height=True, sweep=dict(step=2, spacing_m=.25))
+    return dict(wire.plan(), relative_height=True, sweep=dict(step=2, spacing_m=.1))
 
 
 class Editor(wire.Editor):
@@ -104,6 +104,52 @@ class Sweep(unittest.TestCase):
                        dict(step=2, offset_m=[1, 0, 0]), dict(offset_m=[1e-10, 0, 0]), dict(offset_m=[1, 2])):
             with self.subTest(option=option), self.assertRaises(ValueError):
                 series.validate(dict(p, sweep=option))
+
+    def test_layouts_reject_reassigned_positions_at_gpu_precision(self):
+        # The original one-metre move assigned old addresses to different IDs.
+        for option in (dict(step=2), dict(offset_m=[1, 0, 0]),
+                       dict(offset_m=[1.00000001, 0, 0])):
+            with self.subTest(option=option), self.assertRaisesRegex(ValueError, "overlap"):
+                series.validate(dict(plan(), sweep=option))
+
+    def test_portal_move_keeps_all_64_positions_disjoint(self):
+        p = plan()
+        p["sweep"] = dict(step=2)
+        p["lamp"]["position"] = [1833.70833, 2.25, -961.04167]
+        p["steps"][2]["lamp_position"] = [1829.67278, 2.25, -958.86222]
+        series.validate(p)
+        groups = dict(sweep.layouts(series.resolve_height(p, 2)))
+        self.assertEqual(set(groups["origin"]), set(groups["translated"]))
+        self.assertEqual(len({sweep.point(lamp["position"]) for row in groups.values()
+                              for lamp in row.values()}), 128)
+
+    def test_inactive_position_matches_signed_zero_but_not_unrelated_city_sources(self):
+        active = dict(plan()["lamp"], position=[1, 4, 3])
+        former = dict(active, position=[0., 4, 3])
+        reserved = {sweep.address(active), sweep.address(former)}
+        _, samples = wire.lighting(1, True, dict(former, position=[-0., 4, 3]))
+        row = dict(light_samples=samples)
+        lamps = {"light.current": active}
+        with self.assertRaisesRegex(ValueError, "inactive staged position"):
+            sweep.sources(lamps, row, reserved)
+        words = samples["di_clip"]["sources"]["0"]["words"]
+        words[13] = 4
+        self.assertEqual(sweep.sources(lamps, row, reserved), ({}, set()))
+        words[13] = 2
+        words[7] = sweep.address(dict(former, range=6))[-1]
+        self.assertEqual(sweep.sources(lamps, row, reserved), ({}, set()))
+
+    def test_unmoved_sample_cannot_prove_a_new_layout(self):
+        data = self.capture(self.on, True, 8)
+
+        def words(stage):
+            reply = data["stages"][stage]["frames"][1]
+            return reply["rendering"]["lamp_series"]["samples"]["di_clip"]["sources"]["0"]["words"]
+
+        words(3)[:3] = words(2)[:3]
+        (self.on / "lamp-sweep.json").write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "inactive staged position"):
+            sweep.read(self.on, True)
 
     def test_paired_counts_and_temporal_samples_keep_unsampled_lights_unknown(self):
         saved = self.capture(self.on, True)
