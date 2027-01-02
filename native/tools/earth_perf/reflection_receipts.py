@@ -12,6 +12,9 @@ from struct import pack, unpack
 from .light_receipts import LW, count, finite, require
 
 
+SWITCH = "lumen-reflections"
+
+
 def _address(uv, size):
     # Same positive round and f32 product as light_samples::pixel.
     def f32(x):
@@ -121,7 +124,8 @@ def attach(out, row, requested):
     # --still-settle can multiply the published base limit by four.
     taps = [_tap(samples, out["view"]["size"], i, p, history, 4*d["max_frames"])
             for i, p in enumerate(r["patches"])]
-    out["reflection_filter"] = dict(lumen=enabled, camera_history=history, dispatch=trace["after"], taps=taps)
+    out["reflection_filter"] = dict(lumen=enabled, camera_history=history, dispatch=trace["after"],
+                                    lumen_dispatch=mode["after"], taps=taps)
     opaque = [t for t in taps if "reason" not in t]
     reused = sum(t["frames"] > 1 for t in opaque)
     out["tasks"]["P-L19"] = dict(
@@ -146,12 +150,19 @@ def _metrics(rows, runs, side, step):
                        for k in ("input", "temporal", "output")} if total else None
     # Both estimates must use exactly the same adjacent draws. If either
     # input held constant the two hypotheses cannot be distinguished.
-    moving = [(a[side], b[side]) for g in runs for a, b in zip(g, g[1:])
-              if all(x["input"] != y["input"] for x, y in zip(a, b))] if step == 1 else []
-    out["lag_pairs"] = len(moving)
-    out["lag_mae"] = {stage: dict(current=fmean(abs(b[stage]-b["input"]) for a, b in moving),
-                                  previous=fmean(abs(b[stage]-a["input"]) for a, b in moving))
-                      for stage in ("temporal", "output")} if moving else None
+    changed = [(a, b) for g in runs for a, b in zip(g, g[1:])
+               if all(x["input"] != y["input"] for x, y in zip(a, b))] if step == 1 else []
+    # A changed input right after a reset says nothing about history lag.
+    histories = [(a, b) for a, b in changed if all(t["frames"] > 1 for t in b)]
+
+    def lag(pairs):
+        moving = [(a[side], b[side]) for a, b in pairs]
+        return {stage: dict(current=fmean(abs(b[stage]-b["input"]) for a, b in moving),
+                            previous=fmean(abs(b[stage]-a["input"]) for a, b in moving))
+                for stage in ("temporal", "output")} if moving else None
+
+    out.update(lag_pairs=len(changed), lag_mae=lag(changed),
+               lag_with_both_histories=len(histories), history_lag_mae=lag(histories))
     return out
 
 
@@ -171,7 +182,7 @@ def _response(t):
 
 def compare(series, reference, switch):
     """Pair by simulation draw and receiver. A missing frame breaks all runs."""
-    if switch != "lumen-reflections":
+    if switch != SWITCH:
         return dict(state="unmeasured", reason="Different clip switch")
     require(len(series) == len(reference) >= 2, "Reflection clip lengths")
     step = series[1]["frame"] - series[0]["frame"]
@@ -182,11 +193,14 @@ def compare(series, reference, switch):
     current = {}
     resets, transitions, gaps, reveals = [], [], [], []
     previous = previous_pair = None
+    fixed = all(_pose(a) == _pose(series[0]) for a in series)
     order = None
     for a, b in zip(series, reference):
         frame = a["frame"]
         require(a["view"] == b["view"] and a["uv"] == b["uv"] == series[0]["uv"]
-                and frame == b["frame"] and (not previous or frame == previous["frame"] + step),
+                and a["scene_frame"] == b["scene_frame"]
+                and frame == b["frame"] and (not previous or frame == previous["frame"] + step
+                                             and a["scene_frame"] == previous["scene_frame"] + step),
                 "Unmatched reflection clip frame")
         left, right = a.get("reflection_filter"), b.get("reflection_filter")
         if not left or not right or left["lumen"] == right["lumen"]:
@@ -200,8 +214,11 @@ def compare(series, reference, switch):
         order = left["lumen"]
         on, off = (left, right) if order else (right, left)
         require(len(on["taps"]) == len(off["taps"]) == len(a["uv"]), "Missing paired reflection")
+        if step == 1:
+            require(on["dispatch"] == off["dispatch"], "Unmatched reflection dispatch clocks")
         if previous_pair:
             deltas = [new["dispatch"]-old["dispatch"] for new, old in zip((on, off), previous_pair)]
+            deltas.append(on["lumen_dispatch"] - previous_pair[0]["lumen_dispatch"])
             require(all(0 < n <= step for n in deltas), "Stale or repeated reflection dispatch")
             if min(deltas) < step:
                 gaps.append(frame)
@@ -222,10 +239,18 @@ def compare(series, reference, switch):
             if x.get("disoccluded") or y.get("disoccluded"):
                 # Even a static camera can reveal a moving foreground.
                 # No variance or lag pair should span that boundary.
-                current.pop(i, None)
+                prior = current.pop(i, None)
                 if x.get("disoccluded") and y.get("disoccluded"):
-                    reveals.append(dict(frame=frame, tap=i, band=band, roughness=x["roughness"],
-                                        lumen=_response(x), native=_response(y)))
+                    event = dict(frame=frame, tap=i, pixel=x["pixel"], band=band, roughness=x["roughness"],
+                                 depth=x["depth"], lumen=_response(x), native=_response(y))
+                    # Only the previous *paired* tap can establish that the
+                    # foreground left this screen position on a fixed camera.
+                    if fixed and step == 1 and prior:
+                        old = prior[-1][0]
+                        if x["depth"] - old["depth"] > .03*x["depth"] + .1:
+                            event["foreground"] = dict(frame=frame-1, depth=old["depth"], band=old["band"],
+                                                       receiver_class=old["normal"][3])
+                    reveals.append(event)
             if i in current:
                 old = current[i][-1][0]
                 same_pose = _pose(a) == _pose(previous)
@@ -263,7 +288,7 @@ def compare(series, reference, switch):
     total = sum(map(len, rows.values()))
     return dict(
         state="observed" if total else "unmeasured", paired=total, rejected=dict(rejected),
-        stride=step, camera_resets=resets, dispatch_gaps=gaps, transitions=transitions, bands=bands,
+        stride=step, fixed_camera=fixed, camera_resets=resets, dispatch_gaps=gaps, transitions=transitions, bands=bands,
         disocclusions=reveals,
         scope="Linear luminance at paired opaque reflection texels. Repeated pose, normal, finish "
               "and depth within 0.1% are surface proxies. Variance includes motion and changing light. "
@@ -272,3 +297,63 @@ def compare(series, reference, switch):
               "candidates only. Disocclusions require four valid nearer depths rejected in both "
               "reprojections. This omits partial edges and untraced donors. Neither control nor "
               "instantaneous input is truth.")
+
+
+def capture(identity, spec, doc):
+    """Pair the actual native view with the frozen crossing request."""
+    line = doc["command_line"]
+    require(sum(line.count(prefix + SWITCH) for prefix in ("--", "--no-")) == 1,
+            "Ambiguous reflection control")
+    if doc.get("settle_at_start", {}).get("settled") is not True:
+        identity.setdefault("unsettled", set()).add(spec["name"])
+    walk = spec.get("dog_walk")
+    if walk is not None:
+        speed = walk.get("speed", 1.1)
+        require(_vector(walk["from"], 2) and _vector(walk["to"], 2) and finite(speed),
+                "Invalid crossing request")
+        if speed > 0 and walk["from"] != walk["to"]:
+            identity.setdefault("crossings", set()).add(spec["name"])
+
+
+def summary(comparisons, identity):
+    """Demand history measurements across the paired clips, never a dispatch alone."""
+    bands = {k: dict(paired=0, stationary=[], disocclusions=0, crossings=0)
+             for k in ("mirror", "glossy", "rough")}
+    gaps = []
+    crossings = []
+    for row in comparisons:
+        name = row["name"]
+        result = row["reflection_filter"]
+        require(row["switch"] == SWITCH, "Wrong reflection comparison")
+        if name in identity.get("unsettled", ()):
+            gaps.append(f"{name}: unsettled start")
+        if result["stride"] != 1 or result["dispatch_gaps"]:
+            gaps.append(f"{name}: nonconsecutive draws")
+        for reason in ("no_diagnostics", "no_opposite_mode"):
+            if result["rejected"].get(reason):
+                gaps.append(f"{name}: {reason}")
+        for key, band in result["bands"].items():
+            total = bands[key]
+            total["paired"] += band["paired"]
+            tags = band["reprojection"]
+            total["disocclusions"] += tags["both_disoccluded"]
+            if tags["tagged"] != band["paired"]:
+                gaps.append(f"{name}: missing {key} disocclusion data")
+            if band["lumen"]["lag_with_both_histories"]:
+                total["stationary"].append(name)
+        if name in identity.get("crossings", ()):
+            for event in result["disocclusions"]:
+                if "foreground" in event:
+                    bands[event["band"]]["crossings"] += 1
+                    crossings.append(dict(clip=name, **event))
+    for key in ("glossy", "rough"):
+        if not bands[key]["stationary"]:
+            gaps.append(f"{key}: missing stationary variance and changing adjacent inputs with history")
+    if not crossings:
+        gaps.append("No paired foreground departure during a fixed-camera crossing")
+    return dict(paired=True, state="unmeasured" if gaps else "measured", gaps=gaps,
+                exe_sha256=identity["exe_sha256"], bands=bands, crossings=crossings,
+                scope="Variance and lag are per-clip, by receiver roughness. Mirrors have no temporal averaging. "
+                      "Crossings require a nearer matched receiver one draw earlier and four rejected nearer "
+                      "depths on both sides. A scripted walk does not identify the occluder. Missing events "
+                      "in a band do not establish behavior there.")

@@ -1,12 +1,17 @@
 """The native filter compares exact receiver addresses and two different inputs."""
+from contextlib import redirect_stdout
+from copy import deepcopy
+import hashlib
+import io
 import json
+import tempfile
 from pathlib import Path
 import sys
 import unittest
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
-from earth_perf import reflection_receipts as check
+from earth_perf import lumen_receipts as lumen, reflection_receipts as check
 
 SWITCH = "lumen-reflections"
 
@@ -42,6 +47,138 @@ def attach(row, requested=None):
 def clip(enabled, step=1):
     return [attach(sample(enabled, frame=i*step, value=v, temporal=.5 if enabled else v), enabled)
             for i, v in enumerate((0., 1., 0., 1.))]
+
+
+def gameplay(folder, enabled):
+    """One stationary scripted crossing, in the native clip format."""
+    if __package__:
+        from .test_lumen_receipts import paired_gi_clip
+    else:
+        from test_lumen_receipts import paired_gi_clip
+    doc = paired_gi_clip(folder, SWITCH, enabled)
+    path = folder / "capture/clip.json"
+    spec, = json.loads(path.read_bytes())
+    del spec["hour_end"]
+    spec.update(seconds=.1, fps=60, dog_walk={"speed": 1., "from": [0, -1], "to": [1, -1]})
+    spec["keys"][1] = dict(spec["keys"][0], t=.1)
+    path.write_text(json.dumps([spec]))
+    meta = json.loads((folder / "inputs.json").read_bytes())
+    meta["camera"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    meta["args"].append("--rt-reflect")
+    (folder / "inputs.json").write_text(json.dumps(meta))
+    doc["command_line"].insert(-2, "--rt-reflect")
+    doc["sequence"].update(keys=spec["keys"], seconds=.1, written_fps=60, written_frames=7)
+    first = doc["frames"][0]
+    doc.update(sun_clock="fixed", settle_at_start=dict(settled=True), frames=[])
+    for n in range(7):
+        row = deepcopy(first)
+        row.update(sim_frame=n, frame=n, file=f"road/{n:04}.png", t_s=n/60, sun_sim_time_s=n/60)
+        (folder / row["file"]).write_bytes((folder / first["file"]).read_bytes())
+        source = sample(enabled, n, rough=.25 if n < 3 else .5, depth=2. if n < 3 else 8.,
+                        frames=1. if n == 3 else 2., value=float(n % 2), temporal=1. if n == 3 else .5)
+        s = source["light_samples"]
+        p = s["reflection_filter"]["patches"][0]
+        p.update(pixel=[0, 0], receiver_pixel=[0, 0], disoccluded=n == 3)
+        for layer in s["layers"].values():
+            layer["size"] = [1, 1]
+            layer["patches"][0]["pixel"] = [0, 0]
+        for k in ("gi_depth", "gi_irradiance"):
+            s["layers"][k] = row["light_samples"]["layers"][k]
+        row.update(light_samples=s, lumen_denoiser=source["lumen_denoiser"])
+        evidence = row["lumen_evidence"]
+        evidence.update(shot_frame=n, gi_trace=n+31)
+        evidence["surface_cache"]["frames"] = n+31
+        draw = evidence["draw_submissions"]
+        draw["shot_frame"] = n
+        for route in draw["passes"].values():
+            if route["status"] == "submitted":
+                route.update(before=n+30, after=n+31)
+        traced = dict(draw["passes"]["screen_probes"], before=n+1, after=n+2)
+        draw["passes"]["rt_reflection_trace"] = traced
+        draw["passes"]["reflections"] = traced if enabled else dict(
+            draw["passes"]["reflections"], before=0, after=0, delta=0)
+        doc["frames"].append(row)
+    (folder / "road.json").write_text(json.dumps(doc))
+    return doc
+
+
+class GameplayComparison(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.on, self.off = (Path(tmp.name) / name for name in ("on", "off"))
+        self.filtered = gameplay(self.on, True)
+        self.control = gameplay(self.off, False)
+
+    def gate(self, status, *, paired=True, reverse=False):
+        a, b = (self.off, self.on) if reverse else (self.on, self.off)
+        args = [str(a), "--require", "P-L19"]
+        if paired:
+            args.extend(["--against", str(b)])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(lumen.main(args), status)
+        return json.loads(output.getvalue()).get("reflection_pair")
+
+    def test_requires_both_histories_and_real_reveal(self):
+        self.assertIsNone(self.gate(1, paired=False))
+        report = self.gate(0)
+        self.assertEqual(report, self.gate(0, reverse=True))
+        self.assertEqual(report["bands"]["glossy"]["stationary"], ["road"])
+        self.assertEqual(report["bands"]["rough"]["stationary"], ["road"])
+        self.assertEqual(report["bands"]["rough"]["crossings"], 1)
+        event, = report["crossings"]
+        self.assertEqual((event["frame"], event["foreground"]["frame"]), (3, 2))
+        self.assertEqual((event["depth"], event["foreground"]["depth"]), (8., 2.))
+        for row in self.control["frames"][:3]:
+            p = row["light_samples"]["reflection_filter"]["patches"][0]
+            p.update(frames=1., temporal=p["input"])
+        (self.off / "road.json").write_text(json.dumps(self.control))
+        self.assertEqual(self.gate(1)["bands"]["glossy"]["stationary"], [])
+
+    def test_missing_settle_tags_or_foreground_do_not_establish_a_crossing(self):
+        for field in ("unsettled", "untagged", "one_sided", "no_departure", "missing"):
+            with self.subTest(field=field):
+                for root, original in ((self.off, self.control), (self.on, self.filtered)):
+                    doc = deepcopy(original)
+                    samples = doc["frames"][3]["light_samples"]
+                    tap = samples["reflection_filter"]["patches"][0]
+                    if field == "unsettled":
+                        doc["settle_at_start"]["settled"] = False
+                    if field == "untagged":
+                        del tap["disoccluded"]
+                    if field == "one_sided" and root == self.off:
+                        tap["disoccluded"] = False
+                    if field == "no_departure":
+                        samples["layers"]["ray_depth"]["patches"][0]["rgba"][0] = 2.
+                    if field == "missing":
+                        del samples["reflection_filter"]
+                    (root / "road.json").write_text(json.dumps(doc))
+                self.assertTrue(self.gate(1)["gaps"])
+
+    def test_release_switch_or_dispatch_drift_invalidates_the_pair(self):
+        for field in ("release", "switch", "dispatch", "scene", "duplicate"):
+            doc = deepcopy(self.control)
+            if field == "release":
+                doc["build"]["exe_sha256"] = "c"*64
+            if field == "switch":
+                doc["command_line"].insert(-2, "--rt-refine")
+            if field == "duplicate":
+                doc["command_line"].insert(-2, "--no-" + SWITCH)
+                path = self.off / "inputs.json"
+                meta = json.loads(path.read_bytes())
+                meta["args"].append("--no-" + SWITCH)
+                path.write_text(json.dumps(meta))
+            for row in doc["frames"]:
+                if field == "dispatch":
+                    trace = row["lumen_evidence"]["draw_submissions"]["passes"]["rt_reflection_trace"]
+                    trace.update(before=trace["before"]+1, after=trace["after"]+1)
+                if field == "scene":
+                    row["light_samples"]["frame"] += 1
+                    row["light_samples"]["reflection_filter"]["frame"] += 1
+            (self.off / "road.json").write_text(json.dumps(doc))
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                lumen.verify(self.on, self.off)
 
 
 class ReflectionReceipts(unittest.TestCase):
@@ -133,6 +270,26 @@ class ReflectionReceipts(unittest.TestCase):
         self.assertEqual(report["disocclusions"], [])
         self.assertEqual(report["bands"]["glossy"]["reprojection"]["disagreement"], 1)
 
+    def test_crossing_needs_stationary_camera_and_prior_matched_receiver(self):
+        a, b = clip(True), clip(False)
+        for enabled, series in ((True, a), (False, b)):
+            row = sample(enabled, 2, depth=10., frames=1., temporal=1.)
+            row["light_samples"]["reflection_filter"]["patches"][0]["disoccluded"] = True
+            series[2] = attach(row)
+
+        def foreground():
+            event, = check.compare(a, b, SWITCH)["disocclusions"]
+            return event.get("foreground")
+
+        self.assertEqual(foreground()["depth"], 4.)
+        for side in (a, b):
+            side[1]["view"]["camera"][0] = 1.
+        self.assertIsNone(foreground())
+        for side in (a, b):
+            side[1]["view"]["camera"][0] = 0.
+        b[1]["reflection_filter"]["taps"][0]["depth"] = 2.
+        self.assertIsNone(foreground())
+
     def test_invalid_disocclusion_cannot_count_as_a_reveal(self):
         for opts in [dict(camera=False), dict(frames=2.), dict(temporal=.25),
                      dict(rough=.03), dict(depth=-1.)]:
@@ -158,6 +315,7 @@ class ReflectionReceipts(unittest.TestCase):
         self.assertEqual(glossy["lumen"]["variance"]["temporal"], 0.)
         self.assertAlmostEqual(glossy["native"]["variance"]["temporal"], .25)
         self.assertEqual(glossy["lumen"]["lag_pairs"], 3)
+        self.assertEqual(glossy["lumen"]["history_lag_mae"], glossy["lumen"]["lag_mae"])
         self.assertAlmostEqual(glossy["native"]["lag_mae"]["temporal"]["previous"], 1.)
         self.assertEqual(glossy["native"]["lag_mae"]["temporal"]["current"], 0.)
         self.assertIsNone(check.compare(clip(True, 6), clip(False, 6), SWITCH)

@@ -14,6 +14,7 @@ For fixed native path captures use REF --against CONTROL --require P-L21.
 Add --earlier LOW MID to compare three increasing reference accumulations.
 For matched surface registration use CARDS --against DIRECT --require P-L08.
 For two closed panes use GLASS --against NO_REPROJECTION --require P-L18.
+For reflection history use FILTERED --against NATIVE --require P-L19.
 Single reports retain the ordered-depth survey, including earlier releases.
 For the page lifecycle across edits, motion or regional cuts use
 python3 -m tools.earth_perf.card_receipts CARDS --against DIRECT.
@@ -1108,16 +1109,18 @@ def check_grid(uv, grid):
 
 
 def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity=None, card_identity=None,
-                gi_identity=None, probe_identity=None, probe_role=None):
+                gi_identity=None, probe_identity=None, probe_role=None, reflection_identity=None):
     from .light_receipts import clip_frame, clip_sequence, flag
     from . import reflection_receipts, radiosity_receipts
     doc = read(folder / (spec["name"] + ".json"))
     step = clip_sequence(spec, doc, commit, vsm)
-    paired_identity = next((x for x in (contact_identity, card_identity, gi_identity, probe_identity)
+    paired_identity = next((x for x in (contact_identity, card_identity, gi_identity, probe_identity, reflection_identity)
                             if x is not None), None)
     if paired_identity is not None:
         from . import contact_pixels, sun_reuse
         line = sun_reuse.clip_command(folder, doc, commit, paired_identity)
+        if reflection_identity is not None:
+            reflection_receipts.capture(reflection_identity, spec, doc)
         if card_identity is not None and card_identity["switch"] == radiosity_receipts.DIRECT:
             # Only the authenticated settings value varies. Each frozen path
             # was checked against its own output directory by clip_command.
@@ -1202,12 +1205,14 @@ def clip_report(folder, against):
 
     specs, commit, vsm, flags, common = plan(folder)
     comparisons = []
-    contact_identity = card_identity = gi_identity = None
+    contact_identity = card_identity = gi_identity = reflection_identity = None
     if against is not None:
         other, base, ref_vsm, control, ref_common = plan(against)
         check((other, base, ref_vsm, ref_common) == (specs, commit, vsm, common), "Unmatched clip inputs")
         changes = [k for k in flags if flags[k] != control.get(k)]
         check(set(control) == set(flags) and len(changes) == 1, "Change one explicit lighting switch")
+        if changes[0] == reflection_receipts.SWITCH:
+            reflection_identity = {}
         if changes[0] in PAIRED_GI:
             gi_identity = dict(switch=changes[0])
         if changes[0] in radiosity_receipts.CONTROLS:
@@ -1220,14 +1225,15 @@ def clip_report(folder, against):
     observations = []
     scrolling = {}
     grid = common[2]
-    identities = dict(contact_identity=contact_identity, card_identity=card_identity, gi_identity=gi_identity)
+    identities = dict(contact_identity=contact_identity, card_identity=card_identity, gi_identity=gi_identity,
+                      reflection_identity=reflection_identity)
     for spec in specs:
         series = clip_series(folder, spec, commit, vsm, flags, grid, **identities)
         observations.extend(series)
         scrolling[spec["name"]] = radiance_scroll(series)
         if against is not None:
             reference = clip_series(against, spec, commit, vsm, control, grid, **identities)
-            if any(x is not None for x in identities.values()) and any(
+            if any(x is not None for x in (contact_identity, card_identity, gi_identity)) and any(
                     not s["taps"] for s in series + reference):
                 result = dict(scope="Missing matched GI taps", gi=None)
             else:
@@ -1250,6 +1256,8 @@ def clip_report(folder, against):
             comparisons.append(dict(name=spec["name"], switch=changes[0], enabled=flags[changes[0]], **result))
     report = dict(mode="clip", commit=commit, observations=observations, comparison=comparisons,
                   radiance_scrolls=scrolling)
+    if reflection_identity is not None:
+        report["reflection_pair"] = reflection_receipts.summary(comparisons, reflection_identity)
     if gi_identity is not None:
         switch = gi_identity["switch"]
         report["gather_pair" if switch == GATHER else "radiance_pair"] = gi_summary(comparisons, switch)
@@ -1482,7 +1490,7 @@ def main(argv=None):
     parser.add_argument("--probe-arms", type=Path, nargs=2, metavar=("SPATIAL", "GUIDED"),
                         help="Add spatial-only and guided-only controls to ADAPTIVE --against FIXED")
     parser.add_argument("--require", choices=TASKS, action="append", default=[],
-                        help="Require each draw. P-L07, P-L09, P-L11, P-L12, P-L13 and P-L15 need their matched clip pair, "
+                        help="Require each draw. P-L07, P-L09, P-L11, P-L12, P-L13, P-L15 and P-L19 need their matched clip pair, "
                              "P-L16 needs all four probe arms, P-L18 paired closed slabs "
                              "and P-L08 class coverage across paired poses")
     args = parser.parse_args(argv)
@@ -1510,7 +1518,7 @@ def main(argv=None):
                 return 0
         for task, field in (("P-L07", "multiview_pair"), ("P-L08", "surface_classes"), ("P-L09", "card_direct_pair"),
                             ("P-L11", "lite_pair"), ("P-L16", "probe_pair"),
-                            ("P-L12", "gather_pair"), ("P-L13", "radiance_pair")):
+                            ("P-L12", "gather_pair"), ("P-L13", "radiance_pair"), ("P-L19", "reflection_pair")):
             if task in required:
                 summary = report.get(field, {})
                 if summary.get("paired") is not True or summary.get("state") != "measured":
