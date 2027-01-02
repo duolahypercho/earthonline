@@ -24,6 +24,11 @@ fn supported(m: &GpuMaterial) -> bool {
         && Some(m.rough_flatten) == detail_surface_tag(Some("park-bridge-cobble"), None)
 }
 
+/// Both possible output bindings of the projected chart cook.
+pub(crate) fn source_binding(m: &GpuMaterial) -> bool {
+    matches!(m.layer, -1 | GEOMETRIC_HEIGHT) && supported(m)
+}
+
 pub(crate) fn owns(m: &GpuMaterial) -> bool {
     m.layer == GEOMETRIC_HEIGHT && supported(m)
 }

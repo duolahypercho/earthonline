@@ -5,7 +5,7 @@ use crate::{
     scene::ObjectKind,
 };
 use bytemuck::Zeroable;
-use wgpu::BufferUsages as Usage;
+use wgpu::{Buffer, BufferUsages as Usage};
 
 const WINDOWS: [(f32, f32); 6] = [
     (-6., -4.),
@@ -106,6 +106,35 @@ fn nanite_aux_views_exclude_old_frame_and_count_only_the_drawn_face() {
         read,
     );
     assert_eq!(observations.report(14, 0)["probe"]["within_bounds"], false);
+}
+
+fn projected_materials() -> Vec<crate::authored::GpuMaterial> {
+    let mut materials = vec![crate::authored::GpuMaterial::vertex_colour(); 130];
+    materials[31].rough_flatten =
+        crate::landmarks::detail_surface_tag(Some("park-bridge-cobble"), None).unwrap();
+    materials[129] = materials[31];
+    materials[129].layer = crate::park_pbr4k::GEOMETRIC_HEIGHT;
+    materials
+}
+
+#[test]
+fn nanite_aux_views_clip_projected_bindings_preserve_bank_and_static_offsets() {
+    let materials = projected_materials();
+    let original = vec![[1, 1, 4, 2], [2, 3, 12, 9], [1; 4], [2; 4], [3; 4], [4; 4]];
+    let mut rows = original.clone();
+    source::mark_projected(&mut rows, &materials, 8);
+    assert_eq!(
+        rows, original,
+        "a tight binding must retain the original table"
+    );
+    source::mark_projected(&mut rows, &materials, 9);
+    assert_eq!(rows[0], [1, 5, 7, 2]);
+    assert_eq!(rows[1..4], original[1..4]);
+    assert_eq!(
+        rows[4..7],
+        [[130, 0, 0, 0], [1u32 << 31, 0, 0, 0], [2, 0, 0, 0]]
+    );
+    assert_eq!(rows[7..], original[4..]);
 }
 
 #[test]
@@ -235,7 +264,7 @@ fn compare_views(streamed: bool, capture: source::Capture) {
                 .into(),
         ),
     });
-    let run = |entry: &str, params: Vec<u32>| {
+    let dispatch = |entry: &str, params: Vec<u32>, objects: &Buffer, leaves: &Buffer| {
         let sun = entry == "shadow_cull";
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
@@ -252,10 +281,10 @@ fn compare_views(streamed: bool, capture: source::Capture) {
         let counters = init(&vec![0; extent as usize], Usage::STORAGE | Usage::COPY_SRC);
         let mut bindings = vec![
             (0, &uniform),
-            (1, &objects),
+            (1, objects),
             (2, &groups),
             (4, &counters),
-            (6, &leaves),
+            (6, leaves),
         ];
         if entry != "probe_count" {
             bindings.push((3, &draws));
@@ -292,6 +321,53 @@ fn compare_views(streamed: bool, capture: source::Capture) {
         ctx.queue.submit([enc.finish()]);
         bytemuck::pod_collect_to_vec::<u8, u32>(&crate::read_mapped(&ctx, &read).unwrap())
     };
+
+    let run = |entry: &str, params| dispatch(entry, params, &objects, &leaves);
+    if capture.0 && !streamed {
+        // One shared geometric cell, one unsliced original, and a material
+        // outside the projected family. The same cull emits all three.
+        let materials = projected_materials();
+        let cells = [129, 31, 32].map(|material| GpuObject {
+            kind: ObjectKind::Landmark as u32,
+            material,
+            ..object
+        });
+        let table =
+            table_with_sources(d, &mesh, &cells, true, Some(&materials), |_, _, _| {}).unwrap();
+        let draws = init(bytemuck::cast_slice(&cells), Usage::STORAGE);
+        for (window, kept) in [(0, 3u32), (3, 9)] {
+            let mut params = vec![0; 132];
+            params[..24].copy_from_slice(&planes[24 * window..24 * (window + 1)]);
+            params[76..79].copy_from_slice(&[3, 1, 1]);
+            let out = dispatch("shadow_cull", params, &draws, &table);
+            let data = source::read(42, true, 0, 3, |lane| out[16 + lane]);
+            assert_eq!(data["valid"], true, "{data}");
+            assert_eq!(data["commands"], 3);
+            assert_eq!(out[22], u32::from(kept < 9));
+            let projected = &data["projected"];
+            let rows = projected["spans"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["object"], 1);
+            assert_eq!(rows[0]["leaves"], 0);
+            assert_eq!(rows[0]["count"], 9);
+            assert_eq!(rows[1], data["spans"][0]);
+            assert_eq!(rows[1]["leaves"], 3);
+            assert_eq!(rows[1]["count"], kept);
+            for row in rows {
+                let slot = row["slot"].as_u64().unwrap() as usize;
+                let command = &out[5 * slot..][..5];
+                assert_eq!(row["object"], command[4]);
+                assert_eq!(row["material"], cells[command[4] as usize].material);
+                assert_eq!(row["first"], command[2]);
+                assert_eq!(row["count"], command[0]);
+                assert_eq!(row["base_vertex"], command[3] as i32);
+            }
+            assert_eq!(
+                source::read(42, true, 0, 2, |lane| out[16 + lane])["valid"],
+                false
+            );
+        }
+    }
 
     // Unculled camera source. Each disconnected triangle has one vertex at
     // either side of the interval, so clipping is exact, including contact.

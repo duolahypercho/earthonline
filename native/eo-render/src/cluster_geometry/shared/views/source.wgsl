@@ -30,13 +30,34 @@ fn observe_source(view: u32, plane: u32, slot: u32, id: u32, original: vec2u, se
         if (leaves != 0u) {
             bin = select(1u, 2u, selected.y == original.y);
         } else {
-            if ((o.kind & 255u) != SOURCE_MODEL) { return; }
-            bin = 3u;
+            bin = select(4u, 3u, (o.kind & 255u) == SOURCE_MODEL);
         }
     }
-    let n = atomicAdd(&counters[base + bin], 1u);
-    if (n >= select(SOURCE_LIMIT, SOURCE_ORDINARY, bin == 3u)) { return; }
-    let start = base + 28u + (bin * SOURCE_LIMIT + n) * SOURCE_ROW;
+    var start = 0u;
+    if (bin < 4u) {
+        let n = atomicAdd(&counters[base + bin], 1u);
+        if (n < select(SOURCE_LIMIT, SOURCE_ORDINARY, bin == 3u)) {
+            start = base + 28u + (bin * SOURCE_LIMIT + n) * SOURCE_ROW;
+        }
+    }
+    // The mask covers both geometric and original projected material rows.
+    // Reuse a captured static row. Only a new sample needs the inline payload.
+    let marker = layout_info.y;
+    if (SOURCE_SUN && marker > 1u && bank_plus_one == 0u && o.copy == 0u &&
+        o.kind == SOURCE_LANDMARK && o.material < view_leaves[marker - 1u].x) {
+        let bits = view_leaves[marker + o.material / 128u][o.material / 32u % 4u];
+        if ((bits & (1u << (o.material % 32u))) != 0u) {
+            let category = select(select(1u, 2u, selected.y < original.y), 0u, leaves == 0u);
+            let pin = base + SOURCE_PINS;
+            let n = atomicAdd(&counters[pin + category], 1u);
+            if (n < SOURCE_PIN_LIMIT) {
+                let at = pin + 4u + (category * SOURCE_PIN_LIMIT + n) * (SOURCE_ROW + 1u);
+                atomicStore(&counters[at], start);
+                if (start == 0u) { start = at + 1u; }
+            }
+        }
+    }
+    if (start == 0u) { return; }
     atomicStore(&counters[start], slot);
     atomicStore(&counters[start + 1u], id);
     atomicStore(&counters[start + 2u], o.kind);

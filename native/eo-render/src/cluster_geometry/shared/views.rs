@@ -108,11 +108,23 @@ fn pack<'a>(
     (total * 3 == count as usize).then_some(size)
 }
 
+#[cfg(test)]
 pub(crate) fn table(
     d: &wgpu::Device,
     mesh: &Cooked,
     objects: &[GpuObject],
     bounded: bool,
+    export: impl FnMut(usize, &GpuObject, &[Leaf<'_>]),
+) -> Option<wgpu::Buffer> {
+    table_with_sources(d, mesh, objects, bounded, None, export)
+}
+
+pub(crate) fn table_with_sources(
+    d: &wgpu::Device,
+    mesh: &Cooked,
+    objects: &[GpuObject],
+    bounded: bool,
+    materials: Option<&[crate::authored::GpuMaterial]>,
     export: impl FnMut(usize, &GpuObject, &[Leaf<'_>]),
 ) -> Option<wgpu::Buffer> {
     let limits = d.limits();
@@ -166,6 +178,11 @@ pub(crate) fn table(
     // Only the bounded path returns the spare words of both counter
     // buffers. Without a reader the shaders need no extra atomics.
     rows[0][1] = u32::from(bounded);
+    if bounded && let Some(materials) = materials {
+        // The source marker is optional. It cannot displace a static range or a bank.
+        let max_bytes = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size as u64);
+        source::mark_projected(&mut rows, materials, max_bytes / 16);
+    }
     let bytes = bytemuck::cast_slice(&rows);
     if bytes.len() as u64
         > limits

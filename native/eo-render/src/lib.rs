@@ -2133,9 +2133,11 @@ impl Renderer {
         let ray_models = rt_live.then(rt_scene::traced_model_ranges);
         let mut ray_sources = (rt_live && clusters.as_ref().is_some_and(|m| m.page_report.nanite_lod))
             .then(rt_scene::nanite::Sources::default);
+        let source_clip = capture_secondary && ctx.bounded_draws && model_lods.is_none();
         let cluster_views = clusters.as_ref().and_then(|mesh| {
             let mut seen = Vec::new();
-            cluster_geometry::shared::views::table(d, mesh, init.objects, ctx.bounded_draws, |id, object, leaves| {
+            let materials = source_clip.then_some(init.materials);
+            cluster_geometry::shared::views::table_with_sources(d, mesh, init.objects, ctx.bounded_draws, materials, |id, object, leaves| {
                 if let (Some(rays), Some(models)) = (&mut ray_sources, &ray_models) {
                     // Only a fully covered range overrides the ordinary ray source.
                     let _ = rays.add(id, object, leaves, init.indices, models, &mut seen);
@@ -2410,8 +2412,7 @@ impl Renderer {
         let authored_groups = init.groups.iter().take_while(|g| g.kind == 0).count() as u32;
         let facade_gpu = facade::FacadeGpu::new(d, &ctx.queue, groups.len() as u32, authored_groups);
         // the light rig, sky, shadows and post (bind group 1 of the city pipelines).
-        let capture = SourceCapture(capture_secondary && ctx.bounded_draws
-            && cluster_views.is_some() && model_lods.is_none());
+        let capture = SourceCapture(source_clip && cluster_views.is_some());
         let mut look_gpu = look::LookGpu::new_with_views(
             d,
             look::LookInit {
