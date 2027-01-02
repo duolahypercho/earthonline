@@ -488,13 +488,8 @@ fn source_practical_gpu() {
     check_practicals(true);
 }
 
-fn check_practicals(rt_interior_emitters: bool) {
-    use eo_render::shop_lights::{GpuShopLight, INTERIOR_SHADOW_FLAG, INTERIOR_TUBE_Y_KIND, INTERIOR_TUBE_Z_KIND};
-    use rt_scene::{RtInteriorBox, RtInteriorLight};
-    use std::f32::consts::PI;
-
-    let Some(ctx) = ray_context() else { return };
-    let features = ShaderFeatures {
+fn practical_features(rt_interior_emitters: bool) -> ShaderFeatures {
+    ShaderFeatures {
         dynamic_lighting: true,
         radiance_cache: true,
         rt_reflect: true,
@@ -507,15 +502,11 @@ fn check_practicals(rt_interior_emitters: bool) {
         rt_interior_emitters,
         source_lighting: true,
         ..ShaderFeatures::NONE
-    };
-    with_shader_features(features, || {
-        let (r, panel, _) = chamber(&ctx, false);
-        r.look.set_time_of_day(0.0);
-        let scene = r.rt_scene().expect("inline ray scene");
-        let (targets, out) = frame_targets(&ctx);
-        let cam = Camera::new(Vec3::new(0.0, 2.5, 0.0), PI, 0.0, W as f32 / H as f32);
+    }
+}
 
-        const PROBE: &str = r#"
+fn practical_probe(features: ShaderFeatures) -> String {
+    const PROBE: &str = r#"
 @group(1) @binding(0) var<storage, read_write> result: array<vec4f, 11>;
 @compute @workgroup_size(1)
 fn read_practical() {
@@ -538,7 +529,7 @@ fn read_practical() {
     result[1] = vec4f(h.n, rt_water.lights.x);
     result[2] = vec4f(li.intensity, li.range, f32(li.kind), f32(count));
     result[3] = vec4f(diffuse, rt_interior_k());
-    result[4] = vec4f(metal, rt_int.light_scale.w);
+    result[4] = vec4f(metal, rt_int.params.light_scale.w);
     result[5] = direct;
     result[6] = vec4f(spec, rt_in_interior_lights(p));
     result[7] = vec4f(li.pos, select(0., 1., h.hit));
@@ -567,9 +558,41 @@ fn read_floor() {
         let bounce = rt_hit_light_ex(h, o, d, 0., 60., 0., false);
         result[i * 3u + 2u] = vec4f(bounce, rt_in_interior_lights(p));
     }
-    result[6] = vec4f(f32(rt_local_count[0]), rt_int.light_scale.w, rt_interior_k(), rt_water.lights.x);
+    result[6] = vec4f(f32(rt_local_count[0]), rt_int.params.light_scale.w, rt_interior_k(), rt_water.lights.x);
 }
 "#;
+    with_shader_features(features, || rt_scene::module_source(PROBE))
+}
+
+// Compile the actual hit and floor probes even on hosts without a ray adapter.
+#[test]
+fn source_practical_shaders_validate() {
+    use wgpu::naga;
+    for emitters in [false, true] {
+        for source_lighting in [false, true] {
+            let src = practical_probe(ShaderFeatures { source_lighting, ..practical_features(emitters) });
+            let module = naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        }
+    }
+}
+
+fn check_practicals(rt_interior_emitters: bool) {
+    use eo_render::shop_lights::{GpuShopLight, INTERIOR_SHADOW_FLAG, INTERIOR_TUBE_Y_KIND, INTERIOR_TUBE_Z_KIND};
+    use rt_scene::{RtInteriorBox, RtInteriorLight};
+    use std::f32::consts::PI;
+
+    let Some(ctx) = ray_context() else { return };
+    let features = practical_features(rt_interior_emitters);
+    with_shader_features(features, || {
+        let (r, panel, _) = chamber(&ctx, false);
+        r.look.set_time_of_day(0.0);
+        let scene = r.rt_scene().expect("inline ray scene");
+        let (targets, out) = frame_targets(&ctx);
+        let cam = Camera::new(Vec3::new(0.0, 2.5, 0.0), PI, 0.0, W as f32 / H as f32);
         let d = &ctx.device;
         let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
@@ -590,9 +613,7 @@ fn read_floor() {
             immediate_size: 0,
         });
         let compile = |source_lighting| {
-            let src = with_shader_features(ShaderFeatures { source_lighting, ..features }, || {
-                rt_scene::module_source(PROBE)
-            });
+            let src = practical_probe(ShaderFeatures { source_lighting, ..features });
             d.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("practical-hit"),
                 source: wgpu::ShaderSource::Wgsl(src.into()),

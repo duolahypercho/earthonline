@@ -142,7 +142,7 @@ fn rc_eval_interior_practicals(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) ->
         return vec3<f32>(0.0);
     }
 // sf:INTERIOR_PBR&!SOURCE_LIGHTING+
-    // Bay Market's dedicated `rt_int_lights` loop already evaluated inside `rt_hit_light_ex`.
+    // Bay Market's dedicated `rt_int.lights` loop already evaluated inside `rt_hit_light_ex`.
     if (rt_in_interior_lights(p) > 0.001) {
         return vec3<f32>(0.0);
     }

@@ -4,7 +4,7 @@
 //! Skips unshadowed clustered direct local lights inside ReSTIR DI's coverage
 //! directly in `look_light.wgsl` (eliminating `GSlot::L` MRT overhead) and
 //! computes hardware ray-traced, physically shadowed direct lighting over all
-//! active scene lights (`rt_local_lights` + `rt_int_lights`: streetlamps, shop
+//! active scene lights (`rt_local_lights` + `rt_int.lights`: streetlamps, shop
 //! windows, neon signs, moving vehicle headlights/taillights, and interior
 //! fixtures), recovering `f0` from `GSlot::D`.
 //!
