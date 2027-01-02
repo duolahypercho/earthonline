@@ -243,6 +243,50 @@ fn lumen_pass(label: &str, info: &Value, scope: &str) -> PhotoRow {
     row
 }
 
+fn reflection_probes(info: &Value, flag: &Value) -> PhotoRow {
+    let label = "Reflection probes";
+    if !info.is_object() {
+        return state(label, flag, &Value::Null).note("No face details available");
+    }
+    let mut row = state(label, flag, &info["fallback_reason"]);
+    let route = match info["route"].as_str() {
+        Some("single") => "Single",
+        Some("grid") => "Grid",
+        _ => "",
+    };
+    let active = flag.as_bool() == Some(true);
+    let face = &info["submitted"];
+    let value = match info["state"].as_str() {
+        Some("submitted") if active && !route.is_empty()
+            && face["owner"] == info["route"]
+            && face["update"].as_u64().is_some_and(|u| u > 0 && info["update"] == u)
+            && face["face"].as_u64().is_some_and(|f| f < 6) => {
+            let source = if route == "Grid" && face["interior"] == true { "Interior grid" } else { route };
+            let mut note = format!("Face {} · probe update {}", face["face"], info["update"]);
+            if let (Some(anchor), Some(slot)) = (face["anchor"].as_u64(), face["slot"].as_u64()) {
+                note.push_str(&format!(" · anchor {anchor} · slot {slot}"));
+            }
+            detail(&mut row, note);
+            format!("{source} · submitted")
+        }
+        Some("retained") if active && route == "Grid" && info["grid_entries"].as_u64().is_some_and(|n| n > 0) => {
+            detail(&mut row, format!("{} stored · no new face", info["grid_entries"]));
+            "Grid · retained".into()
+        }
+        Some("retained") if active && info["single_retained"] == true => {
+            detail(&mut row, "Stored cube · no new face".into());
+            "Single · retained".into()
+        }
+        Some("scheduled") if !route.is_empty() => format!("{route} · scheduled"),
+        Some("idle") if !route.is_empty() => format!("{route} · idle"),
+        Some("parked") => "Parked".into(),
+        Some("off") => "Off".into(),
+        _ => "Unavailable".into(),
+    };
+    row.value = value;
+    row
+}
+
 fn features(v: &Value) -> Vec<PhotoRow> {
     let n = &v["nanite_pages"];
     let masks = &v["sun_cutout_shadows"];
@@ -508,6 +552,7 @@ fn features(v: &Value) -> Vec<PhotoRow> {
                     let available = if flag.as_bool() == Some(true) { "Supported" } else { "Unavailable" };
                     out.push(PhotoRow::new("Ray view", available.into(), None));
                 }
+                "reflection_probes" => out.push(reflection_probes(&v["reflection_probes"], flag)),
                 "tlas_live" => out.push(state("Live ray scene", flag, &Value::Null)),
                 "rt_gi" => out.push(ray_pass("RT GI", flag, &passes["tlas_live"])),
                 "rt_reflect" | "rt_shadow" | "rt_contact" | "radiance_cache" | "sharc" | "path_trace" => {
@@ -705,6 +750,37 @@ impl Diagnostics {
         rows.extend(self.fields.iter().cloned());
         rows
     }
+}
+
+#[test]
+fn engine_dock_reflection_probe_status_keeps_one_row_and_rejects_stale_faces() {
+    let read = |v: &Value| {
+        let rows: Vec<_> = features(v).into_iter().filter(|r| r.label.eq_ignore_ascii_case("Reflection probes")).collect();
+        assert_eq!(rows.len(), 1);
+        rows.into_iter().next().unwrap()
+    };
+    let mut v = json!({"gpu_passes":{"reflection_probes":true}, "reflection_probes":{
+        "route":"single", "state":"submitted", "update":9,
+        "submitted":{"owner":"single", "face":2, "update":9}
+    }});
+    assert_eq!(read(&v).value, "Single · submitted");
+    v["reflection_probes"]["route"] = json!("grid");
+    assert_eq!(read(&v).value, "Unavailable");
+    v["reflection_probes"]["submitted"] = json!({"owner":"grid","interior":true,"anchor":7,"slot":1,"face":3,"update":9});
+    let row = read(&v);
+    assert_eq!(row.value, "Interior grid · submitted");
+    assert!(row.note.unwrap().contains("anchor 7 · slot 1"));
+    v["reflection_probes"]["update"] = json!(10);
+    assert_eq!(read(&v).value, "Unavailable");
+    v["reflection_probes"]["state"] = json!("retained");
+    v["reflection_probes"]["grid_entries"] = json!(1);
+    assert_eq!(read(&v).value, "Grid · retained");
+    v["gpu_passes"]["reflection_probes"] = json!(false);
+    v["reflection_probes"] = json!({"state":"off","fallback_reason":"Reflection probes disabled"});
+    assert_eq!(read(&v).value, "Off");
+    v["reflection_probes"] = Value::Null;
+    assert_eq!(read(&v).value, "Off");
+    assert!(read(&v).note.unwrap().contains("No face details"));
 }
 
 #[test]

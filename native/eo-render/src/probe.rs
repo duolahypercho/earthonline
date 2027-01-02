@@ -186,6 +186,7 @@ struct State {
     frame: u64,
     /// The face this frame draws (decided in `update`, encoded in `encode`).
     this_frame: Option<(u32, Vec3)>,
+    encoded: submitted::Encoded,
     retain_depth: layers::Retention,
     lobe_pending: bool,
     /// Hold the front cube: no capture starts or advances (tests comparing frames).
@@ -554,7 +555,7 @@ impl ProbeGpu {
             other: None,
             formats: (init.hdr_format, init.depth_format),
             sampler,
-            state: Mutex::new(State { front_pos: None, front: 0, capturing: None, hour: f64::NAN, sky_up: f64::NAN, frame: 0, this_frame: None, retain_depth: Default::default(), lobe_pending: false, frozen: false, defer_run: 0, face_counts: None, count_asked: None, count_due: false, count_read_pos: None, last_written_face: None, stats: ProbeStats::default() }),
+            state: Mutex::new(State { front_pos: None, front: 0, capturing: None, hour: f64::NAN, sky_up: f64::NAN, frame: 0, this_frame: None, encoded: Default::default(), retain_depth: Default::default(), lobe_pending: false, frozen: false, defer_run: 0, face_counts: None, count_asked: None, count_due: false, count_read_pos: None, last_written_face: None, stats: ProbeStats::default() }),
             object_count: init.object_count,
             bytes,
         }
@@ -587,6 +588,7 @@ impl ProbeGpu {
         s.front_pos = None;
         s.capturing = None;
         s.this_frame = None;
+        s.encoded = Default::default();
         s.retain_depth = Default::default();
     }
 
@@ -599,6 +601,8 @@ impl ProbeGpu {
         let (hour, sky_up) = dark_key(hour, sky_up, crate::true_sources::lights_out());
         let mut s = self.state.lock().unwrap();
         s.frame += 1;
+        // Before every early return, including frozen, disabled and count-only updates.
+        s.encoded = Default::default();
         s.retain_depth = Default::default();
         // the last frame drew its face (none was moved off after `update` chose it), or no capture runs.
         if s.this_frame.is_some() || s.capturing.is_none() {
@@ -955,7 +959,7 @@ impl ProbeGpu {
         crate::hitch::mark(crate::hitch::Mark::ProbeFace, 1);
         let (pos, scheduled, started) = s.capturing.unwrap();
         let observed = if scheduled == face && pos == eye {
-            self.submitted_face(|| Some(submitted::Owner::Single), started, face, eye, bound)
+            self.record_face(&mut s, submitted::Owner::Single, started, face, eye, bound)
         } else { None };
         if !last {
             s.capturing = Some((pos, face + 1, started));

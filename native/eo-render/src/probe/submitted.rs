@@ -37,6 +37,16 @@ impl Owner {
     }
 }
 
+/// The owner that actually encoded a face during this probe update.
+/// Neither the next scheduled job nor a delayed counter is a current draw.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum Encoded {
+    #[default]
+    Idle,
+    Face(u64, Submitted),
+    Ambiguous,
+}
+
 impl ProbeGpu {
     /// Called only after the face pass, before another owner can encode or
     /// the list can advance. Mirror the same per-list clamp as draw_indexed.
@@ -48,20 +58,37 @@ impl ProbeGpu {
         pos: Vec3,
         planned: Option<u32>,
     ) -> Option<Submitted> {
-        if !self.bounded || !self.cluster_views {
-            return None;
-        }
-        let limit = planned.or_else(|| self.counted.get().map(|lists| lists.bound(0)))?;
-        Some(Submitted {
-            owner: owner()?,
+        let owner = owner()?;
+        self.record_face(&mut self.state.lock().unwrap(), owner, started, face, pos, planned)
+    }
+
+    pub(super) fn record_face(
+        &self,
+        state: &mut super::State,
+        owner: Owner,
+        started: u64,
+        face: u32,
+        pos: Vec3,
+        planned: Option<u32>,
+    ) -> Option<Submitted> {
+        let limit = planned.or_else(|| self.counted.get().map(|lists| lists.bound(0)));
+        let receipt = Submitted {
+            owner,
             started,
             face,
             pos,
-            bound: limit.min(self.object_count),
-            counted: planned.is_none(),
+            bound: limit.unwrap_or(self.object_count).min(self.object_count),
+            counted: planned.is_none() && limit.is_some(),
             near: self.c.near,
             far: self.c.far,
-        })
+        };
+        // Record the actual draw even on adapters without bounded feedback.
+        // The native indirect count is unknown here. Its limit is a capacity.
+        state.encoded = match state.encoded {
+            Encoded::Idle => Encoded::Face(state.frame, receipt),
+            _ => Encoded::Ambiguous,
+        };
+        (self.bounded && self.cluster_views && limit.is_some()).then_some(receipt)
     }
 }
 
@@ -121,6 +148,104 @@ impl Submitted {
     }
 }
 
+// A cached cube can be available on an update that submits no faces.
+// The grid's published entry count is separate from its allocated slots.
+#[derive(Default)]
+struct Status {
+    update: u64,
+    encoded: Encoded,
+    requested: bool,
+    compact: bool,
+    regional: bool,
+    grid: bool,
+    pending: bool,
+    front: bool,
+    grid_entries: u32,
+    native_count: bool,
+    grid_unavailable: bool,
+}
+
+impl crate::Renderer {
+    pub fn reflection_probe_status(&self) -> serde_json::Value {
+        let (update, encoded, front, single_job) = {
+            let s = self.probe.state.lock().unwrap();
+            (s.frame, s.encoded, s.front_pos.is_some(), s.this_frame.is_some())
+        };
+        let grid = self.probe_grid.active(&self.look);
+        let grid_entries =
+            if grid { self.look.lighting_params()[crate::look::LX_PROBE_GRID][0] as u32 } else { 0 };
+        Status {
+            update,
+            encoded,
+            front,
+            grid,
+            grid_entries,
+            requested: self.facade_flags.load(std::sync::atomic::Ordering::Relaxed) & crate::facade::RUN_PROBE
+                != 0,
+            compact: self.compact,
+            regional: self.planet_scene().is_some(),
+            native_count: !self.bounded && !self.probe.in_count_emulation(),
+            pending: if grid { self.probe_grid.draws_this_frame() } else { single_job },
+            grid_unavailable: self.look.options.lighting.probe_grid > 0 && !self.probe_grid.attached(),
+        }
+        .report()
+    }
+}
+
+impl Status {
+    fn report(&self) -> serde_json::Value {
+        use serde_json::{Value, json};
+        let blocked = if self.regional {
+            Some(("parked", "City probes are parked in regional views"))
+        } else if !self.requested {
+            Some(("off", "Reflection probes disabled"))
+        } else if !self.compact {
+            Some(("unavailable", "Probe draws require compacted lists"))
+        } else if self.update == 0 {
+            Some(("unavailable", "No city probe update yet"))
+        } else {
+            None
+        };
+        let enabled = blocked.is_none();
+        let mut submitted = Value::Null;
+        let retained = enabled && (self.front || self.grid_entries != 0);
+        let route = if self.grid { "grid" } else { "single" };
+        let (state, reason) = if let Some((state, reason)) = blocked {
+            (state, Some(reason))
+        } else {
+            match self.encoded {
+                Encoded::Face(frame, job)
+                    if frame == self.update
+                        && matches!(job.owner, Owner::Grid { .. }) == self.grid
+                        && job.face < 6
+                        && job.bound != 0
+                        && job.pos.is_finite()
+                        && job.started > 0 =>
+                {
+                    submitted = json!({"update":frame, "face":job.face});
+                    job.describe(&mut submitted);
+                    if self.native_count {
+                        submitted["mode"] = json!("indirect_count");
+                    }
+                    ("submitted", None)
+                }
+                Encoded::Face(_, _) | Encoded::Ambiguous => ("unavailable", Some("No matching face submission")),
+                Encoded::Idle if self.pending => ("scheduled", None),
+                Encoded::Idle if retained => ("retained", None),
+                Encoded::Idle => ("idle", Some("No face or retained cube for this update")),
+            }
+        };
+        let fallback = reason.or_else(|| self.grid_unavailable.then_some("Grid unavailable, using single probe"));
+        json!({
+            "requested":self.requested, "active":submitted.is_object() || retained,
+            "state":state, "route":enabled.then_some(route), "update":self.update,
+            "submitted":submitted, "single_retained":enabled && self.front,
+            "grid_entries":if enabled { self.grid_entries } else { 0 },
+            "fallback_reason":fallback
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +276,84 @@ mod tests {
                 _ => 0,
             }
         }
+    }
+
+    #[test]
+    fn reflection_probe_status_is_scoped_to_the_current_update_and_owner() {
+        let mut input = Status { requested: true, compact: true, update: 10, ..Default::default() };
+        let job = single();
+        input.encoded = Encoded::Face(10, job);
+        let single_draw = input.report();
+        assert_eq!(single_draw["active"], true);
+        assert_eq!(single_draw["state"], "submitted");
+        assert_eq!(single_draw["submitted"]["owner"], "single");
+        assert_eq!(single_draw["submitted"]["mode"], "count_emulation");
+        input.update += 1;
+        let old = input.report();
+        assert_eq!(old["state"], "unavailable");
+        assert_eq!(old["active"], false);
+        assert!(old["submitted"].is_null());
+        input.encoded = Encoded::Idle;
+        assert_eq!(input.report()["state"], "idle");
+        input.pending = true;
+        assert_eq!(input.report()["state"], "scheduled");
+        assert!(input.report()["submitted"].is_null());
+        input.pending = false;
+        input.front = true;
+        assert_eq!(input.report()["state"], "retained");
+        assert_eq!(input.report()["active"], true);
+        input.grid = true;
+        input.encoded = Encoded::Face(11, job);
+        assert!(input.report()["submitted"].is_null());
+        let grid = Submitted { owner: Owner::Grid { anchor: 13, slot: 2, interior: true }, ..job };
+        input.encoded = Encoded::Face(11, grid);
+        let presented = input.report();
+        assert_eq!(presented["submitted"]["owner"], "grid");
+        assert_eq!(presented["submitted"]["interior"], true);
+        assert_eq!(presented["submitted"]["anchor"], 13);
+        assert_eq!(presented["submitted"]["update"], 11);
+        input.encoded = Encoded::Idle;
+        input.grid_entries = 3;
+        assert_eq!(input.report()["state"], "retained");
+        assert!(input.report()["submitted"].is_null());
+    }
+
+    #[test]
+    fn reflection_probe_status_disabled_or_parked_never_credits_old_work() {
+        let mut input = Status {
+            requested: true,
+            compact: true,
+            update: 5,
+            encoded: Encoded::Face(5, single()),
+            front: true,
+            ..Default::default()
+        };
+        input.requested = false;
+        let off = input.report();
+        assert_eq!(off["state"], "off");
+        assert_eq!(off["active"], false);
+        assert!(off["submitted"].is_null());
+        assert_eq!(off["single_retained"], false);
+        input.requested = true;
+        input.regional = true;
+        assert_eq!(input.report()["state"], "parked");
+        assert_eq!(input.report()["active"], false);
+        input.regional = false;
+        input.compact = false;
+        assert_eq!(input.report()["state"], "unavailable");
+        assert!(input.report()["submitted"].is_null());
+        input.compact = true;
+        input.update = 0;
+        assert_eq!(input.report()["active"], false);
+        input.update = 5;
+        input.front = false;
+        input.encoded = Encoded::Face(5, Submitted { bound: 0, ..single() });
+        assert!(input.report()["submitted"].is_null());
+        input.encoded = Encoded::Ambiguous;
+        assert_eq!(input.report()["active"], false);
+        input.encoded = Encoded::Face(5, Submitted { counted: false, ..single() });
+        input.native_count = true;
+        assert_eq!(input.report()["submitted"]["mode"], "indirect_count");
     }
 
     #[test]

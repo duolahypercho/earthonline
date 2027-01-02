@@ -193,6 +193,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         }))
     }));
     let lumen = lumen::state(renderer);
+    let probes = renderer.reflection_probe_status();
     let view_trace = renderer.view_rt_scene().is_some() && renderer.trace_camera_supported();
     let mut status = json!({
         "lumen":lumen,
@@ -249,7 +250,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "sharc":view_trace && renderer.rt_sharc().is_some(),
             "path_trace":view_trace && renderer.rt_path_trace().is_some(),
             "cc0_materials":renderer.cc0.is_on(),
-            "reflection_probes":renderer.planet_scene().is_none() && renderer.probe_grid.active(&renderer.look),
+            "reflection_probes":probes["active"],
             "registered_interior_volumes":renderer.look.interior_volume_count()
         },
         "furnished_rooms":eo_render::furnished_rooms::status(),
@@ -263,6 +264,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             .map(|draw| crate::cluster_scene::gameplay_pages(draw))
     });
     // (the macro above is as long as it can be)
+    status["reflection_probes"] = probes;
     status["gpu_passes"]["restir_receivers"] = renderer.restir_receiver_report();
     status["gpu_passes"]["local_shadow_receivers"] = renderer.local_shadow_receiver_report();
     if renderer.planet_scene().is_none() && let Some(props) = renderer.props.get() {
