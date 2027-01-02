@@ -22,7 +22,7 @@ else:
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from earth_perf import card_receipts as cards
-from earth_perf.light_receipts import count, flag, require
+from earth_perf.light_receipts import count, finite, flag, require
 sys.path.pop(0)
 
 
@@ -223,6 +223,46 @@ class TrackedParts:
         self.incomplete = set()
         self.paired = Counter()
         self.missing = Counter()
+        self.no_upload = {n: Counter() for n in names}
+        self.matched_uploads = {}
+
+    def upload(self, key, model):
+        u = model["upload"]
+        require(model["state"] == "Resident" and model["ready"]
+                and u["object"] == key and isinstance(u["parts"], list) and u["parts"]
+                and all(count(u[k]) and u[k] < 2**32 for k in ("base_object", "base_vertex", "base_index"))
+                and u["base_vertex"] < 2**31, "invalid tracked upload")
+        end, previous_material = 0, -1
+        roster = []
+        for i, p in enumerate(u["parts"]):
+            require(all(count(p[k]) and p[k] < 2**32 for k in
+                        ("part", "scene_id", "group", "resolved_material", "first_index",
+                         "index_offset", "index_count"))
+                    and p["part"] == i and p["scene_id"] == u["base_object"] + i
+                    and p["group"] == model["group"] and p["index_offset"] == end
+                    and p["first_index"] == u["base_index"] + end and p["index_count"] > 0
+                    and p["index_count"] % 3 == 0 and p["first_index"] + p["index_count"] < 2**32,
+                    "invalid tracked part address or range")
+            end += p["index_count"]
+            original, digest = p["registered_original_material"], p["upload_sha256"]
+            if p["exclusion"] == "blended":
+                require(original is None and digest is None, "blended part claimed opaque registration")
+            else:
+                require(p["exclusion"] is None and isinstance(digest, str)
+                        and re.fullmatch("[0-9a-f]{64}", digest), "missing tracked opaque part digest")
+            if original is not None:
+                require(count(original) and previous_material < original < 2**32
+                        and self.catalog.setdefault((key, "original", i), original) == original
+                        and self.catalog.setdefault((key, "material", original), i) == i,
+                        "tracked upload material binding changed")
+                previous_material = original
+            # Worker registration is optional. The upload digest already includes
+            # the resolved material, ordered indices and all referenced vertex bytes.
+            roster.append({k: p[k] for k in ("part", "index_offset", "index_count",
+                                            "resolved_material", "upload_sha256", "exclusion")})
+        require(self.catalog.setdefault((key, "upload"), roster) == roster,
+                "tracked upload parts or material binding changed")
+        return u["base_index"], u["base_index"] + end
 
     def read(self, row, side):
         receipt = row.get("tracked_models")
@@ -231,7 +271,7 @@ class TrackedParts:
             return {}
         models = receipt["models"]
         require([m["id"] for m in models] == self.names, "wrong tracked model list")
-        seen = {}
+        seen, objects, ranges = {}, set(), []
         for m in models:
             name = m["id"]
             require(all(isinstance(m[k], str) and m[k].strip() for k in ("source", "record"))
@@ -248,22 +288,87 @@ class TrackedParts:
                     and self.catalog.setdefault(("record", key), name) == name
                     and self.catalog.setdefault(("group", m["group"]), name) == name,
                     "tracked source, revision or group changed")
+            u = m.get("upload")
+            if u is not None:
+                ranges.append(self.upload(key, m))
+                for p in u["parts"]:
+                    require(p["scene_id"] not in objects, "overlapping tracked model objects")
+                    objects.add(p["scene_id"])
+            elif m["state"] == "Resident" and m["ready"] and m["near_selected"]:
+                self.no_upload[name][side] += 1
             seen[key] = m
+        ranges.sort()
+        require(all(end <= start for (_, end), (start, _) in zip(ranges, ranges[1:])),
+                "overlapping tracked upload index ranges")
         return seen
 
-    def observe(self, row, other, owners, draws):
+    def pair_uploads(self, row, other, current, ordinary):
+        paired = set()
+        if current and ordinary:
+            require(row["sim_frame"] == other["sim_frame"], "different tracked simulation frames")
+            if any(m.get("upload") for m in (*current.values(), *ordinary.values())):
+                lens = row.get("camera_projection")
+                require(isinstance(lens, dict) and isinstance(other.get("camera_projection"), dict),
+                        "missing tracked camera projection")
+                matrix = lens["view_projection_columns"]
+                require(isinstance(matrix, list) and lens == other["camera_projection"]
+                        and row["near"] == lens["near"] == other["near"]
+                        and all(f["tracked_models"]["camera_view_proj"] == matrix for f in (row, other))
+                        and len(matrix) == 4 and all(isinstance(c, list) and len(c) == 4
+                                                     and all(map(finite, c)) for c in matrix),
+                        "different tracked camera projection")
+        if not (row.get("cluster_geometry") and row["cluster_geometry"]["roster"]["model_pages_enabled"]
+                and other.get("cluster_geometry")):
+            return paired
+        for key in current.keys() & ordinary.keys():
+            # read() only accepts upload records for resident, ready models.
+            if all(m.get("upload") and m["near_selected"] for m in (current[key], ordinary[key])):
+                name = current[key]["id"]
+                paired.add(key)
+                self.paired[name] += 1
+                self.matched_uploads[name] = self.catalog[key, "upload"]
+        return paired
+
+    def check_banks(self, current, owners, hit):
+        bases = {m["upload"]["base_object"] for m in current.values() if m.get("upload")}
+        by_scene = {p["scene_id"]: (key, p) for key, m in current.items()
+                    if m.get("upload") for p in m["upload"]["parts"]}
+        for a in owners.values():
+            b = a.get("binding")
+            if a["source"] == "Model" and a["tile"] in bases:
+                require(a["object"] in by_scene, "camera part outside tracked upload")
+            if a["source"] == "Model" and a["object"] in by_scene:
+                key, p = by_scene[a["object"]]
+                u = current[key]["upload"]
+                require(a["tile"] == u["base_object"] and p["exclusion"] is None,
+                        "camera bank does not own the tracked opaque part")
+                if b:
+                    require(b["object"] == key and b["original_material"] == p["registered_original_material"]
+                            and all(b[k] == p[k] for k in ("part", "scene_id", "first_index", "index_count",
+                                                           "resolved_material", "upload_sha256")),
+                            "tracked camera upload binding changed")
+                elif p["registered_original_material"] is not None:
+                    self.incomplete.add(current[key]["id"])
+                # Model::checked packs every non-blended sibling, including
+                # ray-only parts. Its geometry index skips blended objects.
+                if a["ray_model_triangles"] is not None:
+                    opaque = [s for s in u["parts"] if s["exclusion"] is None]
+                    require(sum(s["index_count"] for s in opaque) == a["ray_model_triangles"] * 3,
+                            "tracked upload differs from ray triangle count")
+                    w = (hit or {}).get("witness")
+                    if w and w["object"] == a["object"]:
+                        require(w["geometry"] < len(opaque) and opaque[w["geometry"]] == p,
+                                "sampled ray geometry differs from tracked opaque part")
+            if b and current.get(b["object"], {}).get("upload"):
+                require(a["object"] in by_scene, "camera registration outside tracked upload")
+
+    def observe(self, row, other, owners, draws, hit=None):
         if not self.names:
             return {}
         current = self.read(row, "enabled")
         ordinary = self.read(other, "ordinary")
-        paired = set()
-        for key in current.keys() & ordinary.keys():
-            if other.get("cluster_geometry") and all(
-                    m["state"] == "Resident" and m["ready"] and m["near_selected"]
-                    for m in (current[key], ordinary[key])):
-                paired.add(key)
-                self.paired[current[key]["id"]] += 1
-
+        paired = self.pair_uploads(row, other, current, ordinary)
+        self.check_banks(current, owners, hit)
         tiles, placements, ranges, targets = {}, {}, {}, {}
         for a in owners.values():
             b = a.get("binding")
@@ -311,7 +416,7 @@ class TrackedParts:
                 require(start + length <= after and
                         self.catalog[key, i]["original_material"] < self.catalog[key, j]["original_material"],
                         "overlapping or unordered model parts")
-        names = {tile: current[key]["id"] for tile, key in tiles.items() if key in paired}
+        names = {current[key]["upload"]["base_object"]: current[key]["id"] for key in paired}
         if names:
             self.visible_roster(row["cluster_geometry"], owners, draws, names)
         return targets
@@ -351,8 +456,10 @@ class TrackedParts:
             gaps = []
             if self.missing:
                 gaps.append("missing tracked model receipt")
+            if self.no_upload[name]:
+                gaps.append("missing tracked upload for resident near selection")
             if not self.paired[name]:
-                gaps.append("no matched resident near selection")
+                gaps.append("no matched resident near selection with both uploads")
             if len(parts) < 2:
                 gaps.append("fewer than two registered parts on matched selections")
             visible = sorted(self.visible[name])
@@ -362,6 +469,8 @@ class TrackedParts:
                 gaps.append("incomplete camera decisions or missing visible part binding")
             result[name] = dict(identity=self.catalog.get(name), paired_frames=self.paired[name],
                                 missing_receipts=dict(self.missing), visible_parts=visible,
+                                missing_uploads=dict(self.no_upload[name]),
+                                paired_upload_parts=self.matched_uploads.get(name, []),
                                 parts=[dict(part=i, **parts[i]) for i in sorted(parts)], gaps=gaps)
         return result
 
@@ -401,7 +510,7 @@ def compare(doc, control, tracks=None, catalog=None):
                 and ray["retired"] >= last_retired, "replayed camera draw or ray catalog")
         last_published, last_retired = ray["published"], ray["retired"]
         pages, draws = selections(doc, row, owners, banks)
-        targets = tracked.observe(row, other, owners, draws)
+        targets = tracked.observe(row, other, owners, draws, hit)
         live = {}
         for bank, a in owners.items():
             if a["source"] != "Model":
@@ -522,7 +631,8 @@ def verify(enabled, disabled):
                 paired_ray_transition=joined if requested else None,
                 registration_state=("incomplete" if gaps else "observed") if tracked else "unrequested",
                 registration_scope="Registered active parts and non-split camera submissions on paired near selections. "
-                "The ordinary control supplies placement selection only. Hidden parts need no draw. "
+                "Both resident upload rosters must match. Ordered vertex and index digests exclude blended parts. "
+                "The ordinary control establishes no per-part draw. Hidden parts need no draw. "
                 "This does not establish the complete authored asset or final pixel visibility.",
                 clips=results, scope="One selected streamed model lookup per draw, including cache updates. "
                 "Requires a registered part and the same camera page observed missing and resident, "

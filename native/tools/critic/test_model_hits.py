@@ -19,6 +19,24 @@ def rays(row):
     return row["lumen_evidence"]["surface_cache"]["counters"]["nanite_models"]
 
 
+def upload(key, group, active, offset=0):
+    # Different allocations on the two arms. Part 0 is ray-only, part 1
+    # represents blended glass and parts 2 and 3 have camera registrations.
+    base = 990 + offset + (0 if active else 300)
+    scene = 20 + offset + (0 if active else 30)
+    u = dict(object=key, base_index=base, base_object=scene, base_vertex=base + 90, parts=[])
+    span = 0
+    for i, (n, material, original) in enumerate(((3, 9, None), (6, 10, None),
+                                               (6, 99, 17), (6, 102, 18), (18, 103, None))):
+        u["parts"].append(dict(part=i, scene_id=scene+i, group=group, resolved_material=material,
+                               registered_original_material=original if active else None,
+                               first_index=base+span, index_offset=span, index_count=n,
+                               upload_sha256=None if i == 1 else "abcef"[i]*64,
+                               exclusion="blended" if i == 1 else None))
+        span += n
+    return u
+
+
 def clip(folder, enabled):
     motion(folder, True)
     (folder / "result.log").write_text("capture complete\n")
@@ -90,7 +108,11 @@ class ModelHits(unittest.TestCase):
             info["camera"]["sha256"] = hashlib.sha256(plan.read_bytes()).hexdigest()
             save(folder / "inputs.json", info)
             for row in doc["frames"]:
-                row["tracked_models"] = dict(models=[dict(track)])
+                matrix = [[float(i == j) for i in range(4)] for j in range(4)]
+                row["near"] = 0.1
+                row["camera_projection"] = dict(near=0.1, view_projection_columns=matrix)
+                row["tracked_models"] = dict(camera_view_proj=deepcopy(matrix),
+                                             models=[dict(track, upload=upload(key, 2, folder == self.on))])
                 if folder == self.off:
                     ray = dict(resident_models=0, resident_triangles=0, published=0, retired=0,
                                pending=0, unsupported=0, disabled=1, cancelled=0)
@@ -121,11 +143,123 @@ class ModelHits(unittest.TestCase):
         house = result["clips"]["road"]["tracked_models"]["house"]
         self.assertEqual(house["visible_parts"], [2])
         self.assertEqual(house["paired_frames"], 3)
+        uploaded = house["paired_upload_parts"]
+        self.assertEqual([p["part"] for p in uploaded], list(range(5)))
+        self.assertEqual(uploaded[1]["exclusion"], "blended")
+        self.assertIsNone(uploaded[1]["upload_sha256"])
+        self.assertEqual(uploaded[2]["upload_sha256"], "c"*64)
         first, second = house["parts"]
         self.assertEqual([first["part"], second["part"]], [2, 3])
         self.assertEqual((second["original_material"], second["resolved_material"]), (18, 102))
         self.assertEqual(first["camera_sample"]["scene_id"], 22)
         self.assertIsNone(second["camera_sample"])
+
+    def test_ordinary_upload_must_match_drawn_rejected_glass_and_unregistered_siblings(self):
+        self.tracked_pair()
+        for part, edit in ((0, dict(upload_sha256="7"*64)), (1, dict(resolved_material=77)),
+                           (1, dict(upload_sha256="2"*64)), (1, dict(registered_original_material=2)),
+                           (2, dict(upload_sha256=None)), (2, dict(resolved_material=33)),
+                           (3, dict(upload_sha256="7"*64)), (3, dict(registered_original_material=19)),
+                           (4, dict(index_count=15)), (4, dict(index_offset=22)),
+                           (4, dict(exclusion="blended", upload_sha256=None))):
+            other = deepcopy(self.control)
+            other["frames"][0]["tracked_models"]["models"][0]["upload"]["parts"][part].update(edit)
+            with self.subTest(part=part, edit=edit), self.assertRaises(ValueError):
+                check.compare(self.doc, other, ["house"])
+        other = deepcopy(self.control)
+        other["frames"][0]["tracked_models"]["models"][0]["upload"]["parts"].pop()
+        with self.assertRaisesRegex(ValueError, "upload parts"):
+            check.compare(self.doc, other, ["house"])
+
+    def test_upload_missing_or_unavailable_cannot_certify_the_transition(self):
+        self.tracked_pair()
+        for side in ("enabled", "ordinary"):
+            doc, control = deepcopy(self.doc), deepcopy(self.control)
+            frames = (doc if side == "enabled" else control)["frames"]
+            frames[0]["tracked_models"]["models"][0]["upload"] = None
+            save(self.on / "road.json", doc)
+            save(self.off / "road.json", control)
+            result = check.verify(self.on, self.off)
+            house = result["clips"]["road"]["tracked_models"]["house"]
+            self.assertEqual(house["missing_uploads"], {side: 1})
+            self.assertEqual(house["paired_frames"], 2)
+            self.assertEqual(result["registration_state"], "incomplete")
+            self.assertEqual(result["ray_state"], "observed")
+            self.assertFalse(result["paired_ray_transition"])
+        for folder, doc in ((self.on, self.doc), (self.off, self.control)):
+            for row in doc["frames"]:
+                del row["tracked_models"]["models"][0]["upload"]
+                del row["camera_projection"]
+            save(folder / "road.json", doc)
+        result = check.verify(self.on, self.off)
+        self.assertEqual(result["state"], "incomplete")
+        self.assertEqual(result["clips"]["road"]["tracked_models"]["house"]["paired_upload_parts"], [])
+
+    def test_registered_bank_must_match_current_upload_and_material(self):
+        self.tracked_pair()
+        for change in ("address", "scene", "original", "group", "digest", "range", "placement", "evicted"):
+            doc = deepcopy(self.doc)
+            model = doc["frames"][0]["tracked_models"]["models"][0]
+            u = model["upload"]
+            if change == "address":
+                u["base_index"] += 3
+                for p in u["parts"]:
+                    p["first_index"] += 3
+            elif change == "scene":
+                u["base_object"] += 60
+                for p in u["parts"]:
+                    p["scene_id"] += 60
+            elif change == "original":
+                u["parts"][2]["registered_original_material"] = None
+            elif change == "group":
+                u["parts"][3]["group"] += 1
+            elif change == "digest":
+                u["parts"][2]["upload_sha256"] = "8"*64
+            elif change == "range":
+                u["parts"][2]["index_offset"] -= 3
+                u["parts"][2]["first_index"] -= 3
+            elif change == "placement":
+                u["object"] = "8"*16
+            else:
+                model.update(state="Absent", ready=False, near_selected=False)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check.compare(doc, self.control, ["house"])
+
+    def test_unavailable_active_camera_cannot_supply_a_matched_upload_frame(self):
+        self.tracked_pair()
+        for row in self.doc["frames"]:
+            del row["cluster_geometry"]
+            rays(row).clear()
+            rays(row).update(hits=0, slot_plus_one=0, geometry=0)
+        out = check.compare(self.doc, self.control, ["house"])["tracked_models"]["house"]
+        self.assertTrue(out["gaps"])
+        self.assertEqual(out["paired_frames"], 0)
+        self.assertEqual(out["paired_upload_parts"], [])
+
+    def test_tracked_projection_and_ray_geometry_use_current_receipts(self):
+        self.tracked_pair()
+        for change in ("matrix", "lens", "tick", "geometry", "triangle_count"):
+            doc = deepcopy(self.doc)
+            row = doc["frames"][0]
+            if change == "matrix":
+                row["tracked_models"]["camera_view_proj"][1][2] = 0.01
+            elif change == "lens":
+                row["camera_projection"]["near"] = row["near"] = 0.02
+            elif change == "tick":
+                row["sim_frame"] += 1
+            elif change == "geometry":
+                # The BLAS skips part 1 (glass), so part 2 must be geometry 1.
+                rays(row)["geometry"] = rays(row)["witness"]["geometry"] = 2
+            else:
+                # A shared camera + ray count error cannot override the upload.
+                c = row["cluster_geometry"]
+                for report in (c["roster"], c["nanite_pages"]["coverage"]):
+                    report["ray_models"]["resident_triangles"] = 10
+                    for bank in report["active"]:
+                        bank["ray_model_triangles"] = 10
+                rays(row)["witness"]["ray_owner"]["triangles"] = 10
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "tracked|ray triangle"):
+                check.compare(doc, self.control, ["house"])
 
     def test_registered_but_never_submitted_does_not_prove_camera_coverage(self):
         self.tracked_pair()
@@ -186,7 +320,7 @@ class ModelHits(unittest.TestCase):
                 if reason == "missing":
                     row.pop("tracked_models")
                 elif reason == "requested":
-                    m.update(state="Requested", ready=False, near_selected=False)
+                    m.update(state="Requested", ready=False, near_selected=False, upload=None)
                 elif reason == "far":
                     m.update(detailed=False, near_selected=False)
                 else:
@@ -309,13 +443,28 @@ class ModelHits(unittest.TestCase):
         for doc in (self.doc, self.control):
             for row in doc["frames"]:
                 tracks = row["tracked_models"]["models"]
-                tracks.append(dict(tracks[0], id="next", record="placement-B", group=3))
+                key = hashlib.sha256(b"placement-B").digest()[:8][::-1].hex()
+                tracks.append(dict(tracks[0], id="next", record="placement-B", group=3,
+                                   upload=upload(key, 3, doc is self.doc, 3000)))
         tracked = check.compare(self.doc, self.control, ["house", "next"])["tracked_models"]
         self.assertFalse(tracked["house"]["gaps"])
         self.assertTrue(tracked["next"]["gaps"])
         self.assertEqual(tracked["next"]["parts"], [])
         with self.assertRaisesRegex(ValueError, "invalid tracked model plan"):
             check.compare(self.doc, self.control, ["house", "house"])
+        for change in ("index", "object"):
+            doc = deepcopy(self.doc)
+            u = doc["frames"][0]["tracked_models"]["models"][1]["upload"]
+            if change == "index":
+                u["base_index"] -= 3000
+                for p in u["parts"]:
+                    p["first_index"] -= 3000
+            else:
+                u["base_object"] -= 3000
+                for p in u["parts"]:
+                    p["scene_id"] -= 3000
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "overlapping tracked"):
+                check.compare(doc, self.control, ["house", "next"])
 
     def test_unregistered_or_stale_ordinary_camera_cannot_substitute_for_a_match(self):
         self.tracked_pair()
