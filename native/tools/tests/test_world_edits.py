@@ -130,6 +130,47 @@ class WorldEditTests(unittest.TestCase):
         self.assertEqual([s["editor_light_resets"] for s in active["samples"] if s["name"].endswith("-first")],
                          [1, 2])
 
+    def test_cold_submission_without_answers_is_not_a_measured_zero(self):
+        active = self.pair()["enabled"]
+        self.assertEqual(active["state"], "observed")
+        first = [s for s in active["samples"] if s["name"].endswith("-first")]
+        self.assertEqual(len(first), 2)
+        for s in first:
+            self.assertEqual(s["reset"], "editor lights changed")
+            self.assertEqual(s["answer_state"], "unmeasured")
+            self.assertEqual(s["unmeasured_sets"], ["probes", "listed"])
+            self.assertIsNone(s["retained"])
+            self.assertIsNone(s["shared"])
+
+    def test_actual_zero_requires_a_read_and_preserves_the_missing_set(self):
+        def stamp(trace):
+            cache = first(trace)["world_cache"]
+            cache["cell_answers"]["listed"] = dict(frame=cache["observation_frame"],
+                                                   hits=4, misses=1, writers=4, shared=0, retained=0)
+        replace(self.on / "editor.json", stamp)
+        cold = self.pair()["enabled"]["samples"][1]
+        self.assertEqual(cold["answer_state"], "measured")
+        self.assertEqual(cold["unmeasured_sets"], ["probes"])
+        self.assertEqual((cold["retained"], cold["shared"]), (0, 0))
+        self.assertEqual(cold["answers"]["listed"]["writers"], 4)
+
+    def test_warm_baseline_cannot_cover_missing_post_edit_answers(self):
+        for name in ("04-light.renderer.json", "04-light.lumen.json", "04c-light-off.lumen.json"):
+            replace(self.on / name, lambda d: [c["cell_answers"].update(probes=None) for c in cache_in(d)])
+        result = self.pair()
+        self.assertEqual(result["state"], "incomplete")
+        active = result["enabled"]
+        self.assertEqual(active["state"], "no_retained_after_edit")
+        self.assertEqual(active["missing_retained_after_edit"], ["04-light", "04c-light-off"])
+        self.assertIn("11-restored", active["retained_since_edit"])
+
+    def test_same_frame_sharing_is_not_retained_light_after_undo(self):
+        replace(self.on / "04c-light-off.lumen.json",
+                lambda d: [c["cell_answers"]["probes"].update(retained=0, shared=9) for c in cache_in(d)])
+        result = self.pair()
+        self.assertEqual(result["state"], "incomplete")
+        self.assertEqual(result["enabled"]["missing_retained_after_edit"], ["04c-light-off"])
+
     def test_old_report_cannot_establish_a_clear(self):
         replace(self.on / "03-baseline.lumen.json", lambda d: [c.pop("editor_light_resets") for c in cache_in(d)])
         with self.assertRaisesRegex(ValueError, "release"):

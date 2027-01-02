@@ -119,11 +119,15 @@ def observation(cache, enabled, number, first, prev):
             check(frame > prev["gi_frame"] and reset is None, "Stale GI frame or uncounted reset")
         if not first:
             check(last == prev["last_editor_light_reset"], "Editor stamp changed without an edit")
+    # A cleared table can be submitted before any copy from its epoch is ready.
+    # Only a measured answer can establish zero reuse.
+    missing = [name for name in ("probes", "listed") if name not in reads]
     return dict(state="active", epoch=epoch, gi_frame=frame, reset=reset, cold_frames=cold,
                 warm_frames=warm, editor_light_resets=resets, last_editor_light_reset=last,
                 other_resets=unrelated, answers=reads,
-                retained=sum(v["retained"] for v in reads.values()),
-                shared=sum(v["shared"] for v in reads.values()))
+                answer_state="measured" if reads else "unmeasured", unmeasured_sets=missing,
+                retained=sum(v["retained"] for v in reads.values()) if reads else None,
+                shared=sum(v["shared"] for v in reads.values()) if reads else None)
 
 
 def history(folder):
@@ -256,16 +260,23 @@ def run(path, enabled):
     elif not enabled:
         report.update(state="disabled")
     else:
-        retained = [s["name"] for s in samples if s["retained"] and s["reset"] is None]
+        retained = [s["name"] for s in samples if s["retained"] and s["reset"] is None and s["warm_frames"]]
         after = [s["name"] for s in samples if s["name"] in retained and s["last_editor_light_reset"]
                  and s["epoch"] == s["last_editor_light_reset"]["epoch"]]
-        state = "observed" if STAGES[0] in retained else "no_retained_baseline"
+        # Use only the fixed view before any further object or camera edit.
+        # A later reset or the restored play camera cannot substitute for either lamp hold.
+        missing = [name for name in ("04-light", "04c-light-off")
+                   if name not in after and name + "-status" not in after]
+        state = "observed" if not missing else "no_retained_after_edit"
+        if STAGES[0] not in retained:
+            state = "no_retained_baseline"
         preservation = {}
         for label, prior, later in (("placed", "04-light", "05-object"), ("removed", "05-object", "05b-removed")):
             a, b = (next(s for s in samples if s["name"] == key) for key in (prior, later))
             preservation[label] = ("other_reset" if b["epoch"] != a["epoch"] else
                                    "retained" if later in retained else "warm_table_only")
-        report.update(state=state, retained=retained, retained_since_edit=after, object_edits=preservation,
+        report.update(state=state, retained=retained, retained_since_edit=after,
+                      missing_retained_after_edit=missing, object_edits=preservation,
                       other_resets=sum(s["other_resets"] for s in samples))
     return signature, report
 
@@ -278,8 +289,9 @@ def verify(path, against):
     ok = active["state"] == "observed" and disabled["state"] == "disabled"
     return dict(state="observed" if ok else "incomplete", commit=signature["inputs"]["commits"],
                 enabled=active, disabled=disabled,
-                scope="First presented lamp edits and later world-cache surveys. Retained counts are recent "
-                      "GPU answers in a single epoch. Other resets include cuts and streaming. No per-cell "
+                scope="First presented lamp edits and later world-cache surveys. Retained and shared totals "
+                      "use only measured GPU answers in one epoch. Null means no recent answer. A cold "
+                      "dispatch alone cannot measure reuse. Other resets include cuts and streaming. No per-cell "
                       "identity, image parity, or claim about unobserved frames.")
 
 
