@@ -1217,11 +1217,16 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             // `gb_rdi.rgb` carries `albedo / PI * diffuse_share * s.ao * rg_keep`
             // (scaled by 3.0 when compact `Rgba8Unorm` G-buffer is active: `rc_view.restir.x > 1.5`).
             // Both proof outcomes identify the stored texel. Only physical gain decodes it.
-            let gb_rdi_rgb = gb_rdi.rgb * select(1.0, 1.0 / 3.0, rc_view.restir.x > 1.5);
+            // Select the decoded surface before combining it with the light.
+            // Selecting a scalar scale let Metal associate the compact decode
+            // with a different operand when the proof also consumed the gain.
+            let gb_rdi_rgb = select(gb_rdi.rgb, gb_rdi.rgb * (1.0 / 3.0), rc_view.restir.x > 1.5);
             let ao_rdi = rc_multi_bounce(mix(gb_rdi.a, 1.0, 0.35));
-            let direct_rgb = max(rdi_s.v.rgb, vec3<f32>(0.0)) * gb_rdi_rgb * ao_rdi * rc_view.restir.y;
+            let gain_rdi = gb_rdi_rgb * ao_rdi * rc_view.restir.y;
+            let incident_rdi = max(rdi_s.v.rgb, vec3f(0.));
+            let direct_rgb = incident_rdi * gain_rdi;
             add = add + direct_rgb;
-            // di:proof if (rc_counts.mode != 0u) { rc_count_di(p, d, gn, gb_rdi, true, direct_rgb, max(rdi_s.v.rgb, vec3f(0.)), gb_rdi_rgb * ao_rdi * rc_view.restir.y); }
+            // di:proof if (rc_counts.mode != 0u) { rc_count_di(p, d, gn, gb_rdi, true, direct_rgb, incident_rdi, gain_rdi); }
             any_term = true;
         }
     }
