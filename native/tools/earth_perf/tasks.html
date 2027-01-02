@@ -103,7 +103,9 @@ const names={add:'New task',assign:'Assign',claim:'Claim',progress:'Log progress
 let batch=new Set((new URLSearchParams(location.search).get('batch')||'').split(',').filter(Boolean))
 function track(ids){
  batch=new Set(ids)
+ if(batch.size&&!batch.has(current))current=ids[0]
  const url=new URL(location.href)
+ url.hash=current
  if(batch.size)url.searchParams.set('batch',[...batch].join(','))
  else url.searchParams.delete('batch')
  history.replaceState(null,'',url)
@@ -147,6 +149,10 @@ function select(id,reset=false){
 function render(){
  const q=$('query').value.trim().toLowerCase()
  const group=batch.size?all.filter(r=>batch.has(r.id)):all
+ if(batch.size){
+ const order=new Map([...batch].map((id,i)=>[id,i]))
+ group.sort((a,b)=>order.get(a.id)-order.get(b.id))
+ }
  const size=batch.size||all.length,accepted=group.filter(r=>r.state==='accepted').length
  $('reviewed').textContent=accepted+' of '+size+' accepted'
  $('meter').max=Math.max(1,size)
@@ -174,7 +180,8 @@ function render(){
  let tr=element('tr',undefined,r.id===current?'focused':'');tr.onclick=()=>select(r.id)
  if(r.id===current)tr.setAttribute('aria-current','true')
  let title=element('td'),status=element('td')
- title.append(button(r.title,()=>{}),element('small',r.area+(r.waiting.length?' · needs '+r.waiting.join(', '):'')))
+ const waiting=r.waiting.length>2?' · '+r.waiting.length+' dependencies left':r.waiting.length?' · needs '+r.waiting.join(', '):''
+ title.append(button(r.title,()=>{}),element('small',r.area+waiting))
  status.append(tag(r.state))
  tr.append(element('td',r.id),title,status,element('td',r.assignee||'—'));list.append(tr)
  }
@@ -188,7 +195,11 @@ function details(t){
  function info(k,v){if(v)d.append(element('h3',k),element('p',v))}
  info('Acceptance check',t.goal);info('Current implementation',t.detail)
  if(t.control)info('Registered control','--'+t.control)
- if(t.needs.length){d.append(element('h3','Dependencies'));for(let key of t.needs)d.append(button(key+' · '+all.find(x=>x.id===key)?.state,()=>select(key,true)))}
+ if(t.needs.length){
+ d.append(element('h3','Dependencies'))
+ if(t.needs.length>2)d.append(button('Track '+t.needs.length+' dependencies',()=>track(t.needs)))
+ for(let key of t.needs)d.append(button(key+' · '+all.find(x=>x.id===key)?.state,()=>select(key,true)))
+ }
  if(t.leases.length){
  d.append(element('h3','Reserved until '+new Date(Math.min(...t.leases.map(l=>l.expires))*1000).toLocaleTimeString()))
  for(let lease of t.leases)for(let [scope,key] of lease.writes)d.append(element('code',scope==='file'?key:scope+' / '+key))
