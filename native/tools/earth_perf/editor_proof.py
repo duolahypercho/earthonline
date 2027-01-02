@@ -140,6 +140,38 @@ def check_panel(panel, page, expected=None):
         raise ValueError("Task service is unavailable or stale")
 
 
+def log_receipt(panel, args, request):
+    """Match the first editor event to the shared ring, even if new entries arrived during readback."""
+    check_panel(panel, "Logs")
+    rows = panel["rows"]
+    enabled = rows[0]["value"] == "On"
+    override = next((s for s in reversed(args) if s in ("--devlogs", "--no-devlogs")), None)
+    if override and enabled != (override == "--devlogs"):
+        raise ValueError("Logging does not match the launch request")
+    visible = next((s for s in reversed(args) if s in ("--devlogs-hud", "--no-devlogs-hud")), None)
+    if (rows[4]["label"] == "Entries hidden") != (visible == "--no-devlogs-hud"):
+        raise ValueError("Log visibility does not match the launch request")
+    if visible == "--no-devlogs-hud":
+        return dict(state="hidden", enabled=enabled)
+    count = int(rows[4]["value"])
+    live = request("logs", after=max(0, count - 64), limit=100)
+    if live.get("enabled") is not enabled:
+        raise ValueError("Displayed logging state disagrees with the renderer")
+    if not enabled:
+        return dict(state="disabled", enabled=False)
+    if not count or len(rows) < 6:
+        raise ValueError("Logging is on but no events reached the editor")
+    row = rows[5]
+    for event in live["lines"]:
+        t, level, tag = event["time_s"], event["level"], event["tag"]
+        if (0 < event["seq"] <= count and math.isfinite(t) and t >= 0
+                and level in ("DBG", "INF", "WRN", "ERR") and tag.startswith(("DEV:", "PERF:"))
+                and row.get("label") == f"{t:.2f}s  {level}" and row.get("value") == tag
+                and row.get("note") == event["message"][:240]):
+            return dict(state="matched", enabled=True, recorded=count, event=event)
+    raise ValueError("First displayed log event did not match the renderer ring")
+
+
 def check_feed(live, report, status):
     """Disconnect only this private viewport and preserve the real producer."""
     from . import task_feed
@@ -221,7 +253,8 @@ def inspect(live, report):
         return state
 
     initial = status()
-    atlas_check = release.load_json(report / "inputs.json", {}).get("atlas_check") is True
+    inputs = release.load_json(report / "inputs.json", {})
+    atlas_check = inputs.get("atlas_check") is True
     if atlas_check:
         initial = settled_shadow_camera(local_shadow_camera(initial, request, status), status)
         release.save_json(report / "atlas-camera.json", {k: initial[k] for k in
@@ -269,7 +302,11 @@ def inspect(live, report):
             raise ValueError("Editor frame predates status")
         if atlas_check:
             release.save_json(report / (name + ".atlas.json"), local_shadow_frame(frame))
-        check_panel(frame.get("editor_panel"), page, expected)
+        if page == "Logs":
+            proof = log_receipt(frame.get("editor_panel"), inputs["args"], request)
+            release.save_json(report / "editor-logs.json", dict(frame=frame["presented_frame"], **proof))
+        else:
+            check_panel(frame.get("editor_panel"), page, expected)
         if page is not None:
             release.save_json(report / (name + ".panel.json"), frame["editor_panel"])
         png = base64.b64decode(frame["image"]["data"], validate=True)

@@ -289,7 +289,7 @@ class EditorProofTests(unittest.TestCase):
         controls = [dict(label=k, value=v) for k, v in (
             ("Logging", "On"), ("Log view", "Live"), ("Severity", "All"), ("Clear buffer", "Clear…"))]
         source = dict(label="Recorded", value="1")
-        event = dict(label="0.08s  INFO", value="DEV:UI", note="Opened the drawer")
+        event = dict(label="0.08s  INF", value="DEV:UI", note="Opened the drawer")
         def check(rows):
             editor_proof.check_panel(dict(title="Logs", rows=rows), "Logs")
         check(controls + [source, event])
@@ -304,6 +304,34 @@ class EditorProofTests(unittest.TestCase):
             changed[i] = dict(changed[i], value=value)
             with self.assertRaises(ValueError):
                 check(changed + [source, event])
+
+    def test_first_editor_event_must_match_the_real_ring_and_launch_mode(self):
+        controls = [dict(label=k, value=v) for k, v in (
+            ("Logging", "On"), ("Log view", "Live"), ("Severity", "All"), ("Clear buffer", "Clear…"))]
+        source = dict(label="Recorded", value="1000")
+        event = dict(label="0.08s  INF", value="DEV:UI", note="Opened the drawer")
+        record = dict(seq=999, time_s=0.081, level="INF", tag="DEV:UI", message=event["note"])
+        def verify(rows, flags=("--devlogs",), enabled=True):
+            def request(command, **kwargs):
+                self.assertEqual(command, "logs")
+                return dict(enabled=enabled, lines=[record, dict(record, seq=1001, message="newer")])
+            return editor_proof.log_receipt(dict(title="Logs", rows=rows), flags, request)
+        rows = controls + [source, event]
+        self.assertEqual(verify(rows)["event"], record)
+        off = [dict(controls[0], value="Off")] + controls[1:] + [dict(source, value="0")]
+        hidden = controls + [dict(label="Entries hidden", value="--no-devlogs-hud")]
+        self.assertEqual(verify(off, ["--no-devlogs"], False)["state"], "disabled")
+        self.assertEqual(verify(hidden, ["--devlogs", "--no-devlogs-hud"])["state"], "hidden")
+        for bad in (off, hidden, controls + [dict(source, value="0")],
+                    controls + [dict(source, value="998"), event]):
+            with self.assertRaises(ValueError):
+                verify(bad)
+        for changes in (dict(label="0.08s  INFO"), dict(label="0.09s  INF"),
+                        dict(value="DEV:APP"), dict(note="newer")):
+            with self.assertRaises(ValueError):
+                verify(rows[:-1] + [dict(event, **changes)])
+        with self.assertRaises(ValueError):
+            verify(rows, enabled=False)
 
     def test_selected_light_cannot_be_replaced_by_its_page_name(self):
         panel = dict(title="Point lights", rows=[dict(label="Light", value="inspection")])
