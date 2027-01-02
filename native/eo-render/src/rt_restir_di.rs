@@ -620,6 +620,120 @@ mod tests {
     }
 
     #[test]
+    fn pt_direct_keeps_near_points_and_rejects_lamps_below_their_storey() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::wgsl_cpu::{Shader, V};
+        let flags = ShaderFeatures { pt_restir_di: true, source_lighting: true, ..ShaderFeatures::NONE };
+        let src = with_shader_features(flags, shader_source);
+        let mut shader = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap());
+        shader.stub("di_ggx_spec", V::vec(&[0.; 3]));
+        let evaluate = |distance: f32, range: f32, pad: f32, cone: [f32; 2]| {
+            // Aim upwards. Only a full-sphere point illuminates the surface below.
+            let up = V::vec(&[0., 1., 0.]);
+            let lamp = V::L(vec![
+                V::vec(&[0., distance, 0.]), V::F(1.), V::vec(&[1.; 3]), V::F(range),
+                up.clone(), V::F(cone[0]), V::F(cone[1]), V::U(2), V::F(0.), V::F(pad),
+            ]);
+            let args = vec![lamp, V::vec(&[0.; 3]), up.clone(), up, V::vec(&[1.; 3]), V::vec(&[0.; 3]), V::F(0.7)];
+            let result = shader.call("di_eval_light", args).unwrap();
+            result.list()[0].list()[0].f()
+        };
+        for range in [0.04_f32, 0.16, 0.4, 2.] {
+            let dist = range * 0.5;
+            let expected = (1.0_f32 - 0.5_f32.powi(4)).powi(2) / (dist * dist).max(0.04);
+            for pad in [0., -1000., -1001.] {
+                assert!((evaluate(dist, range, pad, [-2., -1.]) - expected).abs() < 1e-5);
+            }
+            assert_eq!(evaluate(dist, range, -999., [-2., -1.]), 0.);
+            assert_eq!(evaluate(range, range, 0., [-2., -1.]), 0.);
+            assert_eq!(evaluate(dist, range, 0., [0., 0.6]), 0.);
+        }
+    }
+
+    #[test]
+    fn pt_direct_frame_owns_the_practical_once_including_reuse_and_reference() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::wgsl_cpu::{Shader, V};
+
+        for source_lighting in [false, true] {
+            for pt_reference in [false, true] {
+                let flags = ShaderFeatures {
+                    pt_restir_di: true, supermarket: true, interior_pbr: true, source_lighting,
+                    pt_reference, ..ShaderFeatures::NONE
+                };
+                let src = with_shader_features(flags, shader_source);
+                let m = wgpu::naga::front::wgsl::parse_str(&src).unwrap();
+                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                    .validate(&m).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                let mut shader = Shader::new(m);
+                let words = |xs: &[u32]| V::L(xs.iter().copied().map(V::U).collect());
+                // One pixel, a clear ray and unit diffuse response. W times the
+                // chosen PDF measures the initial RIS sum independently of its pick.
+                shader.stub("di_pos", V::vec(&[0., 0., 1., 1.]));
+                shader.stub("di_cluster_cell", words(&[2, 0]));
+                shader.stub("di_frame_count", V::U(2));
+                shader.stub("di_visibility", V::F(1.));
+                shader.stub("rt_rand2", V::vec(&[0.5, 0.5]));
+                shader.stub("di_ggx_spec", V::vec(&[0.; 3]));
+                let V::L(mut di) = shader.zeros("RtRestirDi") else { unreachable!() };
+                di[shader.member("RtRestirDi", "fwd")] = V::vec(&[0., 0., 1., 160.]);
+                di[shader.member("RtRestirDi", "size")] = words(&[1; 4]);
+                di[shader.member("RtRestirDi", "limits")] = V::vec(&[140., 200., 24., u32::from(pt_reference) as f32]);
+                shader.store(&shader.global("di"), V::L(di));
+                shader.picture("di_gb_n", 1, vec![V::vec(&[0.5, 1., 0.5, 1.])]);
+                shader.picture("di_gb_b", 1, vec![V::vec(&[1.; 4])]);
+                for name in ["di_gb_c", "di_gb_d", "di_g_out"] {
+                    shader.picture(name, 1, vec![V::vec(&[0.; 4])]);
+                }
+                let lamp = |kind, power, pad| V::L(vec![
+                    V::vec(&[0., 2., 1.]), V::F(power), V::vec(&[1.; 3]), V::F(4.),
+                    V::vec(&[0., -1., 0.]), V::F(-0.3), V::F(0.45), V::U(kind), V::F(0.5), V::F(pad),
+                ]);
+                let fixture = V::L(vec![
+                    V::vec(&[0., 2., 1., 4.]), V::vec(&[1., 1., 1., 3.]),
+                    V::vec(&[0.; 4]), V::vec(&[0.; 4]),
+                ]);
+                let run = |records: Vec<V>, count: usize| {
+                    let params = V::L(vec![
+                        V::vec(&[-2., 0., 4., 2.]), V::vec(&[1., 0., 0., 1.]),
+                        V::vec(&[-1., 3., 1., 0.]), V::vec(&[1., 1., 1., count as f32]),
+                    ]);
+                    let fixtures = V::L(vec![fixture.clone(); 64]);
+                    shader.store(&shader.global("rt_int"), V::L(vec![params, fixtures]));
+                    let mut ids = [2u32; 2]; // unused slots are beyond the current frame count
+                    for (i, _) in records.iter().enumerate() { ids[i] = i as u32; }
+                    shader.store(&shader.global("di_clusters"), words(&ids));
+                    shader.store(&shader.global("di_sky_lights"), V::L(records));
+                    shader.enter("di_initial", vec![words(&[0; 3])]);
+                    let out = shader.load(&shader.global("di_res_out"));
+                    let res = out.list()[0].list();
+                    res[1].f() * res[3].f()
+                };
+                let reused_power = |j: u32, z: f32| {
+                    let lamp = shader.call("di_reused_light", vec![V::U(2 + j), V::U(2), V::vec(&[0., 0., z])]).unwrap();
+                    lamp.list()[1].f()
+                };
+                let unit = (1.0_f32 - 0.5_f32.powi(4)).powi(2) / (4. + 0.45 * 0.5 + 0.22);
+                let check = |got: f32, power: f32| assert!((got - unit * power).abs() < 0.0001, "{got} for {power} cd");
+                check(run(vec![], 1), 3.);
+                assert_eq!(reused_power(0, 1.), 3.);
+                assert_eq!(reused_power(0, 3.), 0.);
+                check(run(vec![lamp(4, 5., 0.)], 1), 5.);
+                assert_eq!(reused_power(0, 1.), 0.);
+                check(run(vec![lamp(11, 5., -999.)], 1), 0.);
+                assert_eq!(reused_power(0, 1.), 0.);
+                check(run(vec![lamp(11, 0., -1.)], 1), 0.);
+                check(run(vec![lamp(11, 5., 1.)], 2), 8.);
+                assert_eq!(reused_power(1, 1.), 3.);
+                check(run(vec![lamp(4, 5., 0.), lamp(11, 7., 1.)], 2), 12.);
+                check(run(vec![lamp(11, 7., 1.), lamp(4, 5., 0.)], 2), 12.);
+                check(run(vec![lamp(4, 5., 0.)], 64), 5. + 63. * 3.);
+                assert_eq!(reused_power(63, 1.), 3.);
+            }
+        }
+    }
+
+    #[test]
     fn restir_di_shader_validates_and_matches_uniform_size() {
         use crate::look::{ShaderFeatures, with_shader_features};
         for interior_pbr in [false, true] {

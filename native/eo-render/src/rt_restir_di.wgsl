@@ -157,7 +157,50 @@ fn di_pack_tag(idx: u32, pos: vec3<f32>) -> u32 {
     return (idx & 0xFFFFu) | (di_light_pos_hash16(pos) << 16u);
 }
 
-fn di_fetch_unified_light(idx: u32, frame_count: u32) -> RtLocalLight {
+// The dedicated interior list backs up fixtures missing from this cluster.
+// Frame records own power and storey cuts even when they evaluate to black.
+// Match one-to-one before rejecting a receiver, as in rt_eval_local_lights.
+struct DiPracticals {
+    count: u32,
+    weight: f32,
+    seen: vec2u,
+};
+
+fn di_practicals(world: vec3f) -> DiPracticals {
+    var indoor: DiPracticals;
+// sf:INTERIOR_PBR+
+    let count = di_extra_int_count();
+    if (count > 0u) {
+        indoor.weight = rt_in_interior_lights(world);
+        if (indoor.weight > 0.) { indoor.count = count; }
+    }
+// sf:end
+    return indoor;
+}
+
+fn di_mark_clustered(li: RtLocalLight, indoor: ptr<function, DiPracticals>) {
+// sf:SOURCE_LIGHTING&INTERIOR_PBR|PT_RESTIR_DI&INTERIOR_PBR+
+    if ((*indoor).count > 0u && (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.) {
+        rt_mark_practical(li, (*indoor).count, &(*indoor).seen);
+    }
+// sf:end
+}
+
+// Recheck ownership at the receiving pixel. A donor may have seen a
+// fallback fixture that the current cluster supplies or that is outside.
+fn di_reused_practicals(rel: vec3f, frame_count: u32) -> DiPracticals {
+    var indoor = di_practicals(rel + di.cam.xyz);
+    if (indoor.count > 0u) {
+        let cell = di_cluster_cell(rel);
+        for (var k = 0u; k < cell.x; k++) {
+            let idx = di_clusters[cell.y + k];
+            if (idx < frame_count) { di_mark_clustered(di_sky_lights[idx], &indoor); }
+        }
+    }
+    return indoor;
+}
+
+fn di_fetch_unified_light(idx: u32, frame_count: u32, indoor: DiPracticals) -> RtLocalLight {
     if (idx < frame_count) {
         return di_sky_lights[idx];
     }
@@ -174,14 +217,13 @@ fn di_fetch_unified_light(idx: u32, frame_count: u32) -> RtLocalLight {
     li.pad = 0.0;
 // sf:INTERIOR_PBR+
     let j = idx - frame_count;
-    let n_int = min(u32(rt_int.params.light_scale.w + 0.5), 64u);
-    if (j < n_int && rt_int.params.y_active.z > 0.5) {
+    if (j < indoor.count && (indoor.seen[j >> 5u] & (1u << (j & 31u))) == 0u) {
         let il = rt_int.lights[j];
         let k_int = rt_int.params.light_scale.x * max(rt_int.params.light_scale.y, 0.55);
         li.pos = il.pos_range.xyz;
         li.range = il.pos_range.w;
         li.color = il.color_intensity.rgb;
-        li.intensity = il.color_intensity.w * k_int;
+        li.intensity = il.color_intensity.w * k_int * indoor.weight;
         li.dir = vec3<f32>(0.0, -1.0, 0.0);
         li.cos_outer = -0.5;
         li.cos_inner = 0.2;
@@ -190,6 +232,11 @@ fn di_fetch_unified_light(idx: u32, frame_count: u32) -> RtLocalLight {
     }
 // sf:end
     return li;
+}
+
+fn di_reused_light(idx: u32, frame_count: u32, rel: vec3f) -> RtLocalLight {
+    if (idx < frame_count) { return di_sky_lights[idx]; }
+    return di_fetch_unified_light(idx, frame_count, di_reused_practicals(rel, frame_count));
 }
 
 fn di_pos(px: vec2<i32>) -> vec4<f32> {
@@ -311,7 +358,8 @@ fn di_eval_light(
     rough: f32,
 ) -> DiEval {
     var out = DiEval(vec3<f32>(0.0), 0.0, vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 0.35, li.pos, false);
-    if (li.intensity <= 0.0 || li.range <= 0.05 || di_skip_kind(li.kind)) {
+    if (li.intensity <= 0.0 || li.range <= 0.0 || di_skip_kind(li.kind)
+        || (li.pad < -500. && world.y < li.pad + 1000.)) {
         return out;
     }
     let dv = li.pos - world;
@@ -335,7 +383,8 @@ fn di_eval_light(
     let d2 = max(d2_raw, 0.04);
     let dist = sqrt(max(d2_raw, 1e-8));
     let l = dv / dist;
-    let r2 = d2 / (r_max * r_max);
+    // The 20 cm finite-source floor belongs only in attenuation.
+    let r2 = d2_raw / (r_max * r_max);
     let w = clamp(1.0 - r2 * r2, 0.0, 1.0);
     let w2 = w * w;
     if (w2 <= 1e-5) {
@@ -566,8 +615,9 @@ fn di_initial(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cell = di_cluster_cell(c.xyz);
     let cl_count = cell.x;
     let cl_base = cell.y;
-    let extra_int = di_extra_int_count();
-    let total_local = cl_count + extra_int;
+    let world = c.xyz + di.cam.xyz;
+    var indoor = di_practicals(world);
+    let total_local = cl_count + indoor.count;
     if (total_local == 0u) {
         di_res_out[lin] = di_empty_reservoir();
         textureStore(di_g_out, hp, vec4<f32>(0.0, 1.0, 0.0, DI_NONE));
@@ -595,7 +645,6 @@ fn di_initial(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rough = abs(gc.a);
     let gd_f = select(gd.rgb, vec3<f32>(gd.r), gc.a < 0.0);
     let f0 = di_recover_f0(gd_f, n, v);
-    let world = c.xyz + di.cam.xyz;
     let frame = u32(di.cam.w);
     let frame_count = di_frame_count();
 
@@ -608,11 +657,15 @@ fn di_initial(@builtin(global_invocation_id) gid: vec3<u32>) {
     var best_pad = 0.45;
 
     for (var k = 0u; k < total_local; k = k + 1u) {
-        let idx = select(frame_count + (k - cl_count), di_clusters[cl_base + k], k < cl_count);
-        if (k < cl_count && idx >= frame_count) {
-            continue;
+        var idx: u32;
+        if (k < cl_count) {
+            idx = di_clusters[cl_base + k];
+            if (idx >= frame_count) { continue; }
+        } else {
+            idx = frame_count + (k - cl_count);
         }
-        let li = di_fetch_unified_light(idx, frame_count);
+        let li = di_fetch_unified_light(idx, frame_count, indoor);
+        if (k < cl_count) { di_mark_clustered(li, &indoor); }
         let ev = di_eval_light(li, world, n, v, gb_rgb, f0, rough);
         if (ev.valid) {
             let wi = ev.target_pdf;
@@ -720,7 +773,7 @@ fn di_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         var matched_idx = DI_EMPTY_IDX;
         var matched_li: RtLocalLight;
         if (p_idx < count) {
-            let li0 = di_fetch_unified_light(p_idx, frame_count);
+            let li0 = di_reused_light(p_idx, frame_count, c.xyz);
             if (di_pack_tag(p_idx, li0.pos) == prev.light_tag) {
                 matched_idx = p_idx;
                 matched_li = li0;
@@ -831,6 +884,10 @@ fn di_spatial_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     let frame_count = di_frame_count();
     let count = min(frame_count + di_extra_int_count(), DI_MAX_LIGHTS);
 
+    // Only a fallback candidate needs the receiver's ownership mask.
+    // Build it once for all spatial candidates and final shading.
+    var indoor: DiPracticals;
+    var checked_indoor = false;
     var chosen_tag = center.light_tag;
     var chosen_w = center.w;
     var chosen_pdf = center.target_pdf;
@@ -844,9 +901,7 @@ fn di_spatial_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         let c_idx = di_light_index(center);
         let c_valid = c_idx < count && center.w > 0.0 && center.target_pdf > 1e-7;
         var c_li: RtLocalLight;
-        if (c_valid) {
-            c_li = di_fetch_unified_light(c_idx, frame_count);
-        }
+        if (c_valid && c_idx < frame_count) { c_li = di_sky_lights[c_idx]; }
 
         var w_sum = 0.0;
         var canonical_m_w = 0.0;
@@ -890,7 +945,11 @@ fn di_spatial_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
             let q_idx = di_light_index(r_q);
             // Pairwise MIS weight for neighbor `q`'s sample evaluated at center `p0`.
             if (q_idx < count && r_q.w > 0.0) {
-                let q_li = di_fetch_unified_light(q_idx, frame_count);
+                if (q_idx >= frame_count && !checked_indoor) {
+                    indoor = di_reused_practicals(c0.xyz, frame_count);
+                    checked_indoor = true;
+                }
+                let q_li = di_fetch_unified_light(q_idx, frame_count, indoor);
                 let ev_at_0 = di_eval_light(q_li, world0, n0, v0, gb0_rgb, f0_0, rough0);
                 if (ev_at_0.valid) {
                     let m_i = max(center.m, 1.0);
@@ -918,6 +977,7 @@ fn di_spatial_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let q_gd = textureLoad(di_gb_d, qpx, 0);
                 let q_gd_f = select(q_gd.rgb, vec3<f32>(q_gd.r), q_gc_a < 0.0);
                 let q_f0 = di_recover_f0(q_gd_f, gq.xyz, q_v);
+                if (c_idx >= frame_count) { c_li = di_reused_light(c_idx, frame_count, qc.xyz); }
                 let ev_c_at_q = di_eval_light(c_li, q_world, gq.xyz, q_v, q_gb_rgb, q_f0, q_rough);
                 let p_c_at_q = select(0.0, ev_c_at_q.target_pdf, ev_c_at_q.valid);
                 let m_i = max(center.m, 1.0);
@@ -947,7 +1007,10 @@ fn di_spatial_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     var direct_rgb = vec3<f32>(0.0);
     let final_idx = chosen_tag & 0xFFFFu;
     if (final_idx < count && chosen_w > 0.0) {
-        let li = di_fetch_unified_light(final_idx, frame_count);
+        if (final_idx >= frame_count && !checked_indoor) {
+            indoor = di_reused_practicals(c0.xyz, frame_count);
+        }
+        let li = di_fetch_unified_light(final_idx, frame_count, indoor);
         let ev = di_eval_light(li, world0, n0, v0, gb0_rgb, f0_0, rough0);
         if (ev.valid) {
             let ray_o = world0 + n0 * (di.params.x + di.params.y * g0.w);

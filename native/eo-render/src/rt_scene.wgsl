@@ -2332,7 +2332,7 @@ fn rt_lamp_visible(a: RtLamp, p: vec3f, h: RtHit, v: vec3f, spec: ptr<function,v
 // sf:SOURCE_LIGHTING+
     return rgb;
 }
-// sf:SOURCE_LIGHTING&INTERIOR_PBR+
+// sf:SOURCE_LIGHTING&INTERIOR_PBR|PT_RESTIR_DI&INTERIOR_PBR+
 // A frame record carries the actual shape and current power. Use the
 // dedicated upload only for lamps absent from this view. Match one-to-one
 // so even co-located practicals remain distinct, through the entire portal.
@@ -2349,9 +2349,9 @@ fn rt_mark_practical(li: RtLocalLight, count: u32, seen: ptr<function,vec2u>) {
             && all(a.dir_pad.xyz == li.dir)
             && all(a.pos_range == vec4f(li.pos, li.range))
             && all(a.color_intensity.rgb == li.color)) {
-// sf:SOURCE_LIGHTING&INTERIOR_PBR&!RT_INTERIOR_EMITTERS+
+// sf:SOURCE_LIGHTING&INTERIOR_PBR&!RT_INTERIOR_EMITTERS|PT_RESTIR_DI&INTERIOR_PBR+
         if (all(a.pos_range == vec4f(li.pos, li.range)) && all(a.color_intensity.rgb == li.color)) {
-// sf:SOURCE_LIGHTING&INTERIOR_PBR+
+// sf:SOURCE_LIGHTING&INTERIOR_PBR|PT_RESTIR_DI&INTERIOR_PBR+
             (*seen)[word] |= bit;
             return;
         }
