@@ -197,5 +197,144 @@ class Footways(unittest.TestCase):
         self.assertIn("identical images", str(self.report("incomplete")["gaps"]))
 
 
+def spline_captures(root):
+    on, _ = pair(root)
+    straight, ordinary = root / "straight", root / "ordinary"
+    for folder, session in ((straight, "host2"), (ordinary, "host3")):
+        shutil.copytree(on, folder)
+        for f in folder.glob("*.json"):
+            f.write_text(f.read_text().replace("host1-", session+"-"))
+    for folder in (on, straight, ordinary):
+        curved = folder != straight
+        pin = folder / "capture/settings-layer.json"
+        pin.parent.mkdir()
+        flight.save(pin, dict(schema="eo-scoped-settings/1", at={"world": {"geometry/footways.splines": int(curved)}}))
+        info = paths.read(folder / "inputs.json")
+        info["layer"] = dict(path="capture/settings-layer.json", sha256=paths.digest(pin.read_bytes()))
+        info["args"].extend(["--settings-layer", str(root / (folder.name+".json"))])
+        if folder == ordinary:
+            info["args"][info["args"].index("--planet-clusters")] = "--no-planet-clusters"
+            flight.replace(folder / "earth_features.json", lambda f: f["rendering"]["activation"]["features"]
+                           ["planet-clusters"].update(resolved=False, launch_request=False, active=False))
+        flight.save(folder / "inputs.json", info)
+        for i, name in enumerate(paths.region.REGIONS + paths.LENS):
+            source = folder / (name+".json")
+            frame = paths.read(source)
+            render = frame["rendering"]
+            gpu = render["regional_clusters_gpu"]
+            grid = render["planet"]["surface"]["surveyed_paths"]
+            grid.update(segments=3+curved, splines=dict(requested=curved, active=curved,
+                        bound_spans=int(curved), spans=int(curved), chords=2*curved,
+                        fallback_reason=None if curved else "straight chords selected"))
+            if folder == ordinary:
+                planet = frame["planet"]
+                flight.receipt(folder, name, planet["eye_llh"], False, planet["package_revision"], "host3", i)
+                raw = paths.read(source)["rendering"]
+                render["planet"]["clusters"] = raw["planet"]["clusters"]
+                direct = raw["regional_clusters_gpu"]
+                direct.update(sampled_camera=gpu["sampled_camera"], camera=frame["camera"])
+                render["regional_clusters_gpu"] = direct
+            else:
+                p = gpu["terrain_paths"]
+                sample = p["sample"]
+                sample["spline"] = None
+                if curved:
+                    sample.update(to_xz_m=[3., .0625], next_xz_m=[7., 1.],
+                                  spline=dict(chord=0, chords=2, scan="road",
+                                              control_xz_m=[[0., 0.], [2., 0.], [4., .125], [6., .125]]))
+                p.update(selected_spline_leaves=int(curved), spline_sample=sample if curved else None)
+            flight.save(source, frame)
+            (folder / (name+".png")).write_bytes(png(i+20*curved))
+    return on, straight, ordinary
+
+
+class ScopedSplines(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.on, self.line, self.ordinary = spline_captures(Path(temp.name))
+
+    def report(self, expected):
+        report = paths.verify(self.on, self.line, self.ordinary)
+        self.assertEqual(report["state"], expected, str(report["errors"] + report["gaps"]))
+        return report
+
+    def reject(self, file, edit, message):
+        old = file.read_bytes()
+        try:
+            flight.replace(file, edit)
+            self.assertIn(message, str(self.report("invalid")["errors"]))
+        finally:
+            file.write_bytes(old)
+
+    def test_curved_straight_and_direct_terrain(self):
+        result = self.report("observed")
+        self.assertEqual(len(result["pairs"]), 5)
+        self.assertIsNone(result["visible_path_pixels"])
+        active, line, ordinary = (result["arms"][k]["frames"][0] for k in paths.SPLINE_LABELS)
+        self.assertEqual(active["paths"]["selected_spline_leaves"], 1)
+        self.assertEqual(line["source_segments"], active["source_segments"])
+        self.assertEqual(line["paths"]["selected_bend_leaves"], 1)
+        self.assertIsNone(line["paths"]["spline_sample"])
+        self.assertGreater(ordinary["direct_indices"], 0)
+        self.assertNotIn("paths", ordinary)
+
+    def test_tampered_pins_and_control_mismatches(self):
+        info = self.line / "inputs.json"
+        self.reject(info, lambda f: f["args"].extend(["--settings-layer", "more"]), "ambiguous")
+        self.reject(info, lambda f: f["args"].append("--no-rt-gi"), "Inputs differ")
+        self.reject(self.ordinary / "inputs.json", lambda f: f["args"].append("--planet-clusters"),
+                    "explicit paired")
+        layer = self.line / "capture/settings-layer.json"
+        self.reject(layer, lambda f: f.update(about="changed"), "Changed startup layer")
+        flight.replace(layer, lambda f: f["at"]["world"].update({"geometry/footways.splines": 1}))
+        flight.replace(info, lambda f: f["layer"].update(sha256=paths.digest(layer.read_bytes())))
+        self.assertIn("world spline endpoint", str(self.report("invalid")["errors"]))
+
+    def test_real_selected_chord_and_material_required(self):
+        def mutate(file, message, change):
+            self.reject(self.on / file, lambda f: change(f["rendering"]["regional_clusters_gpu"]
+                        ["terrain_paths"]["spline_sample"]), message)
+
+        mutate("region.json", "selected terrain", lambda s: s.update(slot=0))
+        mutate("region-across.json", "sampled cubic", lambda s: s.update(to_xz_m=[3., .07]))
+        mutate("region-return.json", "cubic controls", lambda s: s["spline"].update(chord=2))
+        mutate("lens-edited.json", "linear path", lambda s: s["spline"].update(scan="absent"))
+        self.reject(self.line / "region.json", lambda f: f["rendering"]["regional_clusters_gpu"]
+                    ["terrain_paths"].update(selected_spline_leaves=1), "Stale selected")
+        self.reject(self.ordinary / "region.json", lambda f: f["rendering"]["planet"]["surface"]
+                    ["surveyed_paths"].update(segments=5), "surveys differ")
+        self.reject(self.ordinary / "region.json", lambda f: f["rendering"]["planet"]["surface"]
+                    ["surveyed_paths"]["splines"].update(requested=False), "Unmatched spline")
+
+    def test_exact_initial_pose_and_projection_and_no_ordinary_selector(self):
+        def stale_eye(f):
+            for camera in (f["camera"], f["rendering"]["regional_clusters_gpu"]["camera"]):
+                camera["eye_m"][0] += 1.
+
+        self.reject(self.ordinary / "region.json", stale_eye, "Differing initial camera")
+        self.reject(self.line / "region-across.json", lambda f: f["rendering"]["regional_clusters_gpu"]
+                    ["sampled_camera"].update(view_proj=[2.]*16), "Wrong regional lens")
+        self.reject(self.ordinary / "region.json", lambda f: f["rendering"]["regional_clusters_gpu"]
+                    .update(terrain_paths={"selected_spline_leaves": 1}), "retained paths")
+        for file in self.ordinary.glob("*.json"):
+            file.write_text(file.read_text().replace("host3-", "host1-"))
+        self.assertIn("Reused spline session", str(self.report("invalid")["errors"]))
+
+    def test_no_selection_or_missing_finish_cannot_demonstrate_curves(self):
+        def clear(frame):
+            p = frame["rendering"]["regional_clusters_gpu"]["terrain_paths"]
+            p["sample"]["spline"] = None
+            p.update(selected_spline_leaves=0, spline_sample=None)
+
+        flight.replace(self.on / "region-across.json", clear)
+        flight.replace(self.ordinary / "region-return.json", lambda f: f["rendering"]["planet"]["surface"]
+                       ["surveyed_paths"]["splines"].update(bound_spans=0, active=False,
+                                                            fallback_reason="finish layer unavailable"))
+        result = self.report("incomplete")
+        self.assertIn("No selected curved span", str(result["gaps"]))
+        self.assertIn("finish layer unavailable", str(result["gaps"]))
+
+
 if __name__ == "__main__":
     unittest.main()
