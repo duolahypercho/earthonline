@@ -244,6 +244,13 @@ class SecondarySource(unittest.TestCase):
             with self.subTest(edit=edit), self.assertRaises(ValueError):
                 pair.verify(self.on, self.off)
 
+    def test_missing_registration_is_explicit_even_when_addresses_match(self):
+        for folder, doc in ((self.on, self.enabled), (self.off, self.control)):
+            last(doc)["probe"]["sources"]["spans"][0]["upload"] = None
+            save(folder / "road.json", doc)
+            with self.assertRaisesRegex(ValueError, "paired upload identity"):
+                pair.verify(self.on, self.off)
+
     def test_identical_digests_cannot_contradict_camera_registration(self):
         self.relocate()
         for folder, doc in ((self.on, self.enabled), (self.off, self.control)):

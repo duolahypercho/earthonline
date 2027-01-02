@@ -64,9 +64,9 @@ def same_source(item, full):
             "different source geometry or material")
     moved = any(item[k] != full[k] for k in addresses)
     left, right = item.get("upload"), full.get("upload")
-    if left is not None or right is not None or moved:
+    if "upload" in item or "upload" in full or moved:
         require(left is not None and right is not None,
-                "paired upload identity required for relocated or individually identified spans")
+                "paired upload identity required for new or relocated spans")
         require(all(left[k] == right[k] for k in (*PRIMITIVE, "index_offset")),
                 "different uploaded primitive or material")
     return moved
