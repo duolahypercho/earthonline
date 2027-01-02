@@ -305,6 +305,16 @@ impl super::PeopleStrandsGpu {
     }
 }
 
+// Match the fixed-function output of the reference geometry draw. The
+// independent texel composite uses the shader's texture-source default.
+fn ordered_blend_options() -> wgpu::PipelineCompilationOptions<'static> {
+    let mut options = wgpu::PipelineCompilationOptions::default();
+    if cfg!(target_vendor = "apple") {
+        options.constants = &[("SK_ORDERED_PRODUCTS", 1.0)];
+    }
+    options
+}
+
 impl Stacks {
     /// `draw` and `order` are the pass's two shaders (`stacks_draw_source`, `stacks_order_source`)
     /// for lists of `list` records.
@@ -415,7 +425,7 @@ impl Stacks {
                 layout: Some(&pipeline_layout(groups)),
                 module,
                 entry_point: Some(entry),
-                compilation_options: Default::default(),
+                compilation_options: if entry == "blend" { ordered_blend_options() } else { Default::default() },
                 cache: None,
             })
         };

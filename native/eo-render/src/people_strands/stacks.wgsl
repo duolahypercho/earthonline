@@ -230,9 +230,19 @@ fn cut(x: vec3<f32>) -> vec3<f32> {
     return select(small, normal, abs(x) >= vec3<f32>(6.103515625e-5));
 }
 
-// One source-over blend into Rgba16Float as Apple's blend unit computes it, bit for bit.
+// On Metal an ordered strand draw rounds each product separately. A
+// texture-only source-over instead fuses the destination term. Both then
+// truncate the sum to the HDR attachment precision. See the isolated
+// geometry / texel / depth / discard probes in stacks/tests/replay.rs.
+override SK_ORDERED_PRODUCTS: bool = false;
+
 fn over(source: vec4<f32>, below: vec3<f32>) -> vec3<f32> {
-    return cut(fma(below, vec3<f32>(1.0 - source.a), source.rgb * source.a));
+    let transmission = vec3<f32>(1.0 - source.a);
+    let covered = source.rgb * source.a;
+    if (SK_ORDERED_PRODUCTS) {
+        return cut(below * transmission + covered);
+    }
+    return cut(fma(below, transmission, covered));
 }
 
 fn texel(slot: u32) -> vec4<f32> {

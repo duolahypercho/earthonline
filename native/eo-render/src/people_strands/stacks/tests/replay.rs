@@ -282,7 +282,7 @@ pub(super) fn first_pixel(
         layout: Some(&pipeline_layout),
         module: &module,
         entry_point: Some("inspect_pixel"),
-        compilation_options: Default::default(),
+        compilation_options: ordered_blend_options(),
         cache: None,
     });
     // Read bounded lists from the failing draw. No extra rasterization or
