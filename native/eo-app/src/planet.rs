@@ -216,11 +216,14 @@ pub(crate) fn footway_splines(start: Option<&eo_data::scoped::Layer>) -> Option<
     let mut store = crate::scoped_settings::store().ok()?;
     let key = "geometry/footways.splines";
     let (_, param) = store.setting(key)?;
-    let layer = eo_data::scoped::Layer::default();
-    let value = start.unwrap_or(&layer).resolve(key, param, &eo_data::scoped::Here::default(), &Value::Number(1.)).value;
+    // This restart setting accepts world scope only. The startup layer
+    // has already passed the same validation as the live record store.
+    let value = start.and_then(|s| s.at.get("world"))
+        .and_then(|world| world.values.get(key)).unwrap_or(&param.value);
     let Value::Number(value) = value else { return None };
+    let enabled = *value >= 0.5;
     store.set_drawn("geometry/footways");
-    Some(value >= 0.5)
+    Some(enabled)
 }
 
 impl Cook {
