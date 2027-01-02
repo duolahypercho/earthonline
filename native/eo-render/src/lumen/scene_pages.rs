@@ -589,8 +589,22 @@ fn recycle_slot(
     );
 
     // Change the two light sources separately without touching visibility.
+    // Keep the sun above twilight. Terrain is a street receiver whose
+    // fallback lamps turn on when Look.sun is left at the horizon.
     let mut dark = lit.to_vec();
     dark[4..7].fill(0.);
+    const SUN_Y: usize = 41 * 4 + 1;
+    let mut dusk = dark.clone();
+    dusk[SUN_Y] = 0.;
+    light(&dusk);
+    let (lamps, _) = frame(first, true);
+    assert!(
+        lamps.iter().any(|t| f32::from_bits(t[0]) > 0.),
+        "the dusk control must receive fallback lamp light"
+    );
+    light(lit);
+    let (daylight, _) = frame(first, true);
+    assert!(daylight.iter().zip(&warm).all(|(a, b)| a[..4] == b[..4]));
     light(&dark);
     let (sky, direct) = frame(first, true);
     let counts = &direct["radiosity"]["counts"];
@@ -707,6 +721,7 @@ fn exercise_capture(case: CaptureCase) {
                 uniform[4..8].copy_from_slice(&[1., 1.5, 2., 1.]);
                 if recycle {
                     // A lit hemisphere gives the unoccluded bounce nonzero energy.
+                    uniform[41 * 4 + 1] = 1.; // Look.sun.y, no dusk street lamps
                     uniform[16..19].fill(1.);
                     uniform[20..23].fill(1.);
                 }
