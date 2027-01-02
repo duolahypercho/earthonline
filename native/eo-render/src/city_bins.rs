@@ -218,6 +218,64 @@ fn own<'a>(l: &List, p: &'a ClassPipelines) -> Option<&'a RenderPipeline> {
     }
 }
 
+/// The current camera's draw decision. A selected bin can use the ordinary
+/// shaders without a Nanite owner binding. Neither implies a material return.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CameraDraw {
+    Binned { ownership_binding: bool },
+    Bypassed(&'static str),
+}
+
+impl CameraDraw {
+    pub(crate) fn report(self) -> serde_json::Value {
+        let (active, bound, fallback) = match self {
+            Self::Binned { ownership_binding } => (true, ownership_binding, None),
+            Self::Bypassed(reason) => (false, false, Some(reason)),
+        };
+        serde_json::json!({"active":active, "ownership_binding":bound, "fallback":fallback})
+    }
+}
+
+// Completely ordinary cameras have no cluster receipt. Capture just the
+// requested encode, never a counter from a previous frame or another camera.
+thread_local! {
+    static CAPTURE: std::cell::Cell<Option<(u8, Option<CameraDraw>)>> = const { std::cell::Cell::new(None) };
+}
+
+impl CameraDraw {
+    pub(crate) fn record(self) {
+        if let Some((count, _)) = CAPTURE.get() {
+            CAPTURE.set(Some((count.saturating_add(1), Some(self))));
+        }
+    }
+}
+
+pub fn capture_camera(encode: impl FnOnce()) -> serde_json::Value {
+    struct Restore(Option<(u8, Option<CameraDraw>)>);
+    impl Drop for Restore {
+        fn drop(&mut self) { CAPTURE.set(self.0); }
+    }
+    let _restore = Restore(CAPTURE.replace(Some((0, None))));
+    encode();
+    match CAPTURE.take() {
+        Some((1, Some(draw))) => draw.report(),
+        _ => serde_json::Value::Null,
+    }
+}
+
+#[test]
+fn city_bins_camera_receipt_requires_one_current_encode() {
+    let binned = CameraDraw::Binned { ownership_binding: true };
+    let ordinary = CameraDraw::Bypassed("occlusion disabled");
+    let saved = capture_camera(|| {
+        binned.record();
+        assert_eq!(capture_camera(|| ordinary.record()), ordinary.report());
+    });
+    assert_eq!(saved, binned.report());
+    assert!(capture_camera(|| {}).is_null());
+    assert!(capture_camera(|| { ordinary.record(); binned.record(); }).is_null());
+}
+
 /// What every pass of one frame by bins uses.
 pub(crate) struct Frame {
     targets: Arc<Targets>,
@@ -1326,6 +1384,10 @@ impl CityBins {
             enc.clear_buffer(&self.state, LOOK_CLEAR.start, Some(LOOK_CLEAR.end - LOOK_CLEAR.start));
             look.stage.store(COPIED, Ordering::Release);
         }
+    }
+
+    pub(crate) fn camera_draw(&self) -> CameraDraw {
+        CameraDraw::Binned { ownership_binding: self.camera_owners }
     }
 
     /// Step 2, in the city's G-buffer pass with groups 0 and 1 bound. Leaves its own group 2.

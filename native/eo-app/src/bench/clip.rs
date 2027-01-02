@@ -1345,6 +1345,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         }
         let mut enc = io.ctx.device.create_command_encoder(&Default::default());
         let hero_draw_calls;
+        let mut city_bin_draw = Value::Null;
         let mut lumen_sample = None;
         {
             let ts = match (drs_perf.as_mut(), drs_fg.as_ref()) {
@@ -1352,7 +1353,14 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 _ => None,
             }.or_else(|| sample.as_ref().map(|(rec, index)| rec.mark(*index)));
             let mut encode = || {
-                let mut draw = || io.renderer.encode(&mut enc, io.attach, io.resolve, &io.targets.depth, ts);
+                let mut draw = || {
+                    let mut camera = || io.renderer.encode(&mut enc, io.attach, io.resolve, &io.targets.depth, ts);
+                    if i % every == 0 {
+                        city_bin_draw = eo_render::city_bins::capture_camera(camera);
+                    } else {
+                        camera();
+                    }
+                };
                 if i % every == 0 && let Some(sample) = &mut tracked {
                     sample.watch.capture(draw);
                 } else {
@@ -1508,6 +1516,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             if let Some(sample) = &mut tracked {
                 record["tracked_models"] = sample.report(io, &cam)?;
             }
+            record["city_bin_draw"] = city_bin_draw;
             record["sun_cutout_shadows"] = io.renderer.look.sun_cutout_status();
             record["virtual_shadow_maps"] = clip_shadow_interval(
                 &mut previous_pages, &mut first_draw, i, io.renderer.virtual_shadow_stats(),

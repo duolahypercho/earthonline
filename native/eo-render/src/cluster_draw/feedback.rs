@@ -70,6 +70,7 @@ impl PageOrigin {
 pub(super) struct Source {
     pub(super) frame: Option<PresentedFrame>,
     pub(super) shading_active: bool,
+    pub(super) city_bins: Option<crate::city_bins::CameraDraw>,
     pub(super) traversal: bool,
     pub(super) packed: bool,
     pub(super) pages: Option<PageOrigin>,
@@ -278,6 +279,7 @@ impl super::ClusterDraw {
             "consumed_serial": consumed,
             "retired_through": retired,
             "source_shading_active": source.shading_active,
+            "city_bins": source.city_bins.map(crate::city_bins::CameraDraw::report),
             "winner_comparison": source.shading_active.then(|| comparison(winners)).flatten(),
             "unculled_reference": source.shading_active.then(|| unculled(winners)).flatten(),
             "visibility_input": source.shading_active.then_some(n.visibility_input),
@@ -380,6 +382,7 @@ impl ClusterStats {
         // Otherwise retain the older identity but suppress its values for a gap.
         let skipped = f.skipped && sample.is_none_or(|s| s.serial != self.submitted_serial);
         let measured = sample.filter(|_| !skipped).map(|s| s.origin).unwrap_or_default();
+        runtime["city_bins"] = measured.city_bins.map_or(Value::Null, crate::city_bins::CameraDraw::report);
         runtime["winner_comparison"] = if measured.shading_active {
             comparison(f.winners).unwrap_or(Value::Null)
         } else { Value::Null };
@@ -463,6 +466,7 @@ mod tests {
         Source {
             frame: Some(PresentedFrame { frame: n, revision: Some((0xab, n + 10)) }),
             shading_active: true,
+            city_bins: None,
             traversal: true,
             packed: true,
             pages: None,
@@ -503,6 +507,33 @@ mod tests {
         s.retire_feedback();
         assert!(s.nanite_runtime()["winner_comparison"].is_null());
         assert!(s.nanite_runtime()["unculled_reference"].is_null());
+    }
+
+    #[test]
+    fn nanite_feedback_city_bins_follow_the_consumed_camera_not_the_last_request() {
+        use crate::city_bins::CameraDraw::{Binned, Bypassed};
+        let mut s = stats();
+        let active = Source { city_bins: Some(Binned { ownership_binding: true }), ..frame(9) };
+        let fallback = Source { city_bins: Some(Bypassed("occlusion disabled")), ..frame(10) };
+        s.submit_feedback(active, false);
+        assert!(s.nanite_runtime()["city_bins"].is_null());
+        s.submit_feedback(fallback, false);
+        assert!(s.accept_feedback(1, 0, active));
+        assert_eq!(s.nanite_runtime()["city_bins"],
+            json!({"active":true, "ownership_binding":true, "fallback":null}));
+        assert!(s.accept_feedback(2, 1, fallback));
+        assert_eq!(s.nanite_runtime()["city_bins"],
+            json!({"active":false, "ownership_binding":false, "fallback":"occlusion disabled"}));
+        // The ordinary control can draw bins with no Nanite paint binding.
+        let ordinary = Source {
+            shading_active: false, city_bins: Some(Binned { ownership_binding: false }), ..frame(11)
+        };
+        s.submit_feedback(ordinary, true);
+        assert!(s.nanite_runtime()["city_bins"].is_null());
+        assert!(s.accept_feedback(3, 2, ordinary));
+        assert_eq!(s.nanite_runtime()["city_bins"],
+            json!({"active":true, "ownership_binding":false, "fallback":null}));
+        assert!(s.nanite_runtime()["winner_comparison"].is_null());
     }
 
     #[test]

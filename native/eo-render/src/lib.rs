@@ -5884,12 +5884,35 @@ impl Renderer {
         let tube_lamps = lamp_kinds::wanted() && self.look.sky.tube_lamps();
         if let Some(b) = &self.city_bins { b.set_near(&self.queue, self.old_light_near(rt.is_some())); }
         // (`--city-bins`) the city by faces and materials; anything unusual keeps the lists' own shaders.
-        let bins = self.city_bins.as_ref().zip(city_bounds.as_ref()).filter(|_| {
-            rt.is_some() && occlusion && fb.is_none() && previews.is_empty() && live_city.is_none() && counting.is_none()
-                && self.city_probe.is_none() && drs_active_size.is_none() && scaled_depth.is_none() && !self.debug_ids
-                && self.cluster_draw.as_ref().is_none_or(|c| c.in_arena() && c.material_layout().is_some())
-                && lab::toggle_u32("city_skip", 0) == 0 && lab::toggle_bool("city_bins", true)
-        }).and_then(|(b, bounds)| Some((b, bounds, b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size, tube_lamps)?)));
+        let bins = (|| {
+            let b = self.city_bins.as_ref().ok_or_else(|| {
+                if !city_bins::on() { "disabled" }
+                else if self.class_rt_pipelines.is_none() { "no traced material classes" }
+                else if virtual_texture::enabled() && self.vt_visible.is_none() { "no visible virtual texture feedback" }
+                else { "unsupported renderer configuration" }
+            })?;
+            let bounds = city_bounds.as_ref().ok_or("no counted city lists")?;
+            if rt.is_none() { return Err("no live traced G-buffer"); }
+            if !occlusion { return Err("occlusion disabled"); }
+            if fb.is_some() { return Err("bounded draws"); }
+            if !previews.is_empty() || live_city.is_some() { return Err("preview or live city"); }
+            if counting.is_some() || self.city_probe.is_some() || self.debug_ids { return Err("diagnostic override"); }
+            if drs_active_size.is_some() || scaled_depth.is_some() { return Err("scaled viewport"); }
+            if self.cluster_draw.as_ref().is_some_and(|c| !c.in_arena() || c.material_layout().is_none()) {
+                return Err("incompatible camera material layout");
+            }
+            if lab::toggle_u32("city_skip", 0) != 0 || !lab::toggle_bool("city_bins", true) {
+                return Err("lab override");
+            }
+            let frame = b.begin(&self.queue, self.class_rt_pipelines.as_ref(), render_size, tube_lamps)
+                .ok_or("material pipelines unavailable")?;
+            Ok((b, bounds, frame))
+        })();
+        let bin_draw = match &bins {
+            Ok((b, _, _)) => b.camera_draw(),
+            Err(reason) => city_bins::CameraDraw::Bypassed(*reason),
+        };
+        let bins = bins.ok();
         // (`--drop-replaced-light`) and then the composite says what it kept
         if let Some((_, c, _)) = &rt { c.set_kept(bins.as_ref().filter(|(_, _, f)| f.near).map(|_| render_size)); }
         // (`--city-clusters`) the kit's walls by cluster in the faces pass
@@ -6666,11 +6689,12 @@ impl Renderer {
                 }
             }
         }
+        bin_draw.record();
         if city_view && let Some(c) = &self.cluster_draw {
             if shading_active && scene_light::enabled() && devlog::enabled() {
                 c.audit_camera(enc, &draw_bg, self, active_depth, active_size);
             }
-            c.feedback_for(enc, origin, shading_active);
+            c.camera_feedback(enc, origin, shading_active, Some(bin_draw));
         }
         if city_view && rest_meas & 2 == 0 && let Some(p) = self.props.get() {
             p.foliage_feedback(enc);

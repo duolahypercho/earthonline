@@ -1477,11 +1477,22 @@ impl ClusterDraw {
         frame: Option<PresentedFrame>,
         shading_active: bool,
     ) {
+        self.camera_feedback(enc, frame, shading_active, None);
+    }
+
+    pub(crate) fn camera_feedback(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        frame: Option<PresentedFrame>,
+        shading_active: bool,
+        city_bins: Option<crate::city_bins::CameraDraw>,
+    ) {
         // A missing or bypassed audit cannot leave a request for a later view.
         self.reference_requested.store(false, Ordering::Relaxed);
         let mut stream = self.stream.lock().unwrap();
         let origin = feedback::Source {
             frame,
+            city_bins,
             pages: stream.page_origin,
             shading_active,
             traversal: self.traversal.is_some(),

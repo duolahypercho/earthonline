@@ -1590,6 +1590,7 @@ impl Io<'_> {
             && eo_render::rigid_vegetation::foliage_enabled()
             && self.renderer.groundcover.has_grass_feedback();
         let mut feedback = ShotFeedback::new(pages, clusters.is_some(), grass);
+        let mut city_bin_draw = Value::Null;
         let mut water_gi = None;
         let mut water_ppr = None;
         let mut water_mask = None;
@@ -1742,8 +1743,14 @@ impl Io<'_> {
                             receivers();
                         }
                     };
-                    if probe && candidate {
-                        sample = Some(self.renderer.sample_shot_city((frames + 1) as u64, render));
+                    if candidate {
+                        city_bin_draw = eo_render::city_bins::capture_camera(|| {
+                            if probe {
+                                sample = Some(self.renderer.sample_shot_city((frames + 1) as u64, render));
+                            } else {
+                                render();
+                            }
+                        });
                     } else {
                         render();
                     }
@@ -1819,6 +1826,7 @@ impl Io<'_> {
                     break img;
                 }
                 sample = None; // This candidate did not produce the saved image.
+                city_bin_draw = Value::Null;
                 lumen_sample = None;
                 atlas_sample = None;
                 prev = Some(img.rgba);
@@ -1933,6 +1941,7 @@ impl Io<'_> {
         img.write(png)?;
         let mut receipt = json!({
             "scene_light": scene_light,
+            "city_bin_draw": city_bin_draw,
             "virtual_texturing": self.renderer.cc0.virtual_report(),
             "meter_gap_ev": meter_gap,
             "frames": frames, "fixed_frames": fixed, "converged": converged.is_some(), "by": converged, "rms_8bit": last.0, "share_over_8_levels": last.1,
@@ -3778,6 +3787,9 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
         notes.push(format!("the temporal resolve did not converge in {} frames (RMS {})", taa["frames"], taa["rms_8bit"]));
     }
     let mut m = common.clone();
+    if let Some(draw) = taa.as_object_mut().and_then(|row| row.remove("city_bin_draw")) {
+        m.insert("city_bin_draw".into(), draw);
+    }
     // Read again for this picture: a first start finishes its scans after the run has begun.
     if let Some(w) = m.get_mut("wall_materials") {
         w["cc0_run_bits"] = json!(io.renderer.cc0.run_bits());
