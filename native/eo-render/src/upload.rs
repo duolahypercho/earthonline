@@ -908,3 +908,6 @@ pub fn bury(x: Box<dyn Send>) {
         drop(e.0);
     }
 }
+
+#[cfg(test)]
+mod shadow_tests;
