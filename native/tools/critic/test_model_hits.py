@@ -65,7 +65,10 @@ def clip(folder, enabled):
                          "--nanite-lod", "--nanite-pages", "--nanite-city" if enabled else "--no-nanite-city"])
     save(folder / "inputs.json", info)
     doc = json.loads((folder / "road.json").read_bytes())
-    doc["command_line"] = info["args"]
+    args = info["args"].copy()
+    args[args.index("--clip")+1] = str(folder / info["camera"]["path"])
+    doc["command_line"] = ["eo-app", "--measured-defaults", *args, "--out", str(folder)]
+    doc["build"].update(commit="a"*40, exe_sha256="c"*64)
     lo, hi = [0., 0., -4.], [1., 1., -3.]
     raw = check.feedback.CLUSTER.pack(*lo, 0, *hi, 24., 0, 3, 0, 6, 0, 0, 0, 0)
     bank = dict(first_serial=7, bank=0, source="Model", object=22)
@@ -186,6 +189,85 @@ class ModelHits(unittest.TestCase):
         self.assertEqual((second["original_material"], second["resolved_material"]), (18, 102))
         self.assertEqual(first["camera_sample"]["scene_id"], 22)
         self.assertIsNone(second["camera_sample"])
+
+    @staticmethod
+    def ordinary_sibling(row):
+        tracked = row["tracked_models"]
+        up = tracked["models"][0]["upload"]
+        part = up["parts"][4]
+        commands = tracked["opaque_draws"]["commands"]
+        command = dict(commands[0], slot=0, scene_id=part["scene_id"], first_index=part["first_index"],
+                       index_count=part["index_count"], base_vertex=up["base_vertex"])
+        commands.append(command)
+        return command
+
+    def test_active_unbanked_draw_must_use_its_own_full_original_range(self):
+        self.tracked_pair()
+        for change in (dict(first_index=999), dict(first_index=BANK_BASE), dict(index_count=0),
+                       dict(index_count=3), dict(base_vertex=4), dict(scene_id=21)):
+            doc = deepcopy(self.doc)
+            self.ordinary_sibling(doc["frames"][0]).update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check.compare(doc, self.control, ["house"])
+
+    def test_unbanked_fallback_requires_original_submissions_on_the_same_pair(self):
+        self.tracked_pair()
+        result = check.verify(self.on, self.off)
+        self.assertEqual(result["fallback_state"], "unobserved")
+        self.assertEqual(result["registration_state"], "observed")
+        self.ordinary_sibling(self.doc["frames"][0])
+        self.ordinary_sibling(self.control["frames"][1])
+        save(self.on / "road.json", self.doc)
+        save(self.off / "road.json", self.control)
+        result = check.verify(self.on, self.off)
+        tracked = result["clips"]["road"]["tracked_models"]["house"]
+        self.assertEqual(result["fallback_state"], "incomplete")
+        self.assertEqual(tracked["unmatched_fallback_parts"], [4])
+        self.assertEqual(tracked["paired_fallback_commands"], [])
+        self.assertEqual(result["registration_state"], "incomplete")
+        self.assertTrue(result["paired_ray_transition"])
+        self.ordinary_sibling(self.doc["frames"][1])
+        save(self.on / "road.json", self.doc)
+        result = check.verify(self.on, self.off)
+        self.assertEqual((result["fallback_state"], result["registration_state"]), ("observed", "observed"))
+        tracked = result["clips"]["road"]["tracked_models"]["house"]
+        self.assertEqual(tracked["visible_parts"], [2])
+        self.assertEqual([p["part"] for p in tracked["paired_commands"]], [2])
+        pair, = tracked["paired_fallback_commands"]
+        self.assertEqual((pair["part"], pair["resolved_material"], pair["upload_sha256"]), (4, 103, "f"*64))
+        self.assertEqual((pair["enabled"]["scene_id"], pair["ordinary"]["scene_id"]), (24, 54))
+        self.assertEqual((pair["enabled"]["first_index"], pair["ordinary"]["first_index"]), (1011, 1311))
+
+    def test_missing_or_partial_active_draw_cannot_certify_an_ordinary_sibling(self):
+        self.tracked_pair()
+        self.ordinary_sibling(self.control["frames"][0])
+        for case in ("missing", "no_origin", "copy_budget"):
+            doc = deepcopy(self.doc)
+            row = doc["frames"][0]
+            receipt = row["tracked_models"]["opaque_draws"]
+            if case != "missing":
+                self.ordinary_sibling(row)
+            if case == "copy_budget":
+                receipt["status"] = "copy_budget"
+                receipt["lists"][0].update(count=3, copied=2)
+            if case == "no_origin":
+                del receipt["camera_origins"]
+            tracked = check.compare(doc, self.control, ["house"])["tracked_models"]["house"]
+            with self.subTest(case=case):
+                self.assertEqual(tracked["paired_fallback_commands"], [])
+                self.assertEqual(tracked["unmatched_fallback_parts"], [4])
+
+    def test_same_checkout_cannot_hide_a_different_binary_or_default_prefix(self):
+        self.tracked_pair()
+        for edit in (lambda d: d["build"].update(commit="f"*40),
+                     lambda d: d["build"].update(exe_sha256="f"*64),
+                     lambda d: d["command_line"].insert(1, "--different-default"),
+                     lambda d: d["command_line"].__setitem__(-1, "/stale/clip")):
+            other = deepcopy(self.control)
+            edit(other)
+            save(self.off / "road.json", other)
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                check.verify(self.on, self.off)
 
     def test_selection_and_upload_without_actual_commands_are_incomplete(self):
         self.tracked_pair()

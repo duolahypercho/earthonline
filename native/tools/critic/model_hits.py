@@ -2,6 +2,7 @@
 
 From native run python3 -B tools/critic/model_hits.py MODELS MODELS_PARALLAX.
 When track_models is present, require matching camera submissions and a tracked ray transition.
+Use --require-fallback to also require a matched unbanked opaque draw.
 Exit 0 for observed requests, 1 for contradictory data, 2 for incomplete evidence.
 """
 import argparse
@@ -21,7 +22,7 @@ else:
     import nanite_play
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from earth_perf import card_receipts as cards
+from earth_perf import card_receipts as cards, sun_reuse
 from earth_perf.light_receipts import count, finite, flag, require
 sys.path.pop(0)
 
@@ -242,7 +243,7 @@ def issued_commands(receipt):
     return status, commands
 
 
-def opaque_commands(row, models, ordinary):
+def opaque_commands(row, models, ordinary, banked=None):
     """Only commands in the copied, actually submitted prefix can name a part."""
     receipt = (row.get("tracked_models") or {}).get("opaque_draws")
     require(not ordinary or receipt is None or receipt.get("camera_origins") is None,
@@ -262,7 +263,7 @@ def opaque_commands(row, models, ordinary):
         u, p = registered[obj]
         require(p["exclusion"] is None and (not n or vertex == u["base_vertex"]),
                 "opaque command for excluded or relocated model part")
-        if ordinary:
+        if ordinary or (banked is not None and obj not in banked):
             require(n == p["index_count"] and first == p["first_index"],
                     "ordinary command differs from resident model part")
         commands[obj] = command
@@ -333,6 +334,8 @@ class TrackedParts:
         self.needs_command = {n: set() for n in names}
         self.command_frames = {side: Counter() for side in ("enabled", "ordinary")}
         self.submissions = {n: {} for n in names}
+        self.fallback_candidates = {n: set() for n in names}
+        self.fallbacks = {n: {} for n in names}
 
     def upload(self, key, model):
         u = model["upload"]
@@ -470,6 +473,24 @@ class TrackedParts:
             if b and current.get(b["object"], {}).get("upload"):
                 require(a["object"] in by_scene, "camera registration outside tracked upload")
 
+    def ordinary_siblings(self, row, active, control, banked, issued, off_draws, origins_ok):
+        """Compare unbanked siblings at their own two arena addresses, without crediting a camera cut."""
+        name = active["id"]
+        for p, q in zip(active["upload"]["parts"], control["upload"]["parts"]):
+            if p["exclusion"] is not None or p["scene_id"] in banked:
+                continue
+            # read() already joined the two ordered material and vertex/index signatures.
+            left, right = issued.get(p["scene_id"]), off_draws.get(q["scene_id"])
+            if left is None and right is None:
+                continue  # Neither a registration nor an incomplete list establishes a draw.
+            part = p["part"]
+            self.fallback_candidates[name].add(part)
+            if left and right and origins_ok:
+                self.fallbacks[name].setdefault(part, dict(
+                    tick=row["sim_frame"], serial=row["cluster_geometry"]["submitted_serial"],
+                    resolved_material=p["resolved_material"], upload_sha256=p["upload_sha256"],
+                    enabled=left, ordinary=right))
+
     def observe(self, row, other, owners, draws, hit=None):
         if not self.names:
             return {}
@@ -477,14 +498,20 @@ class TrackedParts:
         ordinary = self.read(other, "ordinary")
         paired = self.pair_uploads(row, other, current, ordinary)
         self.check_banks(current, owners, hit)
-        active_status, active_draws = opaque_commands(row, current, False)
+        camera = row.get("cluster_geometry")
+        banked = ({a["object"] for a in owners.values() if a["source"] == "Model"}
+                  if camera and camera["roster"]["model_pages_enabled"] else None)
+        active_status, issued = opaque_commands(row, current, False, banked)
         off_status, off_draws = opaque_commands(other, ordinary, True)
-        if active_status == "measured" and any(a["source"] == "Model" for a in owners.values()):
-            active_status, active_draws = camera_commands(row, owners, current, active_draws)
+        active_draws = {}
+        if active_status == "measured" and banked is not None and (
+                banked or row["tracked_models"]["opaque_draws"].get("camera_origins") is not None):
+            active_status, active_draws = camera_commands(row, owners, current, issued)
         self.command_frames["enabled"][active_status] += 1
         self.command_frames["ordinary"][off_status] += 1
         for key in paired:
             model = ordinary[key]
+            self.ordinary_siblings(row, current[key], model, banked, issued, off_draws, active_status == "measured")
             self.ordinary_parts[model["id"]].update(
                 p["part"] for p in model["upload"]["parts"] if p["scene_id"] in off_draws)
         tiles, placements, ranges, targets = {}, {}, {}, {}
@@ -611,6 +638,10 @@ class TrackedParts:
             unmatched = sorted(self.visible[name].difference(matched, zero_only))
             if not matched or unmatched:
                 gaps.append("no same-frame opaque camera and ordinary command for submitted parts")
+            fallback = self.fallbacks[name]
+            missing_fallback = sorted(self.fallback_candidates[name].difference(fallback))
+            if missing_fallback:
+                gaps.append("no same-frame original commands for unbanked opaque siblings")
             if name in self.incomplete:
                 gaps.append("incomplete camera decisions or missing visible part binding")
             result[name] = dict(identity=self.catalog.get(name), paired_frames=self.paired[name],
@@ -619,6 +650,8 @@ class TrackedParts:
                                 paired_upload_parts=self.matched_uploads.get(name, []),
                                 ordinary_parts=sorted(self.ordinary_parts[name]), unmatched_parts=unmatched,
                                 zero_length_only=sorted(zero_only),
+                                unmatched_fallback_parts=missing_fallback,
+                                paired_fallback_commands=[dict(part=i, **fallback[i]) for i in sorted(fallback)],
                                 paired_commands=[dict(part=i, **matched[i]) for i in sorted(matched)],
                                 parts=[dict(part=i, **parts[i]) for i in sorted(parts)], gaps=gaps)
         return result
@@ -764,25 +797,34 @@ def verify(enabled, disabled):
     signature = plan(enabled, True)
     require(signature == plan(disabled, False), "unmatched inputs, camera or revision")
     specs, _, _ = cards.light.clip_plan(enabled)
-    results, catalog = {}, {}
+    results, catalog, identity = {}, {}, {}
     for spec in specs:
         name = spec["name"]
         tracks = spec.get("track_models", [])
         require(isinstance(tracks, list), "invalid tracked model list")
-        pair = (json.loads((folder / (name + ".json")).read_bytes()) for folder in (enabled, disabled))
+        pair = []
+        for folder in (enabled, disabled):
+            doc = json.loads((folder / (name + ".json")).read_bytes())
+            sun_reuse.clip_command(folder, doc, signature[0]["commits"], identity)
+            pair.append(doc)
         results[name] = compare(*pair, tracks=tracks, catalog=catalog)
     requested = [r for r in results.values() if r["tracked_models"]]
     tracked = [m for r in requested for m in r["tracked_models"].values()]
     matched = any(r["examples"] for r in requested or results.values())
     joined = any(r["counts"].get("paired_transitions") for r in requested) if requested else matched
     gaps = any(m["gaps"] for m in tracked)
-    return dict(commit=signature[0]["commits"], state="observed" if joined and not gaps else "incomplete",
+    fallback = any(m["paired_fallback_commands"] for m in tracked)
+    return dict(commit=signature[0]["commits"], exe_sha256=identity["exe_sha256"],
+                state="observed" if joined and not gaps else "incomplete",
+                fallback_state="incomplete" if any(m["unmatched_fallback_parts"] for m in tracked)
+                else "observed" if fallback else "unobserved",
                 ray_state="observed" if matched else "incomplete",
                 paired_ray_transition=joined if requested else None,
                 registration_state=("incomplete" if gaps else "observed") if tracked else "unrequested",
                 registration_scope="Registered active parts and non-split camera submissions on paired near selections. "
                 "Both resident upload rosters must match. Ordered vertex and index digests exclude blended parts. "
                 "Every submitted registered part needs both positive opaque commands on a matched frame. "
+                "Unbanked opaque siblings require both original ranges on one matched frame. "
                 "The ordinary command must use the resident range. Hidden parts need no draw. "
                 "This does not establish the complete authored asset or final pixel visibility.",
                 clips=results, scope="One selected streamed model lookup per draw, including cache updates. "
@@ -797,6 +839,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("models", type=Path)
     parser.add_argument("models_parallax", type=Path)
+    parser.add_argument("--require-fallback", action="store_true",
+                        help="Additionally require an unbanked opaque part submitted on both arms")
     args = parser.parse_args(argv)
     try:
         result = verify(args.models, args.models_parallax)
@@ -804,6 +848,8 @@ def main(argv=None):
         print(json.dumps(dict(state="invalid", error=str(e))))
         return 1
     print(json.dumps(result, indent=2))
+    if args.require_fallback and result["fallback_state"] != "observed":
+        return 2
     return 0 if result["state"] == "observed" else 2
 
 
