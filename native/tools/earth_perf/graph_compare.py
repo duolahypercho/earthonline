@@ -5,6 +5,7 @@ The first two runs must have --cluster-view --no-cluster-cache, differing only
 in --nanite-lod. The third disables clustered geometry for a camera control.
 """
 import argparse
+from collections import defaultdict, namedtuple
 import json
 import math
 from pathlib import Path
@@ -82,6 +83,103 @@ def read_audit(folder, mode):
     return objects
 
 
+Node = namedtuple("Node", "object parent source cut")
+
+
+def topology(objects):
+    """Decode the cold selector table. Children precede parents in both cooks."""
+    nodes, groups = {}, defaultdict(list)
+    for obj, mesh in objects.items():
+        roots = source = 0
+        parents, last = 0, -1
+        table = mesh.get("nodes")
+        require(table, f"object {obj}: missing cold cut topology")
+        for i, link, original, cut in table:
+            require(all(count(v) for v in (i, link, original, cut)) and last < i and i not in nodes
+                    and (link == 0 or i < link - 1) and 0 < cut <= original,
+                    f"object {obj}: invalid or duplicate cluster {i}")
+            last = i
+            nodes[i] = Node(obj, link - 1, original, cut)
+            if link:
+                groups[link - 1].append(i)
+            else:
+                roots += cut
+                source += original
+            if i in groups:
+                parents += 1
+                packet = [nodes[k] for k in groups[i]]
+                children = sum(k.cut for k in packet)
+                require(2 <= len(packet) <= 4 and all(k.object == obj for k in packet)
+                        and sum(k.source for k in packet) == original and cut < children,
+                        f"object {obj}: invalid sibling packet at {i}")
+                if parents == 1:
+                    first = mesh["first_parent"]
+                    require(first and (first["id"], first["source"], first["cut"], first["children"])
+                            == (i, original, cut, children), f"object {obj}: first parent packet mismatch")
+        require(roots == mesh["roots"] and source == mesh["source"]
+                and parents == mesh["comparison"]["parent_cuts"], f"object {obj}: incomplete cut topology")
+    require(set(nodes) == set(range(len(nodes))) and groups.keys() <= nodes.keys()
+            and all(node.parent < 0 or nodes[node.parent].object == node.object for node in nodes.values()),
+            "missing cluster or cross-object parent")
+    return nodes, groups
+
+
+def verify_cut(c, static, tree, enabled):
+    """Count only submitted descendants. Culling is legal but supplies no coverage."""
+    nodes, groups = tree
+    require(static.keys() == nodes.keys(), "static samples disagree with cold topology")
+    runtime = c["nanite_pages"]["runtime"]
+    graph = runtime["graph_partition"]
+    require(sum(node.parent < 0 for node in nodes.values()) == graph["roots"], "wrong static root count")
+    assembly = dict(pinned_triangles=0, resident_child_triangles=0, resident_leaf_detail_triangles=0,
+                    miss_fallback_triangles=0)
+    covered, active = {}, {}
+    drawn = 0
+    for i, node in nodes.items():
+        row = static[i]
+        level, reason = row.get("level"), row.get("reason")
+        require(row["object"] == node.object, f"cluster {i}: wrong cold owner")
+        routed = reason != "inactive object"
+        require(active.setdefault(node.object, routed) == routed, f"cluster {i}: mixed inactive and active packet")
+        parent_split = node.parent < 0 or static[node.parent].get("level") == "split"
+        if not level:
+            culled = reason in ("outside frustum", "below pixel threshold") or (reason == "backface cone" and i not in groups)
+            blocked = reason in ("missing ancestor page", "ancestor level selected")
+            require(not routed or culled or (blocked and not parent_split),
+                    f"cluster {i}: missing member of active packet ({reason})")
+            covered[i] = 0
+            continue
+        require(parent_split, f"cluster {i}: child drawn without split parent")
+        if level == "split":
+            require(i in groups, f"cluster {i}: split leaf")
+            covered[i] = sum(covered[k] for k in groups[i])
+            continue
+        require((level == "pinned") == (node.cut == node.source)
+                and (i not in groups or level in ("coarse", "fallback")), f"cluster {i}: invalid cut")
+        covered[i] = node.source
+        drawn += i in groups
+        if level == "fine":
+            assembly["resident_leaf_detail_triangles"] += node.source
+        else:
+            assembly["resident_child_triangles" if node.parent >= 0 else "pinned_triangles"] += node.cut
+            if level == "fallback":
+                assembly["miss_fallback_triangles"] += node.cut
+    require(drawn <= c["groups_drawn"], "selected parents exceed actual draws")
+    if enabled:
+        # Only exact pinned patches can emit fewer faces than their cold cut.
+        patches = runtime.get("tessellated_patches")
+        if patches is not None:
+            emitted = runtime["tessellated_triangles"]
+            require(count(patches) and count(emitted) and patches <= emitted <= 4*patches
+                    <= assembly["pinned_triangles"], "invalid adaptive patch counts")
+            assembly["pinned_triangles"] -= 4*patches - emitted
+        actual = runtime["static_assembly"]
+        require(actual and actual["supplier"] in ("memory", "repacked_cache", "physical_cache")
+                and all(count(actual[key]) and actual[key] == value for key, value in assembly.items()),
+                "cold cut disagrees with assembled static triangles")
+    return covered
+
+
 def runtime(c, mode, objects, previous):
     enabled = mode == "graph"
     pages, roster = c["nanite_pages"], c["roster"]
@@ -120,13 +218,14 @@ def runtime(c, mode, objects, previous):
     return serial
 
 
-def selections(clip, frame, objects, enabled, history):
+def selections(clip, frame, objects, enabled, history, tree):
     c = frame["cluster_geometry"]
     limit = c["roster"]["static_clusters"]
     # No cache lookup. Reuse the ordinary per-sample selection and bank checks.
     cluster_feedback.selections(c, None, None, set())
     visible, rejected = c.get("visible_samples", []), c.get("rejected_samples", [])
-    require(len(visible) == c["visible"] + c["groups_refined"] and all("level" in r for r in visible)
+    require(len(visible) == c["visible"] + c["groups_refined"]
+            and all("level" in r and "reason" not in r for r in visible)
             and all("level" not in r and r.get("reason") for r in rejected), "invalid sample classification")
     static = {}
     for row in visible + rejected:
@@ -138,7 +237,8 @@ def selections(clip, frame, objects, enabled, history):
     require(len(static) == limit and {r["object"] for r in static.values()} == objects.keys(),
             "incomplete visible and rejected static roster")
     scale = cluster_feedback.camera(clip, frame, clip["height"])
-    drawn = missed = 0
+    covered = verify_cut(c, static, tree, enabled)
+    missed = 0
     for obj, mesh in objects.items():
         parent = mesh["first_parent"]
         if not parent:
@@ -155,10 +255,9 @@ def selections(clip, frame, objects, enabled, history):
         require(math.isclose(row["error_px"], expected, rel_tol=1e-4, abs_tol=1e-4),
                 f"object {obj}: parent error does not project to this camera")
         history[obj].append(dict(frame=frame["frame"], serial=c["submitted_serial"],
-                                 level=level, error_px=row["error_px"]))
-        drawn += int(level != "split")
+                                 level=level, error_px=row["error_px"],
+                                 covered_source_triangles=covered[parent["id"]]))
         missed += parent["cut"] if level == "fallback" else 0
-    require(drawn <= c["groups_drawn"], "selected parents exceed actual draws")
     if missed and enabled:
         assembly = c["nanite_pages"]["runtime"]["static_assembly"]
         require(c["missing_pages"] > 0 and assembly
@@ -198,6 +297,7 @@ def run(folder, mode):
     require(build["commit"] == commit and re.fullmatch("[0-9a-f]{64}", build["exe_sha256"])
             and clip["settle_at_start"]["settled"] is True, f"{mode}: stale release or unsettled start")
     objects = read_audit(folder, mode)
+    tree = topology(objects)
     history = {obj: [] for obj, mesh in objects.items() if mesh["first_parent"]}
     cameras, images, visible = [], [], []
     previous, owners = 0, None
@@ -214,7 +314,7 @@ def run(folder, mode):
         require(c, f"{mode}: missing frame {n} cluster diagnostics")
         cluster_feedback.counters(c, None, clip["frames"][n-1]["cluster_geometry"] if n else {}, set())
         previous = runtime(c, mode, objects, previous)
-        draws, current = selections(clip, frame, objects, mode == "graph", history)
+        draws, current = selections(clip, frame, objects, mode == "graph", history, tree)
         visible.append(draws)
         require(owners is None or current == owners, f"{mode}: static owners changed mid-clip")
         owners = current
@@ -242,7 +342,8 @@ def compare(graph, control, ordinary, *, require_fallback=False):
         frames = [n for n, (left, right) in enumerate(zip(active["visible"], off["visible"]))
                   if obj in left and obj in right]
         decisions = active["history"][obj]
-        levels = {row["level"] for row in decisions if row["frame"] in frames}
+        levels = {row["level"] for row in decisions if row["frame"] in frames
+                  and row["covered_source_triangles"] == a[obj]["first_parent"]["source"]}
         if {"coarse", "split"} <= levels:
             crossings.append(obj)
         if "fallback" in levels:
@@ -253,7 +354,7 @@ def compare(graph, control, ordinary, *, require_fallback=False):
     if unpaired:
         gaps.append(f"graph parents missing identical control sources for {unpaired}")
     if not crossings:
-        gaps.append("no matched first parent both drawn coarse and split with corresponding control draws")
+        gaps.append("no matched first parent drawn coarse and fully split with corresponding control draws")
     if require_fallback and not misses:
         gaps.append("no matched graph parent drawn on a missing-page fallback")
 
@@ -286,7 +387,8 @@ def compare(graph, control, ordinary, *, require_fallback=False):
                 page_miss_fallback=misses, frames=len(active["images"]),
                 image_sha256=dict(graph=active["images"], control=off["images"], ordinary=plain["images"]),
                 scope="Static cold cooks only. Errors sample source corners and centroids. Changed oriented "
-                      "edges test topology. First-parent draws do not establish winning pixels or visual seams. "
+                      "edges test topology. A split requires full source coverage by its own descendants. "
+                      "Pre-visibility assembly does not establish winning pixels or visual seams. "
                       "The ordinary route verifies camera coverage only and emits no source hashes.")
 
 

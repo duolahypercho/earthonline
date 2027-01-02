@@ -17,7 +17,8 @@ def audit(graph):
     parent = dict(id=2, source=60, children=60, cut=40 if graph else 50, bound_m=.1,
                   comparison=dict(comparison))
     row = dict(object=7, source_sha256="a"*64, source=60, roots=parent["cut"], bound_m=.1,
-               comparison=comparison, first_parent=parent)
+               comparison=comparison, first_parent=parent,
+               nodes=[[0, 3, 30, 30], [1, 3, 30, 30], [2, 0, 60, parent["cut"]]])
     return dict(graph=graph, summary=dict(comparison), objects=[row])
 
 
@@ -31,7 +32,9 @@ def clusters(cook, idx, level):
     graph = dict(state="active" if enabled else "disabled", parents=1, roots=1, build_ms=3,
                  boundary_audit=dict(cook["summary"]), max_root_error_bound_m=.1,
                  source_triangles=60, root_triangles=cut)
-    assembly = dict(supplier="memory", miss_fallback_triangles=cut*missed)
+    assembly = dict(supplier="memory", miss_fallback_triangles=cut*missed,
+                    pinned_triangles=0 if level == "split" else cut,
+                    resident_child_triangles=60 if level == "split" else 0, resident_leaf_detail_triangles=0)
     runtime = dict(graph_partition=graph, feedback=feedback, fallback=None, overflow=0,
                    static_assembly=assembly if enabled else None)
     pages = dict(layout_cache_hit=False, requested=True, applied=True, fallback=None,
@@ -46,7 +49,7 @@ def clusters(cook, idx, level):
         if split:
             visible.append(dict(id=i, object=7, level="pinned", error_px=0))
         else:
-            rejected.append(dict(id=i, object=7, reason="parent drawn"))
+            rejected.append(dict(id=i, object=7, reason="ancestor level selected" if not missed else "missing ancestor page"))
     return dict(nanite_pages=pages, roster=roster, submitted_serial=serial, consumed_serial=serial,
                 cache_hit=False, shared_geometry=True, visible_samples=visible,
                 clusters=3, visible=1+split, coarse=1+split, fine=0, fallback=missed, groups_drawn=1-split,
@@ -179,6 +182,100 @@ class GraphCompare(unittest.TestCase):
         self.edit(self.active, lambda c: c["frames"][2]["cluster_geometry"]["nanite_pages"]["runtime"]
                   ["static_assembly"].update(miss_fallback_triangles=0))
         with self.assertRaisesRegex(ValueError, "assembled"):
+            g.compare(*self.runs)
+
+    def test_active_split_rejects_missing_members_even_if_another_child_draws(self):
+        def remove(clip, reason):
+            c = clusters(audit(True), 0, "split")
+            child = c["visible_samples"].pop()
+            c.update(visible=1, coarse=1, rejected_samples=[dict(id=child["id"], object=7, reason=reason)])
+            c["nanite_pages"]["runtime"]["static_assembly"]["resident_child_triangles"] = 30
+            clip["frames"][0]["cluster_geometry"] = c
+        for reason in ("ancestor level selected", "missing ancestor page", "inactive object", "unknown"):
+            with self.subTest(reason=reason):
+                self.edit(self.active, lambda clip: remove(clip, reason))
+                with self.assertRaisesRegex(ValueError, "packet"):
+                    g.compare(*self.runs)
+        # A real child can be culled. Its sibling alone cannot prove a full transition.
+        for reason in ("outside frustum", "backface cone", "below pixel threshold"):
+            with self.subTest(reason=reason):
+                self.edit(self.active, lambda clip: remove(clip, reason))
+                report = g.compare(*self.runs)
+                self.assertEqual(report["state"], "incomplete")
+                self.assertEqual(report["coarse_and_split"], [])
+                first = report["matched_graph_parents"][0]["graph_selections"][0]
+                self.assertEqual(first["covered_source_triangles"], 30)
+                self.edit(self.active, lambda clip: clip["frames"][2].update(
+                    cluster_geometry=clusters(audit(True), 2, "split")))
+                self.assertEqual(g.compare(*self.runs)["state"], "observed")
+                self.edit(self.active, lambda clip: clip["frames"][2].update(
+                    cluster_geometry=clusters(audit(True), 2, "fallback")))
+
+    def test_ancestor_and_child_cannot_both_draw(self):
+        def overlap(clip):
+            c = clip["frames"][1]["cluster_geometry"]
+            c["rejected_samples"].pop(0)
+            c["visible_samples"].append(dict(id=0, object=7, level="pinned", error_px=0))
+            c.update(visible=2, coarse=2, triangles=70, source_triangles=90)
+            c["nanite_pages"]["runtime"]["static_assembly"]["resident_child_triangles"] = 30
+        self.edit(self.active, overlap)
+        with self.assertRaisesRegex(ValueError, "without split parent"):
+            g.compare(*self.runs)
+
+    def test_unrelated_leaf_cannot_supply_a_completely_culled_split(self):
+        cook = audit(True)
+        row = cook["objects"][0]
+        row.update(source=70, roots=50)
+        row["nodes"].append([3, 0, 10, 10])
+        tree = g.topology({7: row})
+        c = clusters(cook, 0, "split")
+        runtime = c["nanite_pages"]["runtime"]
+        runtime["graph_partition"]["roots"] = 2
+        runtime["static_assembly"].update(pinned_triangles=10, resident_child_triangles=0)
+        static = {i: dict(object=7, reason="outside frustum") for i in (0, 1)}
+        static.update({2: dict(object=7, level="split"), 3: dict(object=7, level="pinned")})
+        self.assertEqual(g.verify_cut(c, static, tree, True), {0: 0, 1: 0, 2: 0, 3: 10})
+
+    def test_nested_packets_follow_submitted_descendants_and_fallback(self):
+        row = audit(True)["objects"][0]
+        row.update(source=90, roots=50)
+        row["comparison"]["parent_cuts"] = 2
+        row["nodes"][2][1] = 5
+        row["nodes"].extend([[3, 5, 30, 20], [4, 0, 90, 50]])
+        tree = g.topology({7: row})
+        c = clusters(audit(True), 0, "split")
+        actual = c["nanite_pages"]["runtime"]["static_assembly"]
+        actual.update(resident_leaf_detail_triangles=30)
+        static = {i: dict(object=7, level=level) for i, level in
+                  enumerate(("pinned", "pinned", "split", "fine", "split"))}
+        self.assertEqual(g.verify_cut(c, static, tree, True)[4], 90)
+        static[2]["level"] = "fallback"
+        c["groups_drawn"] = 1
+        actual.update(resident_child_triangles=40, miss_fallback_triangles=40)
+        with self.assertRaisesRegex(ValueError, "without split parent"):
+            g.verify_cut(c, static, tree, True)
+        for i in (0, 1):
+            static[i] = dict(object=7, reason="missing ancestor page")
+        self.assertEqual(g.verify_cut(c, static, tree, True)[4], 90)
+
+    def test_join_rejects_incomplete_tables_samples_and_wrong_assembly(self):
+        for nodes in (None, [[0, 3, 30, 30], [2, 0, 60, 40]],
+                      [[0, 3, 30, 30], [0, 3, 30, 30], [2, 0, 60, 40]],
+                      [[0, 3, 30, 30], [1, 3, 29, 29], [2, 0, 60, 40]]):
+            with self.subTest(nodes=nodes):
+                cook = audit(True)
+                cook["objects"][0]["nodes"] = nodes
+                (self.active / "result.log").write_text(g.PREFIX+json.dumps(cook))
+                with self.assertRaisesRegex(ValueError, "topology|packet|duplicate"):
+                    g.compare(*self.runs)
+        (self.active / "result.log").write_text(g.PREFIX+json.dumps(audit(True)))
+        self.edit(self.active, lambda clip: clip["frames"][0]["cluster_geometry"]["nanite_pages"]["runtime"]
+                  ["static_assembly"].update(resident_child_triangles=30, pinned_triangles=30))
+        with self.assertRaisesRegex(ValueError, "assembled"):
+            g.compare(*self.runs)
+        self.edit(self.active, lambda clip: clip["frames"][0].update(cluster_geometry=clusters(audit(True), 0, "split")))
+        self.edit(self.active, lambda clip: clip["frames"][1]["cluster_geometry"]["rejected_samples"].pop())
+        with self.assertRaisesRegex(ValueError, "incomplete"):
             g.compare(*self.runs)
 
     def test_manifest_cannot_hide_changed_launch(self):

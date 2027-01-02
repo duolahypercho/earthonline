@@ -150,8 +150,17 @@ impl Cooked {
             let mut roots = 0;
             let mut max_bound = 0f32;
             let mut originals = HashMap::<usize, Vec<u32>>::new();
+            // Reuse the draw selector's stable IDs. A parent is stored as its
+            // ID plus one, or zero for roots. Include pinned children too.
+            let mut nodes = Vec::new();
             for i in groups.remove(&id)? {
                 let c = &self.clusters[i];
+                nodes.push([
+                    u32::try_from(i).ok()?,
+                    c.parent,
+                    c.original_count() / 3,
+                    c.coarse_count / 3,
+                ]);
                 let mut source = originals.remove(&i).unwrap_or_default();
                 if c.children == 0 {
                     for &offset in shared::faces(self, c) {
@@ -202,7 +211,7 @@ impl Cooked {
             rows.push(json!({
                 "object": id, "source_sha256": sha,
                 "source": part.indices.len()/3, "roots": roots, "bound_m": max_bound,
-                "first_parent": parent, "comparison": stats.json(),
+                "first_parent": parent, "comparison": stats.json(), "nodes": nodes,
             }));
         }
         if !groups.is_empty() {
@@ -240,6 +249,21 @@ mod tests {
             assert_eq!(summary["cuts_over_bound"], 0);
             assert_eq!(result["graph"], graph);
             assert_eq!(result["objects"][0]["source"], o.index_count / 3);
+            let nodes = result["objects"][0]["nodes"].as_array().unwrap();
+            assert_eq!(nodes.len(), mesh.clusters.len());
+            for (i, c) in mesh.clusters.iter().enumerate() {
+                let node = &nodes[i];
+                assert_eq!(node[0], i);
+                assert_eq!(node[1], c.parent);
+                assert_eq!(node[2], c.original_count() / 3);
+                assert_eq!(node[3], c.coarse_count / 3);
+                if c.children != 0 {
+                    let children: Vec<_> = nodes.iter().filter(|n| n[1] == i + 1).collect();
+                    assert_eq!(children.len(), c.children as usize);
+                    let triangles: u64 = children.iter().map(|n| n[3].as_u64().unwrap()).sum();
+                    assert_eq!(triangles, u64::from(c.fine_count / 3));
+                }
+            }
             mesh.cache_hit = true;
             assert!(mesh.audit_boundaries(&v, &ix, &objects).is_none());
             assert!(mesh.graph.json(mesh.page_report)["boundary_audit"].is_null());
