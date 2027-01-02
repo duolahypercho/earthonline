@@ -325,6 +325,7 @@ struct StrandDrawUniform {
     screen: [f32; 4],
 }
 
+const DOM_REACH_M: f32 = 14.;
 const PORTRAIT_FIBRES: u32 = 4_608;
 const PORTRAIT_KNOTS: u32 = PORTRAIT_FIBRES * order::KNOTS;
 const LIVE_BYTES: u64 = STRAND_SIM_VERT_CAP as u64 * 32;
@@ -389,13 +390,40 @@ fn all_fit(demands: &[(u32, u32, u32)], capacity: u32) -> bool {
     true
 }
 
-fn nearest_scalp(jobs: &[HeroStrandInstance], catalog: &[GroomMeta], visible_heads: &[Option<Vec3>], eye: Vec3) -> Option<usize> {
-    jobs.iter().enumerate().filter_map(|(i, job)| {
+#[derive(Clone, Copy)]
+struct Scalp {
+    index: usize,
+    head: Vec3,
+    distance: f32,
+    limit: u32,
+}
+
+// The hero upload compacts only source-mesh jobs. A portrait lens can
+// resolve the full head beyond the usual 4 m, up to the opacity map's reach.
+// Reject unresolved heads before ranking so they cannot hide a usable one.
+fn select_scalp(
+    jobs: &[HeroStrandInstance], catalog: &[GroomMeta], visible_heads: &[Option<Vec3>],
+    eye: Vec3, portrait: Option<(&[HeroInstanceData], f32)>,
+) -> Option<Scalp> {
+    jobs.iter().enumerate().filter_map(|(index, job)| {
         let g = catalog.get(job.groom_id as usize)?;
-        let head = (*visible_heads.get(job.hero_slot as usize)?)?;
-        let distance = eye.distance_squared(head);
-        (g.measured && g.strand_count > 0 && distance < 16.).then_some((i, distance))
-    }).min_by(|a,b| a.1.total_cmp(&b.1)).map(|(i,_)| i)
+        if !g.measured || g.strand_count == 0 { return None; }
+        let slot = job.hero_slot as usize;
+        let head = (*visible_heads.get(slot)?)?;
+        let distance = eye.distance(head);
+        if !distance.is_finite() || distance > DOM_REACH_M { return None; }
+        let limit = if let Some((instances, focal_y)) = portrait
+            && job.flags & crate::people_hero::HERO_JOB_PORTRAIT != 0
+        {
+            let scale = instances.get(slot)?.pos_scale[3].max(0.25);
+            portrait_fibres(distance, scale, focal_y).min(g.strand_count)
+        } else if distance < 4. {
+            g.strand_count
+        } else {
+            return None;
+        };
+        (limit > 0).then_some(Scalp { index, head, distance, limit })
+    }).min_by(|a, b| a.distance.total_cmp(&b.distance))
 }
 
 fn preprocess_ifdef(src: &str, key: &str) -> String {
@@ -1145,7 +1173,8 @@ impl PeopleStrandsGpu {
         }
         let mut pending: Vec<PendingJob> = Vec::with_capacity(strand_instances.len().min(STRAND_MAX_JOBS));
         let mut demands: Vec<(u32, u32, u32)> = Vec::with_capacity(strand_instances.len().min(STRAND_MAX_JOBS));
-        let selected = nearest_scalp(strand_instances, &cat.grooms, visible_heads, cam.eye);
+        let selected = select_scalp(strand_instances, &cat.grooms, visible_heads, cam.eye,
+            self.portrait.then_some((hero_instances, focal_y)));
         for (index, &si) in strand_instances.iter().enumerate() {
             if pending.len() >= STRAND_MAX_JOBS {
                 break;
@@ -1157,24 +1186,20 @@ impl PeopleStrandsGpu {
             }
             let inst = hero_instances[slot];
             let g = cat.grooms[gid];
-            if g.strand_count == 0 || (g.measured && selected != Some(index)) {
-                continue;
-            }
+            if g.strand_count == 0 { continue; }
             let scale = inst.pos_scale[3].max(0.25);
-            let head_pos = if g.measured {
-                visible_heads[slot].unwrap() // validated by nearest_scalp
+            let (head_pos, dist_m, limit) = if g.measured {
+                let Some(scalp) = selected.filter(|s| s.index == index) else { continue; };
+                (scalp.head, scalp.distance, scalp.limit)
             } else {
-                Vec3::from_slice(&inst.pos_scale[0..3]) + Vec3::new(0.0, 1.58 * scale, 0.0)
+                let head = Vec3::from_slice(&inst.pos_scale[0..3]) + Vec3::new(0.0, 1.58 * scale, 0.0);
+                (head, head.distance(cam.eye), g.strand_count)
             };
-            let dist_m = head_pos.distance(cam.eye);
             let keep = strand_keep_ratio(dist_m, g.kind);
             if keep <= 0.0 {
                 continue;
             }
-            let mut desired = ((g.strand_count as f32 * keep).ceil() as u32).min(g.strand_count);
-            if self.portrait && g.measured && si.flags & crate::people_hero::HERO_JOB_PORTRAIT != 0 {
-                desired = desired.min(portrait_fibres(dist_m, scale, focal_y));
-            }
+            let desired = ((g.strand_count as f32 * keep).ceil() as u32).min(limit);
             if desired == 0 {
                 continue;
             }
@@ -1249,7 +1274,7 @@ impl PeopleStrandsGpu {
                 params: [pj.g.kind as f32, rad_lod_scale, inst.hair_dynamics[3], pj.dist_m],
                 color_tint: tint,
             });
-            // nearest_scalp selects at most one measured job. Its order
+            // Only one measured job is scheduled. Its order
             // stream is local to that job, including when other grooms
             // precede it in the compacted list.
             let ordered = pj.g.measured && pj.g.verts_per_strand == order::KNOTS && self.ordered.is_some();
@@ -1260,7 +1285,7 @@ impl PeopleStrandsGpu {
             st.total_strands += active;
 
             let casts_dom = pj.g.kind == STRAND_KIND_SCALP || pj.g.kind == STRAND_KIND_BEARD;
-            if casts_dom && pj.dist_m <= 14.0 {
+            if casts_dom && pj.dist_m <= DOM_REACH_M {
                 let pad = Vec3::splat(0.32 * pj.scale);
                 cluster_min = cluster_min.min(pj.head_pos - pad);
                 cluster_max = cluster_max.max(pj.head_pos + pad);
@@ -1707,6 +1732,46 @@ mod measured_tests {
         assert_eq!(portrait_fibres(2.5, 2., 2800.), cropped);
         assert_eq!(portrait_fibres(2.5, 1., 5600.), cropped);
         assert_eq!(portrait_fibres(0., 1., 5600.), 4_608);
+    }
+
+    fn nearest_scalp(jobs: &[HeroStrandInstance], catalog: &[GroomMeta], heads: &[Option<Vec3>], eye: Vec3) -> Option<usize> {
+        select_scalp(jobs, catalog, heads, eye, None).map(|s| s.index)
+    }
+
+    #[test]
+    fn measured_portrait_scalp_requires_a_resolved_source_head_within_opacity_reach() {
+        let groom = GroomMeta {
+            measured: true, kind: STRAND_KIND_SCALP, strand_count: 111789,
+            verts_per_strand: 16, strand_offset: 0, vert_offset: 0, default_color_lin: [0.; 3], max_radius: 0.1,
+        };
+        let job = HeroStrandInstance { flags: crate::people_hero::HERO_JOB_PORTRAIT, ..Default::default() };
+        let full = HeroInstanceData { pos_scale: [0., 0., 0., 1.], ..Default::default() };
+        let focal = |fov: f32| 540. / (0.5 * fov.to_radians()).tan();
+        let pick = |jobs: &[HeroStrandInstance], distance: f32, fov| {
+            select_scalp(jobs, &[groom], &[Some(Vec3::Z * distance)], Vec3::ZERO, Some((&[full], focal(fov))))
+        };
+        let source = compact_jobs(&[job], &[Some(0)]);
+        let near = pick(&source, 1.25, 18.).unwrap();
+        let far = pick(&source, 6.75, 4.4).unwrap();
+        assert!(far.limit > 0 && far.limit < near.limit && near.limit <= PORTRAIT_FIBRES);
+        assert_eq!(far.head, Vec3::Z * 6.75);
+        assert!(pick(&source, 6.75, 18.).is_none());
+        assert!(pick(&source, DOM_REACH_M, 1.5).is_some());
+        assert!(pick(&source, DOM_REACH_M + 0.1, 1.5).is_none());
+        assert!(pick(&compact_jobs(&[job], &[None]), 6.75, 4.4).is_none());
+        assert!(select_scalp(&source, &[groom], &[None], Vec3::ZERO, Some((&[full], focal(4.4)))).is_none());
+        assert!(select_scalp(&source, &[groom], &[Some(far.head)], Vec3::ZERO, Some((&[], focal(4.4)))).is_none());
+
+        let ordinary = [HeroStrandInstance { flags: 0, ..job }];
+        assert!(pick(&ordinary, 3.99, 4.4).is_some());
+        assert!(pick(&ordinary, 4., 4.4).is_none());
+        assert!(nearest_scalp(&source, &[groom], &[Some(far.head)], Vec3::ZERO).is_none());
+
+        let small = HeroInstanceData { pos_scale: [0., 0., 0., 0.3], ..full };
+        let heads = [Some(Vec3::Z * 5.), Some(far.head)];
+        let jobs = [job, HeroStrandInstance { hero_slot: 1, ..job }];
+        let selected = select_scalp(&jobs, &[groom], &heads, Vec3::ZERO, Some((&[small, full], focal(4.4))));
+        assert_eq!(selected.unwrap().index, 1, "a nearer unresolved head cannot claim the only slot");
     }
 
     #[test]
