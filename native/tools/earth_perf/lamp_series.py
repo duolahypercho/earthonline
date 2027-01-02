@@ -36,7 +36,7 @@ def person(key):
 
 def validate(plan):
     """Reject malformed or ineffective scripts before opening an editor."""
-    require(isinstance(plan, dict) and set(plan) - {"asset", "relative_height", "live_pose"} == {"id", "lamp", "steps"}
+    require(isinstance(plan, dict) and set(plan) - {"asset", "relative_height", "live_pose", "sweep"} == {"id", "lamp", "steps"}
             and type(plan.get("relative_height", False)) is bool and type(plan.get("live_pose", False)) is bool
             and isinstance(plan["id"], str) and re.fullmatch(r"[A-Za-z0-9_-]{1,48}", plan["id"])
             and ("asset" not in plan or person(plan["asset"])), "Invalid lamp id, person key or plan fields")
@@ -66,6 +66,9 @@ def validate(plan):
             and any(struct.pack("<3f", *s["position"]) != struct.pack("<3f", *steps[0]["position"])
                     and s["phase"] % 1 != steps[0]["phase"] % 1 for s in moves),
             "Expected lamp displacement and a moving walk pose")
+    if "sweep" in plan:
+        from . import lamp_sweep
+        lamp_sweep.validate(plan)
 
 
 def resolve_height(plan, floor):
@@ -310,6 +313,77 @@ def select_person(request, plan, revision):
     return key, choices[key], page["presented_frame"]
 
 
+def applied(edit, actor, rev, patch, frame):
+    require(isinstance(edit, dict), "Missing first lamp edit receipt")
+    next_rev = editor_proof.presented(edit)
+    require(edit.get("actor") == actor and same_values(edit.get("applied"), patch)
+            and edit.get("presentation") == "presented" and not edit.get("superseded")
+            and not edit.get("replayed") and edit["presented_frame"] > frame
+            and type(edit.get("change")) is int and edit["change"] > int(rev.rsplit("-", 1)[1])
+            and next_rev == f"{rev.rsplit('-', 1)[0]}-{edit['change']}",
+            "Unattributed, superseded or stale lamp series edit")
+    return next_rev
+
+
+def updated(values, patch):
+    pending = dict(values)
+    for field, value in patch.items():
+        if value is None:
+            del pending[field]
+        else:
+            pending[field] = value
+    return pending
+
+
+class Staging:
+    """One writer, revision and set of scoped placements for a private script."""
+    def __init__(self, request, status, actor, initial, owned):
+        self.request, self.status, self.actor = request, status, actor
+        self.rev, self.expected = initial["revision"], scope(initial)
+        self.owned, self.pending = set(owned), None
+        require(self.owned.isdisjoint(self.expected), "Staging fields in use")
+
+    def first(self, patch, frame):
+        require(self.owned.issuperset(patch), "Unowned lamp edit")
+        self.patch, self.pending = patch, updated(self.expected, patch)
+        reply = self.request("frame", revision=self.rev, native_frame=True,
+                             lamp_edit=dict(actor=self.actor, request=uuid.uuid4().hex, changes=patch))
+        self.rev = applied(reply.get("first_edit"), self.actor, self.rev, patch, frame)
+        self.expected, self.pending = self.pending, None
+        return reply
+
+    def wait_for_pose(self):
+        # The simulation feed is asynchronous. Never repeat a capture to
+        # conceal a failed or absent claim.
+        if self.expected.get(RECEIVER, {}).get("live_pose"):
+            for _ in range(12):
+                ready = self.status()
+                editor_proof.presented(ready, self.rev)
+                target = ready["rendering"]["placed_poses"].get(RECEIVER)
+                if target and target.get("reason") != "waiting_for_pose":
+                    break
+
+    def cleanup(self):
+        # A failed image transfer can lose the acknowledgement after an
+        # accepted edit. Confirm ownership without requesting a replacement.
+        rev, expected = self.rev, self.expected
+        if self.pending is None and self.owned.isdisjoint(expected):
+            return
+        current = self.status()
+        if self.pending is not None and current["revision"] != rev:
+            session, after = rev.rsplit("-", 1)
+            journal = self.request("events", after=int(after))
+            events = journal["events"]
+            if (journal["gap"] is False and len(events) == 1 and events[0]["actor"] == self.actor
+                    and not events[0].get("superseded") and events[0].get("presented_frame")
+                    and sorted(events[0]["fields"]) == sorted(self.patch)
+                    and journal["revision"] == current["revision"] == f"{session}-{events[0]['id']}"):
+                rev, expected = current["revision"], self.pending
+        cleanup = {k: None for k in self.owned if k in expected}
+        if cleanup and current["revision"] == rev and same_values(scope(current), expected):
+            return self.request("apply", revision=rev, request=uuid.uuid4().hex, changes=cleanup)
+
+
 def inspect(live, report):
     inputs = release.load_json(report / "inputs.json", {})
     plan = inputs.get("lamp_series")
@@ -318,6 +392,9 @@ def inspect(live, report):
     history = light_receipts.flag(inputs["args"], "lamp-shadow-history")
     require(inputs.get("editor_check") is True and grid is not None and history is not None,
             "Lamp series needs a private editor, pinned clip grid and explicit shadow history")
+    if "sweep" in plan:
+        from . import lamp_sweep
+        lamp_sweep.control(inputs["args"])
     actor, key = uuid.uuid4().hex, "light." + plan["id"]
 
     def request(op, **args):
@@ -339,15 +416,14 @@ def inspect(live, report):
     plan = resolve_height(plan, floor)
     rev = initial["revision"]
     asset, asset_details, frame = select_person(request, plan, rev)
-    expected = scope(initial)
-    require({RECEIVER, key}.isdisjoint(expected), "Staging fields in use")
-    previous = pending = None
+    stage = Staging(request, status, actor, initial, (key, RECEIVER))
+    previous = None
     rows, trace, gaps = [], [], set()
     first_frames, first_gaps = [], set()
 
     def capture(reply, *, first):
         issues = first_gaps if first else gaps
-        row, observed = read_frame(reply, edit, expected, initial, history, previous, grid, issues, first=first)
+        row, observed = read_frame(reply, edit, stage.expected, initial, history, previous, grid, issues, first=first)
         name = f"{i:02d}-{action}" + ("-first.png" if first else ".png")
         png = base64.b64decode(reply["image"]["data"], validate=True)
         row.update(action=action, file=name, sha256=native_png(png), change=edit["change"])
@@ -361,56 +437,17 @@ def inspect(live, report):
 
     try:
         for i, (action, patch) in enumerate(patches(plan, asset, key)):
-            pending = dict(expected)
-            for field, value in patch.items():
-                if value is None:
-                    del pending[field]
-                else:
-                    pending[field] = value
-            first = request("frame", revision=rev, native_frame=True,
-                            lamp_edit=dict(actor=actor, request=uuid.uuid4().hex, changes=patch))
-            edit = first.get("first_edit")
-            require(isinstance(edit, dict), "Missing first lamp edit receipt")
-            next_rev = editor_proof.presented(edit)
-            require(edit.get("actor") == actor and same_values(edit.get("applied"), patch)
-                    and edit.get("presentation") == "presented" and not edit.get("superseded")
-                    and not edit.get("replayed") and edit["presented_frame"] > frame
-                    and type(edit.get("change")) is int and edit["change"] > int(rev.rsplit("-", 1)[1])
-                    and next_rev == f"{rev.rsplit('-', 1)[0]}-{edit['change']}",
-                    "Unattributed, superseded or stale lamp series edit")
-            rev, expected, pending = next_rev, pending, None
+            first = stage.first(patch, frame)
+            edit = first["first_edit"]
             trace.append({k: edit[k] for k in ("actor", "change", "revision", "applied", "presented_frame")})
             previous = capture(first, first=True)
-            if plan.get("live_pose") and RECEIVER in expected:
-                # The simulation feed is asynchronous. Use status presentations,
-                # never repeat a capture to conceal a failed or absent claim.
-                for _ in range(12):
-                    ready = status()
-                    editor_proof.presented(ready, rev)
-                    target = ready["rendering"]["placed_poses"].get(RECEIVER)
-                    if target and target.get("reason") != "waiting_for_pose":
-                        break
-            previous = capture(request("frame", revision=rev, native_frame=True), first=False)
+            stage.wait_for_pose()
+            previous = capture(request("frame", revision=stage.rev, native_frame=True), first=False)
             frame = rows[-1]["presented_frame"]
     finally:
-        # A failed image transfer can lose the acknowledgement after an
-        # accepted edit. Confirm ownership without requesting a replacement.
-        if pending is not None or not {key, RECEIVER}.isdisjoint(expected):
-            current = status()
-            if pending is not None and current["revision"] != rev:
-                session, after = rev.rsplit("-", 1)
-                journal = request("events", after=int(after))
-                events = journal["events"]
-                if (journal["gap"] is False and len(events) == 1 and events[0]["actor"] == actor
-                        and not events[0].get("superseded") and events[0].get("presented_frame")
-                        and sorted(events[0]["fields"]) == sorted(patch)
-                        and journal["revision"] == current["revision"] == f"{session}-{events[0]['id']}"):
-                    rev, expected = current["revision"], pending
-            cleanup = {k: None for k in (key, RECEIVER) if k in expected}
-            if cleanup and current["revision"] == rev and same_values(scope(current), expected):
-                request("apply", revision=rev, request=uuid.uuid4().hex, changes=cleanup)
+        stage.cleanup()
     journal = request("events", after=trace[0]["change"] - 1)
-    editor_proof.presented(journal, rev)
+    editor_proof.presented(journal, stage.rev)
     events = editor_proof.check_events(trace, journal)
     release.save_json(report / "lamp-series.json", dict(
         actor=actor, lamp=key, receiver=RECEIVER, asset=asset, asset_details=asset_details, history=history,
@@ -419,3 +456,5 @@ def inspect(live, report):
         scope="First frames are the presentation recorded by each edit. Later frames allow pose delivery. "
               "Ranks match sampled point lights by f32 position and range. The list lacks persistent emitter "
               "IDs. Unsampled cells, intervening submissions and receiver mesh identity remain unverified."))
+    if "sweep" in plan:
+        lamp_sweep.inspect(report, plan, asset, stage, initial, history, grid)
