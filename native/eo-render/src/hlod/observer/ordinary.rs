@@ -1,7 +1,7 @@
 //! Actual compacted opaque lists issued by this clip camera. The pass also
 //! draws transparent surfaces and may replay depth or feedback. None of
 //! those draws can establish an ordinary opaque model submission.
-use crate::cluster_draw::kit::{BANKS, ModelOrigins};
+use crate::cluster_draw::kit::{BANKS, ModelOrigins, PlantOrigins};
 use crate::{COUNTER_WORDS, DRAW_ARGS_BYTES, Renderer, city_list};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -23,6 +23,7 @@ struct Lane {
 pub(super) struct Lists {
     lanes: Vec<Lane>,
     origins: std::cell::RefCell<Option<ModelOrigins>>,
+    plants: std::cell::RefCell<Option<PlantOrigins>>,
     invalid: bool,
 }
 
@@ -45,13 +46,19 @@ impl Lists {
         });
     }
 
-    pub(super) fn plan(&mut self) {
+    #[cfg(test)]
+    fn plan(&mut self) {
+        self.plan_with_rows(0);
+    }
+
+    pub(super) fn plan_with_rows(&mut self, rows: usize) {
         if self.invalid {
             self.lanes.clear();
             return;
         }
         self.lanes.sort_by_key(|l| l.bound);
-        let mut available = SLOTS;
+        let reserve = (rows as u64 * PlantOrigins::MAX_ROW_BYTES).div_ceil(DRAW_ARGS_BYTES);
+        let mut available = SLOTS.saturating_sub(reserve as u32);
         let n = self.lanes.len();
         for (i, lane) in self.lanes.iter_mut().enumerate() {
             lane.copied = lane.bound.min(available / (n - i) as u32);
@@ -64,7 +71,12 @@ impl Lists {
             return 0;
         }
         COUNTERS
-            + self.origins.borrow().as_ref().map_or(0, ModelOrigins::bytes)
+            + self
+                .origins
+                .borrow()
+                .as_ref()
+                .map_or(0, ModelOrigins::bytes)
+            + self.plants.borrow().as_ref().map_or(0, PlantOrigins::bytes)
             + self
                 .lanes
                 .iter()
@@ -78,6 +90,8 @@ impl Lists {
         enc: &mut wgpu::CommandEncoder,
         staging: &wgpu::Buffer,
         mut at: u64,
+        models: bool,
+        plants: &BTreeSet<u32>,
     ) {
         if self.lanes.is_empty() {
             return;
@@ -91,20 +105,37 @@ impl Lists {
                 at += size;
             }
         }
-        *self.origins.borrow_mut() = r
-            .cluster_draw
-            .as_ref()
-            .and_then(|draw| draw.copy_model_origins(enc, staging, at));
+        let draw = r.cluster_draw.as_ref();
+        let origins = draw
+            .filter(|_| models)
+            .and_then(|d| d.copy_model_origins(enc, staging, at));
+        at += origins.as_ref().map_or(0, ModelOrigins::bytes);
+        *self.origins.borrow_mut() = origins;
+        *self.plants.borrow_mut() = draw
+            .filter(|_| !plants.is_empty())
+            .and_then(|d| d.copy_plant_origins(enc, staging, at, plants, r.index_buf.size() / 4));
     }
 
-    pub(super) fn decode(&self, bytes: &[u8], tracked: &BTreeSet<u32>) -> Value {
+    #[cfg(test)]
+    fn decode(&self, bytes: &[u8], tracked: &BTreeSet<u32>) -> Value {
+        self.decode_with_rows(bytes, tracked, &BTreeSet::new()).0
+    }
+
+    pub(super) fn decode_with_rows(
+        &self,
+        bytes: &[u8],
+        tracked: &BTreeSet<u32>,
+        plants: &BTreeSet<u32>,
+    ) -> (Value, Option<Value>) {
         if self.invalid || self.lanes.is_empty() {
-            return json!({"status": if self.invalid {"ambiguous"} else {"not_issued"}});
+            let report = json!({"status": if self.invalid {"ambiguous"} else {"not_issued"}});
+            return (report.clone(), (!plants.is_empty()).then_some(report));
         }
         let (words, mut remaining) = bytes.split_at(COUNTERS as usize);
         let counts: [u32; COUNTER_WORDS] = bytemuck::pod_read_unaligned(words);
         let mut lists = Vec::new();
         let mut commands = Vec::new();
+        let mut planted = Vec::new();
         let mut complete = true;
         for lane in &self.lanes {
             let count = counts[lane.word];
@@ -123,25 +154,94 @@ impl Lists {
             {
                 let [n, instances, first, vertex, object]: [u32; 5] =
                     bytemuck::pod_read_unaligned(row);
-                if tracked.contains(&object) {
-                    commands.push(json!({
-                        "word":lane.word, "slot":slot, "scene_id":object,
-                        "index_count":n, "instance_count":instances,
-                        "first_index":first, "base_vertex":vertex as i32,
-                    }));
-                }
+                let output = if tracked.contains(&object) {
+                    &mut commands
+                } else if plants.contains(&object) {
+                    &mut planted
+                } else {
+                    continue;
+                };
+                output.push(json!({
+                    "word":lane.word, "slot":slot, "scene_id":object,
+                    "index_count":n, "instance_count":instances,
+                    "first_index":first, "base_vertex":vertex as i32,
+                }));
             }
         }
         let origins = self.origins.borrow();
-        let origins = origins.as_ref().map(|layout| layout.report(remaining));
-        json!({"status":if complete {"measured"} else {"copy_budget"}, "lists":lists,
-            "commands":commands, "camera_origins":origins})
+        let (banks, rows) =
+            remaining.split_at(origins.as_ref().map_or(0, ModelOrigins::bytes) as usize);
+        let report = |commands: Vec<Value>, origins: Option<Value>| {
+            json!({"status":if complete {"measured"} else {"copy_budget"}, "lists":lists,
+                "commands":commands, "camera_origins":origins})
+        };
+        let models = report(
+            commands,
+            origins.as_ref().map(|layout| layout.report(banks)),
+        );
+        let plant_report = (!plants.is_empty()).then(|| {
+            let layout = self.plants.borrow();
+            report(
+                planted,
+                layout.as_ref().map(|origin| origin.report(rows, plants)),
+            )
+        });
+        (models, plant_report)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracked_plant_draws_share_the_issued_prefix_without_stealing_model_commands() {
+        let mut lists = Lists::default();
+        let models = BTreeSet::from([8]);
+        let plants = BTreeSet::from([1, 2, 3]);
+        lists.record(10, 0, 0, Some(3));
+        lists.record(10, 20 * DRAW_ARGS_BYTES, 40, Some(3));
+        lists.plan_with_rows(plants.len());
+        let mut words = vec![0u32; COUNTER_WORDS];
+        words[0] = 2;
+        words[10] = 2;
+        words.extend([6, 1, 11, 204, 8, 12, 1, 689, 902, 1, 3, 1, 42, 23, 3]);
+        words.extend([6, 1, 71, 251, 7, 0, 1, 713, 0, 2, 3, 1, 42, 23, 3]);
+        let (model, plant) = lists.decode_with_rows(bytemuck::cast_slice(&words), &models, &plants);
+        assert_eq!(model["commands"].as_array().unwrap().len(), 1);
+        assert_eq!(model["commands"][0]["scene_id"], 8);
+        let plant = plant.unwrap();
+        assert_eq!(plant["lists"], model["lists"]);
+        assert_eq!(plant["status"], "measured");
+        assert!(plant["camera_origins"].is_null());
+        assert_eq!(
+            plant["commands"],
+            json!([
+                {"word":0,"slot":1,"scene_id":1,"index_count":12,"instance_count":1,"first_index":689,"base_vertex":902},
+                {"word":10,"slot":1,"scene_id":2,"index_count":0,"instance_count":1,"first_index":713,"base_vertex":0},
+            ])
+        );
+    }
+
+    #[test]
+    fn tracked_plant_draws_share_the_budget_and_expose_unissued_or_truncated_lists() {
+        let mut lists = Lists::default();
+        let models = BTreeSet::new();
+        let plants = (1..=super::super::MAX_PLANT_ROWS as u32).collect::<BTreeSet<_>>();
+        assert_eq!(
+            lists.decode_with_rows(&[], &models, &plants).1.unwrap()["status"],
+            "not_issued"
+        );
+        lists.record(SLOTS, 0, 0, None);
+        lists.plan_with_rows(plants.len());
+        let reserve = plants.len() as u64 * PlantOrigins::MAX_ROW_BYTES + 4 * BANKS as u64;
+        assert!(lists.bytes() + reserve <= BUDGET);
+        let mut words = vec![0u32; lists.bytes() as usize / 4];
+        words[0] = SLOTS;
+        let (m, p) = lists.decode_with_rows(bytemuck::cast_slice(&words), &models, &plants);
+        assert_eq!(m["status"], "copy_budget");
+        assert_eq!(p.unwrap()["status"], "copy_budget");
+    }
 
     #[test]
     fn ordinary_model_draws_clip_by_count_bound_and_placement() {

@@ -5,11 +5,12 @@ use super::{HlodGpu, HlodRuntime, MAX_CELLS, STATE_CELL, STATE_DISTRICT, STATE_N
 use crate::{GpuContext, Renderer, authored::GpuLodGroup};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::BTreeSet};
 
 mod ordinary;
 
 pub const MAX_MODELS: usize = 16;
+pub const MAX_PLANT_ROWS: usize = 256;
 const GROUP: u64 = size_of::<GpuLodGroup>() as u64;
 const ROW: u64 = GROUP + 4;
 const COUNTERS: u64 = 16;
@@ -118,6 +119,7 @@ impl Target {
 /// A single reusable staging buffer for one explicitly tracked clip.
 pub struct Watch {
     targets: Vec<Target>,
+    rows: BTreeSet<u32>,
     staging: wgpu::Buffer,
     far_bytes: u64,
     frame: Capture,
@@ -130,16 +132,32 @@ impl Watch {
         runtime: Option<&HlodRuntime>,
         groups: &[u32],
     ) -> Result<Self> {
+        Self::new_with_rows(ctx, renderer, runtime, groups, &[])
+    }
+
+    /// Planted cutouts have scene rows but no authored model LOD group.
+    pub fn new_with_rows(
+        ctx: &GpuContext,
+        renderer: &Renderer,
+        runtime: Option<&HlodRuntime>,
+        groups: &[u32],
+        rows: &[u32],
+    ) -> Result<Self> {
         ensure!(
-            !groups.is_empty() && groups.len() <= MAX_MODELS,
+            (!groups.is_empty() || !rows.is_empty()) && groups.len() <= MAX_MODELS,
             "invalid tracked model count"
         );
+        let rows = plant_rows(rows, renderer.object_count)?;
         ensure!(
             renderer.planet.is_none() && groups.iter().all(|&g| g < renderer.group_count),
             "tracked model group unavailable in this scene"
         );
-        let far_bytes =
-            groups.len() as u64 * ROW + COUNTERS + u64::from(MAX_CELLS) * crate::DRAW_ARGS_BYTES;
+        // Keep a nonempty map even for an unissued plant-only camera.
+        let far_bytes = if groups.is_empty() {
+            COUNTERS
+        } else {
+            groups.len() as u64 * ROW + COUNTERS + u64::from(MAX_CELLS) * crate::DRAW_ARGS_BYTES
+        };
         let size = far_bytes
             + if renderer.compact {
                 ordinary::BUDGET
@@ -154,6 +172,7 @@ impl Watch {
         });
         Ok(Self {
             targets: groups.iter().map(|&g| Target::new(g, runtime)).collect(),
+            rows,
             staging,
             far_bytes,
             frame: Capture::default(),
@@ -170,7 +189,7 @@ impl Watch {
         let _restore = Restore(CAMERA.replace(Some(Capture::default())));
         encode();
         self.frame = CAMERA.take().unwrap_or_default();
-        self.frame.opaque.plan();
+        self.frame.opaque.plan_with_rows(self.rows.len());
     }
 
     pub fn copy(&self, renderer: &Renderer, enc: &mut wgpu::CommandEncoder) {
@@ -188,7 +207,8 @@ impl Watch {
             at += ROW;
         }
         let draw = self.frame.far;
-        if draw.calls == 1
+        if !self.targets.is_empty()
+            && draw.calls == 1
             && let Some(gpu) = renderer.hlod.get()
         {
             enc.copy_buffer_to_buffer(&gpu.count_buf, 0, &self.staging, at, COUNTERS);
@@ -202,9 +222,14 @@ impl Watch {
                 );
             }
         }
-        self.frame
-            .opaque
-            .copy(renderer, enc, &self.staging, self.far_bytes);
+        self.frame.opaque.copy(
+            renderer,
+            enc,
+            &self.staging,
+            self.far_bytes,
+            !self.targets.is_empty(),
+            &self.rows,
+        );
     }
 
     pub fn read(&self, ctx: &GpuContext, renderer: &Renderer) -> Result<Value> {
@@ -214,21 +239,47 @@ impl Watch {
             self.far_bytes + self.frame.opaque.bytes(),
         )?;
         let (far, opaque) = bytes.split_at(self.far_bytes as usize);
-        let mut report = decode(
-            &self.targets,
-            renderer.hlod.get().is_some(),
-            self.frame.far,
-            far,
-        )?;
+        let mut report = if self.targets.is_empty() {
+            json!({"models": [], "far_commands": {"status": "not_requested"}})
+        } else {
+            decode(
+                &self.targets,
+                renderer.hlod.get().is_some(),
+                self.frame.far,
+                far,
+            )?
+        };
         let groups = self
             .targets
             .iter()
             .map(|target| target.group)
             .collect::<Vec<_>>();
-        let ids = renderer.tracked_model_scene_ids(&groups);
-        report["opaque_draws"] = self.frame.opaque.decode(opaque, &ids);
+        let ids = if groups.is_empty() {
+            BTreeSet::new()
+        } else {
+            renderer.tracked_model_scene_ids(&groups)
+        };
+        ensure!(
+            ids.is_disjoint(&self.rows),
+            "plant and model share a scene row"
+        );
+        let (models, plants) = self.frame.opaque.decode_with_rows(opaque, &ids, &self.rows);
+        report["opaque_draws"] = models;
+        if let Some(plants) = plants {
+            report["plant_draws"] = plants;
+        }
         Ok(report)
     }
+}
+
+fn plant_rows(rows: &[u32], objects: u32) -> Result<BTreeSet<u32>> {
+    ensure!(rows.len() <= MAX_PLANT_ROWS, "too many tracked plant rows");
+    let ids = rows.iter().copied().collect::<BTreeSet<_>>();
+    ensure!(
+        ids.len() == rows.len() && ids.iter().all(|&id| id < objects),
+        "duplicate or unavailable tracked plant row"
+    );
+    Ok(ids)
 }
 
 fn decode(targets: &[Target], attached: bool, draw: Draw, bytes: &[u8]) -> Result<Value> {
@@ -269,6 +320,15 @@ fn decode(targets: &[Target], attached: bool, draw: Draw, bytes: &[u8]) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracked_plant_rows_are_unique_and_bounded_in_this_scene() {
+        assert_eq!(plant_rows(&[7, 1], 8).unwrap(), BTreeSet::from([1, 7]));
+        assert!(plant_rows(&[7, 7], 8).is_err());
+        assert!(plant_rows(&[8], 8).is_err());
+        let excess = (0..=MAX_PLANT_ROWS as u32).collect::<Vec<_>>();
+        assert!(plant_rows(&excess, u32::MAX).is_err());
+    }
 
     fn capture(state: u32, ready: u32, detailed: u32, attached: bool, draw: Draw) -> Value {
         let target = Target {

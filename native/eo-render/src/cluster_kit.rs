@@ -603,6 +603,82 @@ pub(crate) struct ShadedBank {
     pub shaded_first: u32,
 }
 
+/// Static cutouts use the immutable assembly prefix, outside the streamed
+/// banks. The late cull can reset the early route to 1, so the submitted
+/// draw's first index, not the route alone, identifies the camera cut.
+pub(crate) struct PlantOrigins {
+    serial: u64,
+    source_limit: u32,
+    bank_base: u32,
+    delta: Option<u32>,
+    index_capacity: u64,
+    objects: u32,
+    material_objects: Option<u32>,
+    owner_rows: usize,
+    rows: usize,
+}
+
+impl PlantOrigins {
+    pub(crate) const MAX_ROW_BYTES: u64 = 12;
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.rows as u64 * 8 + self.owner_rows as u64 * 4
+    }
+
+    pub(crate) fn report(&self, bytes: &[u8], ids: &BTreeSet<u32>) -> serde_json::Value {
+        use serde_json::json;
+        let material_limit = self.material_objects.unwrap_or(0);
+        if bytes.len() as u64 != self.bytes() || ids.len() != self.rows
+            || ids.range(..material_limit).count() != self.owner_rows {
+            return serde_json::Value::Null;
+        }
+        let mut words = bytes.chunks_exact(4).map(|w| u32::from_le_bytes(w.try_into().unwrap()));
+        let rows = ids.iter().map(|&id| {
+            let route = words.next().unwrap();
+            let assembly_first = words.next().unwrap();
+            let owner = (id < material_limit).then(|| words.next().unwrap());
+            json!({
+                "scene_id": id, "route": route, "assembly_first": assembly_first,
+                "material_owner": owner,
+            })
+        }).collect::<Vec<_>>();
+        json!({
+            "serial": self.serial, "source_limit": self.source_limit, "bank_base": self.bank_base,
+            "material_delta": self.delta, "index_capacity": self.index_capacity,
+            "object_count": self.objects, "shading_active": self.material_objects.is_some(),
+            "material_object_count": self.material_objects, "rows": rows,
+        })
+    }
+}
+
+#[test]
+fn plant_origins_keep_the_late_route_separate_from_the_material_cut() {
+    let ids = BTreeSet::from([7, 21]);
+    let mut layout = PlantOrigins {
+        serial: 6, source_limit: 100, bank_base: 200, delta: Some(200),
+        index_capacity: 500, objects: 48, material_objects: Some(48), owner_rows: 2, rows: 2,
+    };
+    let words = [1u32, 120, 73, 105, 156, 0];
+    let report = layout.report(bytemuck::cast_slice(&words), &ids);
+    assert_eq!(report["serial"], 6);
+    assert_eq!(report["rows"], serde_json::json!([
+        {"scene_id":7, "route":1, "assembly_first":120, "material_owner":73},
+        {"scene_id":21, "route":105, "assembly_first":156, "material_owner":0},
+    ]));
+    assert!(layout.report(bytemuck::cast_slice(&words[..4]), &ids).is_null());
+    layout.material_objects = Some(12);
+    layout.owner_rows = 1;
+    let short = layout.report(bytemuck::cast_slice(&words[..5]), &ids);
+    assert_eq!(short["rows"][0]["material_owner"], 73);
+    assert_eq!(short["rows"][1]["assembly_first"], 156);
+    assert!(short["rows"][1]["material_owner"].is_null());
+    layout.material_objects = None;
+    layout.owner_rows = 0;
+    let unshaded = layout.report(bytemuck::cast_slice(&[0u32, 0, 1, 156]), &ids);
+    assert_eq!(unshaded["rows"][1]["assembly_first"], 156);
+    assert!(unshaded["rows"][1]["material_owner"].is_null());
+}
+
 /// The assembly and visible-material ranges are disjoint. The actual
 /// per-object owner word decides which one this camera submitted.
 pub(crate) struct ModelOrigins {
@@ -696,6 +772,62 @@ impl ClusterDraw {
             serial, source_limit: arena.output(), bank_base: arena.kit_output(0),
             stride: arena.kit_stride(), delta, index_capacity: indices.size() / 4, objects, banks,
         })
+    }
+
+    /// Read the installed range and current material redirect for the
+    /// requested scene rows only. No second pass or independent map.
+    pub(crate) fn copy_plant_origins(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        staging: &wgpu::Buffer,
+        mut at: u64,
+        ids: &BTreeSet<u32>,
+        index_capacity: u64,
+    ) -> Option<PlantOrigins> {
+        let arena = self.arena.as_ref().filter(|a| a.shared())?;
+        let objects = u32::try_from(self.object_count).ok()?;
+        if ids.is_empty() || ids.last().is_some_and(|&id| id >= objects)
+            || self.routes.size() < self.object_count * 8 {
+            return None;
+        }
+        let serial = {
+            let stream = self.stream.lock().unwrap();
+            if stream.parked || stream.stats.submitted_serial == 0 {
+                return None;
+            }
+            stream.stats.submitted_serial
+        };
+        let delta = arena.shading().map(|(_, delta)| delta);
+        let owner = if self.material_visibility_active() == Some(true) {
+            let (buffer, count) = self.coverage_ownership()?;
+            if count > objects || delta.is_none() {
+                return None;
+            }
+            Some((buffer, count))
+        } else {
+            None
+        };
+        // A nonstreamed material table ends at the last eligible static
+        // object. Never mistake the face data following it for a pointer.
+        let origin = PlantOrigins {
+            serial, source_limit: arena.output(), bank_base: arena.kit_output(0),
+            delta, index_capacity, objects, material_objects: owner.map(|(_, count)| count),
+            owner_rows: owner.map_or(0, |(_, count)| ids.range(..count).count()), rows: ids.len(),
+        };
+        if at.checked_add(origin.bytes())? > staging.size() {
+            return None;
+        }
+        for &id in ids {
+            let i = u64::from(id);
+            enc.copy_buffer_to_buffer(&self.routes, 4 * i, staging, at, 4);
+            enc.copy_buffer_to_buffer(&self.routes, 4 * (self.object_count + i), staging, at + 4, 4);
+            at += 8;
+            if let Some((buffer, count)) = owner && id < count {
+                enc.copy_buffer_to_buffer(buffer, 4 * (2 + i), staging, at, 4);
+                at += 4;
+            }
+        }
+        Some(origin)
     }
 
     /// At most one entry per active camera bank. Assembly writes at

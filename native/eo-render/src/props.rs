@@ -254,6 +254,14 @@ pub struct PlantWind {
 }
 
 impl PlantWind {
+    /// The exact shared wind inputs used to pose this planted span.
+    pub fn status(self) -> serde_json::Value {
+        serde_json::json!({
+            "clock_s": self.t, "direction": self.wd, "amplitude": self.amp,
+            "speed_norm": self.ws, "weather": self.weather,
+        })
+    }
+
     /// Rigid tilt for an imported plant with no per-vertex flex data.
     /// A unit-height crown gives the same lean at every authored scale.
     pub fn tilt(self, root: glam::Vec3) -> glam::Quat {
@@ -6222,6 +6230,15 @@ fn tv_main() {
         assert!(v3(10).distance(v3(11)) < 1e-5, "grove velocity reconstructed a different previous pose");
         let paused = glam::Vec2::new(o[6][0], o[6][1]);
         assert!((paused - camera_only).abs().max_element() < 1e-5, "paused {paused} != camera motion {camera_only}");
+    }
+
+    #[test]
+    fn tracked_plant_wind_reports_the_shared_pose_inputs() {
+        let wind = PlantWind { t: 13.25, wd: [-1., 0.], amp: 0.125, ws: 0.75, weather: true };
+        assert_eq!(wind.status(), serde_json::json!({
+            "clock_s": 13.25, "direction": [-1., 0.], "amplitude": 0.125,
+            "speed_norm": 0.75, "weather": true,
+        }));
     }
 
     #[test]
