@@ -7030,6 +7030,16 @@
   },
   {
     "features": [
+      "nanite-displacement"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires the city camera route, a single world copy, UV0 support and an eligible height source.",
+    "reason": "Eligible surfaces can use geometric height independently of the rest of the city page path.",
+    "test": "native/eo-app/src/cluster_scene.rs#nanite_displacement_respects_camera_and_uv0_owner_gates"
+  },
+  {
+    "features": [
       "nanite-lod",
       "nanite-pages",
       "shared-geometry"
