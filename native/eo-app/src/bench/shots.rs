@@ -1178,7 +1178,7 @@ pub fn first_camera(world: &World, args: &Args, aspect: f32) -> Result<Option<Ca
             Ok(specs.iter().find(|s| wanted(&s.name)).map(|s| resolve(s, world, &gf, args, aspect, file_far(args)).cam))
         }
         Some(Mode::SceneCards) => Ok(super::scene_cards::first_camera(world, args, aspect)),
-        Some(Mode::Clip(p)) => super::clip::first_camera(&p, args.far.max(SHOTS_FAR_M), aspect),
+        Some(Mode::Clip(p)) => super::clip::first_camera(world, &p, args.far.max(SHOTS_FAR_M), aspect),
         Some(Mode::ScaleCard) => super::scale_card::first_camera(world, args, aspect).map(Some),
         None => Ok(None),
     }

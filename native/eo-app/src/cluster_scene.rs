@@ -369,6 +369,7 @@ pub(crate) fn prepare(
         }
         for p in world.imported_plants.iter() {
             p.record_selection(|id| hinged.owns(id) && mesh.object_ids.contains(&id));
+            p.record_leaves(&mesh);
         }
         if !hinged.hinges.is_empty() && crate::last_switch("cluster-view") == Some(true) {
             let owners = mesh.object_ids.iter().filter(|&&id| hinged.owns(id)).count();

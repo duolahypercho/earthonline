@@ -16,7 +16,7 @@ use glam::{Quat, Vec3};
 use std::{
     ops::Range,
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU8, AtomicU32, Ordering},
     },
 };
@@ -36,6 +36,137 @@ pub(crate) struct Plant {
     writes: AtomicU32,
     selected: AtomicU32,
     state: AtomicU8,
+    capture: OnceLock<Box<Mutex<Capture>>>,
+}
+
+#[derive(Debug)]
+struct Upload {
+    sha256: String,
+    min: [f32; 3],
+    max: [f32; 3],
+    pose: Quat,
+}
+
+impl Upload {
+    fn from_vertices(vertices: &[Vertex], pose: Quat) -> Self {
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for v in vertices {
+            let point = Vec3::from(v.pos);
+            lo = lo.min(point);
+            hi = hi.max(point);
+        }
+        Self {
+            sha256: eo_assets::glb::sha256_hex(bytemuck::cast_slice(vertices)),
+            min: lo.to_array(),
+            max: hi.to_array(),
+            pose,
+        }
+    }
+}
+
+// Only an explicitly tracked clip placement owns one of these. Record the
+// bytes handed to write_vertices, including restoration and unchanged poses.
+#[derive(Debug)]
+struct Capture {
+    rows: Vec<serde_json::Value>,
+    rest_sha256: String,
+    setting: Option<(bool, String)>,
+    upload: Upload,
+}
+
+impl Plant {
+    pub fn track(&self, scene: &Scene, materials: &MaterialTable) {
+        self.capture.get_or_init(|| {
+            let upload = Upload::from_vertices(&self.span.rest, Quat::IDENTITY);
+            let rows = self.rows.clone().map(|id| {
+                let o = &scene.objects[id];
+                let first = o.first_index as usize;
+                let indices = &scene.indices[first..first + o.index_count as usize];
+                let material = &materials.gpu[o.material as usize];
+                serde_json::json!({
+                    "scene_id":id, "first_index":first, "index_count":o.index_count,
+                    "base_vertex":o.base_vertex, "material":o.material, "alpha_cutoff":material.base[3],
+                    "indices_sha256":eo_assets::glb::sha256_hex(bytemuck::cast_slice(indices)),
+                    "material_sha256":eo_assets::glb::sha256_hex(bytemuck::bytes_of(material)),
+                    "min":o.min, "max":o.max, "leaf_count":0, "leaves":[],
+                    "leaf_min":null, "leaf_max":null
+                })
+            }).collect();
+            Box::new(Mutex::new(Capture { rows, rest_sha256: upload.sha256.clone(), setting: None, upload }))
+        });
+    }
+
+    pub fn record_leaves(&self, mesh: &eo_render::cluster_geometry::Cooked) {
+        let Some(capture) = self.capture.get() else {
+            return;
+        };
+        if self.selected() == 0 {
+            return;
+        }
+        let mut capture = capture.lock().unwrap();
+        for (scene_id, row) in self.rows.clone().zip(&mut capture.rows) {
+            let mut lo = Vec3::splat(f32::INFINITY);
+            let mut hi = Vec3::splat(f32::NEG_INFINITY);
+            let mut leaves = Vec::new();
+            for (id, c) in mesh
+                .clusters
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.object_id as usize == scene_id)
+            {
+                lo = lo.min(c.min.into());
+                hi = hi.max(c.max.into());
+                let exact = c.page == eo_render::cluster_geometry::MISSING
+                    && c.parent == 0
+                    && c.children == 0
+                    && c.error_m == 0.
+                    && c.source_or_cone == 0
+                    && c.fine_count == 0;
+                leaves.push(serde_json::json!({"id":id,"min":c.min,"max":c.max,
+                    "index_count":c.coarse_count,"exact":exact}));
+            }
+            if !leaves.is_empty() {
+                row["leaf_min"] = serde_json::json!(lo.to_array());
+                row["leaf_max"] = serde_json::json!(hi.to_array());
+                row["leaf_count"] = leaves.len().into();
+                row["leaves"] = serde_json::Value::Array(leaves);
+            }
+        }
+    }
+
+    fn upload(&self, write: &mut impl FnMut(u32, &[Vertex]), vertices: &[Vertex], pose: Quat) {
+        write(self.span.vertex_at, vertices);
+        if let Some(capture) = self.capture.get() {
+            capture.lock().unwrap().upload = Upload::from_vertices(vertices, pose);
+        }
+        self.writes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn selected_by(&self, settings: &LiveRecords) -> bool {
+        let setting = self.moves(settings);
+        let enabled = setting.as_ref().is_some_and(|(on, _)| *on);
+        if let Some(capture) = self.capture.get() {
+            capture.lock().unwrap().setting = setting;
+        }
+        enabled
+    }
+
+    fn report(&self, wind: Option<eo_render::props::PlantWind>) -> Option<serde_json::Value> {
+        let capture = self.capture.get()?.lock().unwrap();
+        let enabled = capture.setting.as_ref().is_some_and(|(on, _)| *on);
+        let source = capture.setting.as_ref().map(|(_, scope)| scope);
+        let current = &capture.upload;
+        Some(serde_json::json!({
+            "object":self.object, "asset":self.asset, "root":self.root.to_array(),
+            "rows":capture.rows, "startup_exact_cutout_rows":self.selected(),
+            "first_vertex":self.span.vertex_at, "vertex_count":self.span.rest.len(),
+            "rest_sha256":capture.rest_sha256, "upload_sha256":current.sha256,
+            "upload_min":current.min, "upload_max":current.max, "pose_xyzw":current.pose.to_array(),
+            "vertex_uploads":self.writes(), "motion":self.status(), "enabled":enabled, "scope":source,
+            "wind":wind.map(|w| w.status())
+        }))
+    }
 }
 
 impl Plant {
@@ -185,6 +316,7 @@ pub(super) fn register(
             writes: AtomicU32::new(0),
             selected: AtomicU32::new(0),
             state: AtomicU8::new(0),
+            capture: OnceLock::new(),
         });
     }
     plants.into()
@@ -195,6 +327,7 @@ pub(crate) struct Motion {
     pub plants: Arc<[Plant]>,
     revision: u64,
     poses: Vec<(usize, Quat)>,
+    wind: Option<eo_render::props::PlantWind>,
 }
 
 impl Motion {
@@ -217,10 +350,18 @@ impl Motion {
                 self.plants
                     .iter()
                     .enumerate()
-                    .filter_map(|(i, p)| p.moves(s).is_some_and(|(on, _)| on).then_some(i))
+                    .filter_map(|(i, p)| p.selected_by(s).then_some(i))
                     .collect::<Vec<_>>()
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                // Removing the last scoped setting also removes its provenance.
+                for p in self.plants.iter() {
+                    if let Some(capture) = p.capture.get() {
+                        capture.lock().unwrap().setting = None;
+                    }
+                }
+                Vec::new()
+            });
             self.select(&enabled, &mut write);
             self.revision = revision;
         }
@@ -231,7 +372,15 @@ impl Motion {
             .props
             .get()
             .and_then(|p| p.placed_wind(&renderer.look));
+        self.wind = wind;
         self.pose(eye, |root| wind.map(|w| w.tilt(root)), &mut write);
+    }
+
+    pub fn report(&self, index: usize) -> Option<serde_json::Value> {
+        let wind = self
+            .wind
+            .filter(|_| self.poses.iter().any(|&(i, _)| i == index));
+        self.plants.get(index)?.report(wind)
     }
 
     fn select(&mut self, enabled: &[usize], write: &mut impl FnMut(u32, &[Vertex])) {
@@ -242,8 +391,7 @@ impl Motion {
             let p = &self.plants[i];
             p.state.store(0, Ordering::Relaxed);
             if last != Quat::IDENTITY {
-                write(p.span.vertex_at, &p.span.rest);
-                p.writes.fetch_add(1, Ordering::Relaxed);
+                p.upload(write, &p.span.rest, Quat::IDENTITY);
             }
             false
         });
@@ -274,12 +422,11 @@ impl Motion {
                 continue;
             }
             if next == Quat::IDENTITY {
-                write(p.span.vertex_at, &p.span.rest);
+                p.upload(write, &p.span.rest, next);
             } else {
-                write(p.span.vertex_at, &rotate_span(&p.span, p.root, next));
+                p.upload(write, &rotate_span(&p.span, p.root, next), next);
             }
             *last = next;
-            p.writes.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -359,6 +506,91 @@ mod tests {
         scene.objects[0].far_index_count = 0;
         scene.objects[0].min[1] = 2.;
         assert!(!admit(&scene, &[p.range()]));
+    }
+
+    #[test]
+    fn nanite_cutout_plant_clip_tracks_upload_bytes_and_installed_leaf_bounds() -> anyhow::Result<()>
+    {
+        use eo_render::cluster_geometry::cook_camera_material_pages;
+        use serde_json::json;
+        let (scene, table, plants) = test_plant();
+        let p = &plants[0];
+        let mut motion = Motion::new(plants.clone());
+        assert!(motion.report(0).is_none());
+        p.track(&scene, &table);
+        let ordinary = motion.report(0).unwrap();
+        assert_eq!(ordinary["rows"][0]["leaf_count"], 0);
+        assert!(ordinary["rows"][0]["leaf_min"].is_null());
+        assert_eq!(ordinary["upload_sha256"], ordinary["rest_sha256"]);
+
+        let mut owners = Cutouts::default();
+        owners.hinges.push(p.hinge());
+        assert!(owners.admit(0, &scene, &table.gpu, &[p.range()]));
+        let mut mesh = cook_camera_material_pages(
+            &scene.vertices,
+            &scene.indices,
+            &scene.objects,
+            &[0],
+            None,
+            &[0],
+            true,
+            &table.gpu,
+        )?;
+        assert!(owners.install(&mut mesh));
+        p.record_selection(|id| owners.owns(id) && mesh.object_ids.contains(&id));
+        p.record_leaves(&mesh);
+
+        let mut s = LiveRecords::default();
+        s.add_settings()?;
+        let scope = format!("object/{}", p.object);
+        let layer = |enabled: bool| {
+            eo_data::scoped::Layer::parse(&json!({
+            "schema":"eo-scoped-settings/1", "at":{(scope.clone()):{"plant/placed.moves":enabled}}
+        }).to_string())
+        };
+        s.set_layer(layer(true)?)?;
+        assert!(p.selected_by(&s));
+        let mut bytes = Vec::new();
+        let mut write = |first, vertices: &[Vertex]| {
+            assert_eq!(first, p.range().start);
+            bytes.push(eo_assets::glb::sha256_hex(bytemuck::cast_slice(vertices)));
+        };
+        motion.select(&[0], &mut write);
+        let q = Quat::from_rotation_x(0.27);
+        motion.pose(p.root, |_| Some(q), &mut write);
+        let moved = motion.report(0).unwrap();
+        motion.pose(p.root, |_| Some(q), &mut write);
+        assert_eq!(motion.report(0).unwrap(), moved);
+        assert_eq!(moved["scope"], scope);
+        assert_eq!(moved["pose_xyzw"], json!(q.to_array()));
+        assert_ne!(moved["upload_sha256"], moved["rest_sha256"]);
+        let row = &moved["rows"][0];
+        assert_eq!(row["leaf_count"], 1);
+        assert_eq!(row["leaves"][0]["exact"], true);
+        assert_eq!(row["leaves"][0]["index_count"], row["index_count"]);
+        assert_eq!(row["leaf_min"], row["min"]);
+        assert_eq!(row["leaf_max"], row["max"]);
+        for axis in 0..3 {
+            assert!(
+                row["min"][axis].as_f64().unwrap() <= moved["upload_min"][axis].as_f64().unwrap()
+            );
+            assert!(
+                row["max"][axis].as_f64().unwrap() >= moved["upload_max"][axis].as_f64().unwrap()
+            );
+        }
+
+        s.set_layer(layer(false)?)?;
+        assert!(!p.selected_by(&s));
+        motion.select(&[], &mut write);
+        let restored = motion.report(0).unwrap();
+        assert_eq!(bytes.len(), 2);
+        assert_eq!(moved["upload_sha256"], bytes[0]);
+        assert_eq!(restored["upload_sha256"], bytes[1]);
+        assert_eq!(restored["upload_sha256"], ordinary["rest_sha256"]);
+        assert_eq!(restored["scope"], scope);
+        assert_eq!(restored["enabled"], false);
+        assert_eq!(restored["pose_xyzw"], json!(Quat::IDENTITY.to_array()));
+        Ok(())
     }
 
     #[test]

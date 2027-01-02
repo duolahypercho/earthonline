@@ -136,6 +136,8 @@ struct Clip {
     track_creature: Option<String>,
     /// Optional authored IDs to observe in this clip's real LOD pass.
     track_models: Vec<String>,
+    /// Imported placement IDs without the object/ prefix. The existing settings layer controls movement.
+    track_plants: Vec<String>,
     secondary_layers: layers::Schedule,
     /// (`liquid_impulses`) Optional scripted moving fluid impulses (footsteps, tires, hulls) fed to `LiquidGpu` each 60 Hz frame.
     liquid_impulses: Vec<ScriptedImpulse>,
@@ -382,17 +384,27 @@ fn load(path: &Path) -> Result<Vec<Clip>> {
     parse(v).with_context(|| format!("clip file {}", path.display()))
 }
 
-fn tracked_models(c: &Value) -> Result<Vec<String>> {
-    let Some(raw) = c.get("track_models") else { return Ok(Vec::new()) };
-    let ids = raw.as_array().context("track_models must be an array of authored IDs")?;
-    anyhow::ensure!(ids.len() <= eo_render::hlod::observer::MAX_MODELS, "too many tracked models");
+fn tracked_names(c: &Value, field: &str, limit: usize) -> Result<Vec<String>> {
+    let Some(raw) = c.get(field) else { return Ok(Vec::new()) };
+    let ids = raw.as_array().with_context(|| format!("{field} must be an array of IDs"))?;
+    anyhow::ensure!(ids.len() <= limit, "too many IDs in {field}");
     let mut names = Vec::new();
     for id in ids {
-        let name = id.as_str().filter(|s| !s.trim().is_empty()).context("empty or invalid tracked model ID")?;
-        anyhow::ensure!(!names.iter().any(|s| s == name), "duplicate tracked model {name}");
+        let name = id.as_str().filter(|s| !s.trim().is_empty()).with_context(|| format!("invalid ID in {field}"))?;
+        if field == "track_plants" {
+            anyhow::ensure!(name.starts_with(crate::park_aaa_assets::motion::PREFIX), "expected imported placement ID {name}");
+        }
+        anyhow::ensure!(!names.iter().any(|s| s == name), "duplicate ID in {field}: {name}");
         names.push(name.to_owned());
     }
     Ok(names)
+}
+
+fn plant_index(plants: &[crate::park_aaa_assets::motion::Plant], id: &str) -> Result<usize> {
+    let mut matches = plants.iter().enumerate().filter(|(_, p)| p.object == id);
+    let (index, _) = matches.next().with_context(|| format!("unknown tracked plant {id}"))?;
+    anyhow::ensure!(matches.next().is_none(), "ambiguous tracked plant {id}");
+    Ok(index)
 }
 
 struct ModelTrack {
@@ -413,11 +425,12 @@ impl ModelTrack {
 struct ModelCapture {
     watch: eo_render::hlod::observer::Watch,
     tracks: Vec<ModelTrack>,
+    plants: Vec<usize>,
 }
 
 impl ModelCapture {
-    fn new(io: &Io, names: &[String]) -> Result<Option<Self>> {
-        if names.is_empty() {
+    fn new(io: &Io, names: &[String], placements: &[String]) -> Result<Option<Self>> {
+        if names.is_empty() && placements.is_empty() {
             return Ok(None);
         }
         let buildings = &io.world.authored.buildings;
@@ -430,8 +443,23 @@ impl ModelCapture {
             groups.push(b.group);
             tracks.push(ModelTrack { index, previous: None, changes: Vec::new() });
         }
-        let watch = eo_render::hlod::observer::Watch::new(io.ctx, io.renderer, io.models.hlod.as_ref(), &groups)?;
-        Ok(Some(Self { watch, tracks }))
+        let mut plants = Vec::new();
+        let mut plant_rows = Vec::new();
+        for id in placements {
+            let index = plant_index(&io.models.plant_motion.plants, id)?;
+            let plant = &io.models.plant_motion.plants[index];
+            for row in plant.rows.clone() {
+                let row = u32::try_from(row)?;
+                anyhow::ensure!(plant_rows.len() < eo_render::hlod::observer::MAX_PLANT_ROWS
+                    && !plant_rows.contains(&row), "too many or overlapping tracked plant rows");
+                plant_rows.push(row);
+            }
+            plants.push(index);
+        }
+        let watch = eo_render::hlod::observer::Watch::new_with_rows(
+            io.ctx, io.renderer, io.models.hlod.as_ref(), &groups, &plant_rows,
+        )?;
+        Ok(Some(Self { watch, tracks, plants }))
     }
 
     fn report(&mut self, io: &Io, cam: &Camera) -> Result<Value> {
@@ -613,7 +641,9 @@ fn parse(v: Value) -> Result<Vec<Clip>> {
             }
         };
         let secondary_layers = layers::Schedule::parse(&c, frames, every)?;
-        out.push(Clip { secondary_layers, track_models: tracked_models(&c)?, water_clock, flock, dog_walk, house_door, hour_end, hour_step_at_s, drive, foot, hud, name, population, sound: c.get("sound").and_then(Value::as_bool).unwrap_or(false), seconds, fps, hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
+        let track_models = tracked_names(&c, "track_models", eo_render::hlod::observer::MAX_MODELS)?;
+        let track_plants = tracked_names(&c, "track_plants", eo_render::hlod::observer::MAX_PLANT_ROWS)?;
+        out.push(Clip { secondary_layers, track_models, track_plants, water_clock, flock, dog_walk, house_door, hour_end, hour_step_at_s, drive, foot, hud, name, population, sound: c.get("sound").and_then(Value::as_bool).unwrap_or(false), seconds, fps, hour: f("time_of_day", 13.0), fov: f("fov", eo_render::camera::GAME_FOV_Y_DEG as f64), day, sky, weather, world_time, rail_time, train_car, keys, ride, flush_at_s, track_creature, liquid_impulses, anchor, near, walker, moves });
     }
     Ok(out)
 }
@@ -648,8 +678,15 @@ fn camera_at(c: &Clip, t: f64, far: f32, aspect: f32, car: Option<eo_agents::Gpu
 }
 
 /// The camera the bench streams in at: the first clip's first frame.
-pub fn first_camera(path: &Path, far: f32, aspect: f32) -> Result<Option<Camera>> {
-    opening(path, far, aspect, None)
+pub fn first_camera(world: &crate::World, path: &Path, far: f32, aspect: f32) -> Result<Option<Camera>> {
+    let clips = load(path)?;
+    // This read precedes the shared city cook. A later clip may use a
+    // placement from the very first frame, including a warm cache open.
+    for name in clips.iter().filter(|c| shots::wanted(&c.name)).flat_map(|c| &c.track_plants) {
+        let plant = &world.imported_plants[plant_index(&world.imported_plants, name)?];
+        plant.track(&world.scene, &world.authored.materials);
+    }
+    Ok(opening_camera(&clips, far, aspect))
 }
 
 fn selected_uploads(clips: &[Clip], selected: impl Fn(&str) -> bool) -> BTreeSet<String> {
@@ -666,10 +703,14 @@ pub(super) fn opening(
     if let Some(targets) = targets {
         *targets = selected_uploads(&clips, shots::wanted);
     }
+    Ok(opening_camera(&clips, far, aspect))
+}
+
+fn opening_camera(clips: &[Clip], far: f32, aspect: f32) -> Option<Camera> {
     // Trains load with the agent library, after this provisional stream-in.
     // Settle at the real first car pose in one() before any frame is written.
-    Ok(clips.first().filter(|c| c.train_car.is_none())
-        .map(|c| camera_at(c, c.keys[0].t, far.max(20000.0), aspect, None)))
+    clips.first().filter(|c| c.train_car.is_none())
+        .map(|c| camera_at(c, c.keys[0].t, far.max(20000.0), aspect, None))
 }
 
 pub fn run(io: &mut Io, path: &PathBuf, dir: &Path, timeout: f64) -> Result<()> {
@@ -838,7 +879,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     let (frames, every) = cadence(c.seconds, c.fps);
     let mut layers = c.secondary_layers.clone();
     let t0k = c.keys[0].t;
-    let mut tracked = ModelCapture::new(io, &c.track_models)?;
+    let mut tracked = ModelCapture::new(io, &c.track_models, &c.track_plants)?;
     let world = io.world;
     // (`ride`) the lift and the ride at frame i: the rider stands `after_s` at the stop, then interacts
     let ride = match &c.ride {
@@ -1550,6 +1591,12 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             }
             if let Some(sample) = &mut tracked {
                 record["tracked_models"] = sample.report(io, &cam)?;
+                if !sample.plants.is_empty() {
+                    let placements = sample.plants.iter().map(|&i| {
+                        io.models.plant_motion.report(i).context("missing tracked plant upload")
+                    }).collect::<Result<Vec<_>>>()?;
+                    record["tracked_plants"] = Value::Array(placements);
+                }
             }
             record_camera_projection(&mut record, &cam);
             record["city_bin_draw"] = city_bin_draw;
@@ -1858,6 +1905,27 @@ mod tests {
         let many = (0..=eo_render::hlod::observer::MAX_MODELS).map(|n| n.to_string()).collect::<Vec<_>>();
         for bad in [json!(many), json!("first"), json!([""]), json!([null]), json!(["first", "first"])] {
             clip["track_models"] = bad;
+            assert!(parse(clip.clone()).is_err());
+        }
+    }
+
+    #[test]
+    fn tracked_plant_clip_addresses_unique_imported_placements_only() {
+        let (_, _, plants) = crate::park_aaa_assets::motion::test_plant();
+        let id = &plants[0].object;
+        let mut clip = json!({"name":"wind", "keys":[
+            {"t":0,"eye":[0,2,0],"look_at":[0,2,-1]},
+            {"t":1,"eye":[0,2,0],"look_at":[0,2,-1]}
+        ]});
+        assert!(parse(clip.clone()).unwrap()[0].track_plants.is_empty());
+        clip["track_plants"] = json!([id]);
+        let clips = parse(clip.clone()).unwrap();
+        assert!(clips[0].track_models.is_empty());
+        assert_eq!(plant_index(&plants, &clips[0].track_plants[0]).unwrap(), 0);
+        assert!(plant_index(&plants, &plants[0].asset).is_err());
+        let many = (0..=eo_render::hlod::observer::MAX_PLANT_ROWS).map(|n| format!("{id}-{n}")).collect::<Vec<_>>();
+        for bad in [json!(many), json!(id), json!([format!("object/{id}")]), json!([""]), json!([null]), json!([id,id])] {
+            clip["track_plants"] = bad;
             assert!(parse(clip.clone()).is_err());
         }
     }
