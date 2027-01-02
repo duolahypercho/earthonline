@@ -40,6 +40,7 @@ use wgpu::{BufferUsages as Usage, RenderPipeline};
 #[cfg(test)]
 mod gpu_tests;
 mod order;
+pub(crate) mod submission;
 #[cfg(test)]
 mod tests;
 

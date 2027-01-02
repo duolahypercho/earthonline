@@ -374,6 +374,13 @@ mod tests {
                 let far = blend_first_object + 1;
                 let order = [far, blend_first_object];
                 assert_eq!(r.submitted_glass_order(&ctx), order);
+                let submitted = &map["glass_submission"];
+                assert_eq!(submitted["state"], "measured", "{submitted}");
+                assert_eq!(submitted["shot_frame"], 4);
+                assert_eq!(submitted["owner"], "ordered_material");
+                assert_eq!(submitted["clustered"], clustered);
+                assert_eq!(submitted["commands"]["issued"], order.len());
+                assert_eq!(submitted["commands"]["ordered"]["matches_ranked_order"], true);
                 let change = |material| {
                     r.debug_set_object_material(&ctx.queue, far, material);
                     draw();
@@ -388,7 +395,22 @@ mod tests {
                     assert!((clear-restored).abs() < 0.1 * (clear-dark), "rear absorption persisted: {rgb:?}");
                 }
                 if clustered {
-                    r.check_clustered_glass_warmup(&ctx, &order, draw);
+                    let fallback = std::cell::Cell::new(false);
+                    r.check_clustered_glass_warmup(&ctx, &order, || {
+                        if crate::lab::toggle_bool("glass_by_material", true) {
+                            draw();
+                        } else {
+                            let off = Candidate::sample(&r, 5, draw).read(&ctx, 5).unwrap();
+                            let cull = &off["receivers"]["glass_submission"];
+                            assert_eq!(cull["owner"], "cull_list", "{cull}");
+                            assert_eq!(cull["state"], "measured");
+                            assert_eq!(cull["scatters"], 0);
+                            assert!(cull["commands"]["ordered"].is_null());
+                            assert_eq!(cull["commands"]["set_sha256"], submitted["commands"]["set_sha256"]);
+                            fallback.set(true);
+                        }
+                    });
+                    assert!(fallback.get());
                 } else {
                     assert_eq!(r.glass_runs_status()["clustered"]["owner"], "ordinary");
                 }

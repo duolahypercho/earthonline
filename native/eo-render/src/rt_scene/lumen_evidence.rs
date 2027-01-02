@@ -319,6 +319,7 @@ pub struct Candidate<'a> {
     after: Option<Stamp>,
     before_draw: submissions::Snapshot,
     after_draw: submissions::Snapshot,
+    glass: Option<crate::glass_runs::submission::Capture>,
 }
 
 impl<'a> Candidate<'a> {
@@ -328,8 +329,10 @@ impl<'a> Candidate<'a> {
         if let Some(samples) = renderer.light_samples.get() {
             samples.arm_contact(renderer);
         }
-        during_draw(renderer.view_rt_scene().map(std::ptr::from_ref), draw);
-        Self { renderer, frame, before, after: stamp(renderer), before_draw,
+        let glass = crate::glass_runs::submission::observe(renderer, || {
+            during_draw(renderer.view_rt_scene().map(std::ptr::from_ref), draw);
+        });
+        Self { renderer, frame, before, after: stamp(renderer), before_draw, glass,
             after_draw: submissions::Snapshot::capture(renderer) }
     }
 
@@ -373,6 +376,8 @@ impl<'a> Candidate<'a> {
         let mut enc = ctx.device.create_command_encoder(&Default::default());
         ensure!(cache.copy_sample(&mut enc, &buffer),
             "Lumen counters unavailable for frame {saved}");
+        let glass = self.glass.as_ref().filter(|_| receivers);
+        let commands = glass.and_then(|g| g.copy(self.renderer, &mut enc));
         ctx.queue.submit([enc.finish()]);
         let readback = crate::read_mapped(ctx, &buffer)?;
         let (bytes, probes) = readback.split_at(cache.sample_bytes() as usize);
@@ -393,6 +398,9 @@ impl<'a> Candidate<'a> {
         attach_model(scene, bytes, &mut out["surface_cache"]["counters"])?;
         if receivers {
             out["receivers"] = coverage::report(ctx, self.renderer, &out)?;
+            if let Some(g) = glass {
+                out["receivers"]["glass_submission"] = g.report(ctx, self.renderer, saved, commands.as_ref())?;
+            }
         }
         Ok(out)
     }

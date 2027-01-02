@@ -6450,6 +6450,9 @@ impl Renderer {
                 pass.set_pipeline(writer.unwrap_or_else(|| preview.map_or(pipeline, |v| v.city(pipeline))));
                 if let Some((g, frame)) = glass_runs.as_ref().filter(|_| replay.is_none() && std::ptr::eq(pipeline, active_blend)) {
                     g.draw(&mut pass, active_blend, frame);
+                    if control.is_none() {
+                        glass_runs::submission::draw(self, false, Some(frame), None);
+                    }
                 } else if self.compact {
                     // the emulation's list for the count word: opaque 0, transparent 1, late opaque 10,
                     // the classes' from CLASS_WORD (the bounded draws, which keep the classes together:
@@ -6483,6 +6486,9 @@ impl Renderer {
                         hlod::observer::record_opaque(self.object_count, offset, counter, bound);
                     }
                     draw_compacted(&mut pass, bound, self.main_lists.as_ref(), list, &self.draw_buf, offset, &self.counter_buf, counter, self.object_count);
+                    if counter == 4 && replay.is_none() && control.is_none() {
+                        glass_runs::submission::draw(self, false, None, bound);
+                    }
                 } else {
                     let k = (offset != 0) as usize;
                     match &frame_ranges {
@@ -6632,7 +6638,10 @@ impl Renderer {
                     pass.set_bind_group(0, &self.cull_bg, &[]);
                     pass.set_bind_group(1, hzb_bg, &[]);
                     pass.dispatch_workgroups(self.object_count.div_ceil(64), 1, 1);
-                    if let Some((g, frame)) = &glass_runs { g.place(pass, frame); }
+                    if let Some((g, frame)) = &glass_runs {
+                        g.place(pass, frame);
+                        glass_runs::submission::scatter(self);
+                    }
                     if let Some(c) = &self.cluster_draw { c.encode(pass); }
                     if let Some(p) = self.props.get() {
                         p.cull_camera(pass, hzb_bg); // the camera view against this frame's pyramid
@@ -7075,8 +7084,11 @@ impl Renderer {
                 if rest_meas & 8 != 0 {
                 } else if let Some((g, frame)) = &glass_runs {
                     g.draw(pass, active_blend, frame);
+                    glass_runs::submission::draw(self, true, Some(frame), None);
                 } else if self.compact {
-                    draw_compacted(pass, fb.map(|m| m.city[2]).or_else(|| city_bounds.as_ref().map(|b| b[1])), self.main_lists.as_ref(), 1, &self.draw_buf, self.object_count as u64 * DRAW_ARGS_BYTES, &self.counter_buf, 4, self.object_count);
+                    let bound = fb.map(|m| m.city[2]).or_else(|| city_bounds.as_ref().map(|b| b[1]));
+                    draw_compacted(pass, bound, self.main_lists.as_ref(), 1, &self.draw_buf, self.object_count as u64 * DRAW_ARGS_BYTES, &self.counter_buf, 4, self.object_count);
+                    glass_runs::submission::draw(self, true, None, bound);
                 } else if let Some(fr) = &frame_ranges {
                     draw_ranges::draw(pass, &self.draw_buf, self.object_count as u64 * DRAW_ARGS_BYTES, &fr.1); // the glass list's fillable blocks
                 } else if self.object_count > self.blend_first {
