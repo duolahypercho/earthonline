@@ -4323,6 +4323,9 @@ fn sf_select_receiver(
     receiver: CityReceiver,
 ) -> String {
     let f = shader_features();
+    // The page-first experiment only handles the two-level layout. Use
+    // the same layout choice throughout this receiver specialization.
+    let sun_clipmap = f.virtual_shadow_maps && crate::sun_rule::clipmap_on();
     let on = |name: &str, iv_on: bool| match name {
         "FOLIAGE" => f.nature & NATURE_FOLIAGE != 0,
         "LOD_FADE" => f.nature & NATURE_LOD_FADE != 0,
@@ -4443,7 +4446,7 @@ fn sf_select_receiver(
         "SHADE_FIX" => crate::shade_fix::enabled(),
         "FAR_SHADE_BY_RAY" => crate::far_shade_by_ray::on(),
         "SUN_ONE_ANSWER" => crate::sun_rule::one_answer_on(),
-        "SUN_CLIPMAP" => crate::sun_rule::clipmap_on(),
+        "SUN_CLIPMAP" => sun_clipmap,
         "RAYS_LEAVE_STAND_INS" => crate::rays_leave_stand_ins::on(),
         // (`--turf-sward`) the lawn sward's material, with the turf (`--no-turf` drops it as it drops the blades)
         "TURF_SWARD" => f.turf_sward && f.nature & NATURE_TURF != 0,
@@ -4597,7 +4600,7 @@ fn sf_select_receiver(
         "BORE_PROBE" => f.bore_probe,
         "STABLE_SHADOWS" => f.stable_shadows,
         "VIRTUAL_SHADOW_MAPS" => f.virtual_shadow_maps,
-        "VSM_PAGE_FIRST" => f.virtual_shadow_maps && vsm_page_first && !f.vsm_compact_receivers,
+        "VSM_PAGE_FIRST" => f.virtual_shadow_maps && vsm_page_first && !sun_clipmap && !f.vsm_compact_receivers,
         "VSM_COMPACT_RECEIVERS" => f.virtual_shadow_maps && f.vsm_compact_receivers,
         "DAYLIGHT_HIGHLIGHTS" => f.daylight_highlights,
         "SHADE_TONE" => f.shade_tone,
@@ -11640,6 +11643,43 @@ mod rt_shadows_tests {
                     assert!(src.contains("const SF_RT_SHADOWS: bool = false;"), "{label} must emit SF_RT_SHADOWS = false");
                 }
             });
+        }
+    }
+
+    #[test]
+    fn virtual_shadow_page_first_defers_to_clipmap_receivers() {
+        use crate::wgsl_cpu::{Shader, V};
+        use wgpu::naga;
+        let features = ShaderFeatures { virtual_shadow_maps: true, ..ShaderFeatures::NONE };
+        for class in [CITY_GENERAL, CITY_STREET, CITY_LANDMARK, CITY_SPECIAL, CITY_GLASS] {
+            let old = crate::sun_rule::CLIP_SCOPED.replace(Some(true));
+            let [base, trial] = with_shader_features(features, || {
+                [false, true].map(|first| city_class_receiver(class, true, false, first))
+            });
+            crate::sun_rule::CLIP_SCOPED.set(old);
+            assert!(trial == base, "two-level experiment overrode clipmap for city class {class}");
+
+            // A live clipmap must reach the page, and a missing page must still use C0.
+            let module = naga::front::wgsl::parse_str(&trial).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&trial)));
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&trial)));
+            let mut shader = Shader::new(module);
+            shader.stub("lk_cascade", V::F(0.75));
+            let V::Ptr(look, _) = shader.global("look") else { unreachable!() };
+            for (field, row) in [
+                ("key_dir", [0., 1., 0., 1.]),
+                ("cam_fwd", [1., 0., 0., 0.]),
+                ("cascade_split", [12., 20., 40., 35.]),
+                ("ao_params", [0., 1. / 512., 0., 0.]),
+            ] {
+                shader.store(&V::Ptr(look, vec![shader.member("Look", field)]), V::vec(&row));
+            }
+            shader.store(&V::Ptr(look, vec![shader.member("Look", "lx"), 59, 0]), V::F(520.));
+            for (page, expected) in [(0.25, 0.25), (-1., 0.75)] {
+                shader.stub("lk_virtual_page", V::F(page));
+                let args = vec![V::vec(&[4., 0., 0.]), V::vec(&[0., 1., 0.])];
+                assert_eq!(shader.call("lk_shadow", args).unwrap().f(), expected, "class {class} page {page}");
+            }
         }
     }
 
