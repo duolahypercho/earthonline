@@ -4,6 +4,8 @@ From native: python3 -m tools.earth_perf.lumen_receipts REPORT [--require P-L15]
 REPORT is a directory or one of its NAME.json / NAME.lumen.json receipts.
 For paired contact pixels use CONTACT_CLIPS --against DISABLED_CLIPS.
 For multiview cards use CARD_MASKS --against CARD_FIRST --require P-L07.
+For ReSTIR use GATHER --against SCREEN_PROBES --require P-L12.
+For native field refinement use FIELD --against LEGACY_CACHE --require P-L13.
 For fixed native path captures use REF --against CONTROL --require P-L21.
 Add --earlier LOW MID to compare three increasing reference accumulations.
 For matched surface registration use CARDS --against DIRECT --require P-L08.
@@ -42,6 +44,9 @@ MISSING = {
     "P-L21": "No converged reference comparison",
 }
 TASKS = [f"P-L{i:02}" for i in range(1, 22)]
+GATHER = "lumen-restir-gather"
+FIELD = "lumen-radiance-cache"
+PAIRED_GI = {GATHER: "P-L12", FIELD: "P-L13"}
 PASSES = ("screen_probes probe_visibility screen_trace_gi screen_trace_reflections "
           "surface_cache radiosity radiance_cache reflections rt_reflection_trace "
           "rt_glass_trace rt_sun_shadow_trace").split()
@@ -838,11 +843,18 @@ def clip_taps(samples):
     return taps
 
 
-def temporal_comparison(series, reference):
+def temporal_comparison(series, reference, *, gi_frames=False):
     """Differences in stored linear radiance. A control is not ground truth."""
     from statistics import pvariance
     check(len(series) == len(reference) > 1, "Clip length mismatch")
+
+    def describe(v):
+        return dict(count=len(v), mean_signed=sum(v)/len(v) if v else None,
+                    mean_absolute=sum(map(abs, v))/len(v) if v else None)
+
     differences = []
+    frame_errors = []
+    prior_errors = {}
     steady = []
     groups = {}
     rejected = 0
@@ -852,8 +864,11 @@ def temporal_comparison(series, reference):
     for n, (a, b) in enumerate(zip(series, reference)):
         check(a["view"] == b["view"] and a["uv"] == b["uv"] and len(a["taps"]) == len(b["taps"]),
               "Unmatched clip samples")
+        errors = {}
+        lens = json.dumps(a["view"].get("lens"), sort_keys=True)
         for i, (x, y) in enumerate(zip(a["taps"], b["taps"])):
-            key = tuple(a["view"]["camera"]) + (a["view"]["time_of_day"], i)
+            key = (tuple(a["view"]["camera"]), lens, a["view"]["time_of_day"], i,
+                   tuple(x["pixel"]), x.get("probe_owned"), y.get("probe_owned"))
             check(x["pixel"] == y["pixel"], "Unmatched receiver address")
             if (x["normal"] != y["normal"] or x["roughness"] != y["roughness"]
                     or x["depth"] != y["depth"] or x["gi"] is None or y["gi"] is None):
@@ -861,6 +876,8 @@ def temporal_comparison(series, reference):
                 previous.pop(i, None)
                 continue
             differences.append(x["gi"] - y["gi"])
+            if gi_frames:
+                errors[i, tuple(x["pixel"])] = differences[-1]
             group = groups.setdefault(key, [])
             if group and (group[-1][0] != n - 1 or x["normal"] != group[-1][1]["normal"]
                           or x["roughness"] != group[-1][1]["roughness"]
@@ -880,19 +897,180 @@ def temporal_comparison(series, reference):
                 previous[i] = (r[0], bucket)
             else:
                 previous.pop(i, None)
+        if gi_frames:
+            changes = [v - prior_errors[k] for k, v in errors.items() if k in prior_errors]
+            frame_errors.append(dict(frame=a["view"]["sim_frame"], difference=describe(errors.values()),
+                                     change_vs_control=describe(changes)))
+            prior_errors = errors
     steady.extend(v for v in groups.values() if len(v) >= 3)
-
-    def describe(v):
-        return dict(count=len(v), mean_signed=sum(v)/len(v) if v else None,
-                    mean_absolute=sum(map(abs, v))/len(v) if v else None)
 
     return dict(scope="Matched half-rate linear samples. Relative to the control. Depth or roughness changes "
                       "mark candidate transitions only. Repeated poses can still include moving lights.",
                 gi=describe(differences), rejected=rejected,
+                **({"gi_frames": frame_errors} if gi_frames else {}),
                 stationary=[dict(start=g[0][0], end=g[-1][0], pixel=g[0][1]["pixel"],
+                                 mean_signed=sum(p[1]["gi"] - p[2]["gi"] for p in g) / len(g),
                                  variance=pvariance(p[1]["gi"] for p in g),
                                  reference_variance=pvariance(p[2]["gi"] for p in g)) for g in steady],
                 reflection={k: describe(v) for k, v in reflected.items()}, transitions=transitions)
+
+
+def gather_support(row, out, enabled):
+    """Check the native half-rate ownership plane, including the selected stencil bits."""
+    samples = row["light_samples"]
+    route = samples.get("gi_route") or {}
+    if route.get("status") != "recorded":
+        return []
+    size = out["view"]["size"]
+    check(route["active"] == size and len(route["patches"]) == len(out["taps"]), "Invalid GI support extent")
+    stamp = route.get("contact")
+    if stamp is not None:
+        check(stamp["scene_frame"] == out["scene_frame"] and stamp["gi_trace"] == out["gi_trace"]
+              and stamp["gi_frame"] == out["probes"]["gi_frame"], "Stale gather support")
+    limit = math.prod((d+15)//16 for d in size)*16
+    supported = []
+    for i, (patch, tap) in enumerate(zip(route["patches"], out["taps"])):
+        p = tap["pixel"]
+        depth = samples["layers"]["gi_depth"]["patches"][i]
+        hp = depth["pixel"]
+        check(p == patch["raster_pixel"] and hp == patch["half_pixel"], "Misaligned gather support")
+        if tap["gi"] is None or patch["gather"] == "unclassified":
+            continue
+        key, mask = counts(patch, "donor_key ownership_mask")
+        check([key, mask] == depth["rgba"][2:] and mask <= 511 and key < limit
+              and patch["gather"] == ("screen_probes" if key else "per_receiver")
+              and patch["filtered_rgb"] == samples["layers"]["gi_irradiance"]["patches"][i]["rgba"][:3],
+              "Mismatched GI ownership plane")
+        bit = p[0] - 2*hp[0] + 3*(p[1] - 2*hp[1])
+        owns = bool(mask & 1 and mask & (1 << bit))
+        check(patch["owns_pixel"] is owns, "Mismatched GI ownership mask")
+        if key:
+            check(key & 15 and (not enabled or (key & 15) in (1, 2, 4, 8)), "Invalid selected donor mask")
+            if owns:
+                tap["probe_owned"] = True
+                supported.append(p)
+    return supported
+
+
+def gi_draw(row, out, switch, enabled, previous):
+    """Bind lifetime capabilities to the sampled GI draw. Keep real fallback distinct from missing data."""
+    if out["state"] != "recorded":
+        return dict(gap=out["state"])
+    if not out["taps"]:
+        return dict(gap="no aligned GI samples")
+    lumen = row["lumen"]
+    prior = (previous or {}).get("gi_draw", {})
+    trace = out["gi_trace"]
+    if "gi_trace" in prior:
+        check(0 < trace - prior["gi_trace"] <= out["frame"] - previous["frame"], "Stale GI trace")
+    proof = dict(gi_trace=trace, owner=out["owner"], gap=None)
+    if switch == GATHER:
+        route = lumen["final_gather"]["restir"]
+        check(route["requested"] is enabled and (enabled or route["active"] is False),
+              "Wrong ReSTIR gather request")
+        proof.update(out["tasks"]["P-L12"]["counters"], history=route["history"],
+                     supported=gather_support(row, out, route["active"]))
+        if out["owner"] != (GATHER if enabled else "screen probes") or any(
+                out["submissions"][k] != "submitted" for k in ("screen_probes", "probe_visibility")):
+            proof["gap"] = route["reason"] or "missing guarded screen probes"
+        elif enabled:
+            check(route["specialized"] is True and route["supported"] is True and route["reason"] is None
+                  and counts(route, "submitted_frames") == [trace], "Stale ReSTIR gather submission")
+            history = route["history"]
+            if history is None or history["full"] is not True:
+                proof["gap"] = "no full proposal history"
+            else:
+                layers = row["light_samples"]["layers"]
+                size = layers["gi_depth"]["size"]
+                check(size == layers["gi_irradiance"]["size"] and len(size) == 2 and all(count(x) and x for x in size)
+                      and counts(history, "bytes") == [math.prod(size) * 16], "Wrong ReSTIR history allocation")
+        else:
+            check(route["specialized"] is False and route["history"] is None
+                  and counts(route, "submitted_frames") == [0], "Disabled ReSTIR gather remained allocated")
+        return proof
+
+    status = lumen["radiance_cache"]
+    schedule = out["radiance_schedule"]
+    check(status["requested"] is enabled, "Wrong directional field request")
+    cache = row.get("radiance_cache")
+    if cache is None or status["supported"] is not True:
+        return dict(proof, gap="no shared radiance cache")
+    frames, traces, probes = counts(cache, "frames traced_frames probes_updated")
+    check(traces <= frames, "Invalid radiance trace clock")
+    proof.update(traces=traces, probes=probes)
+    if not traces or not probes:
+        proof["gap"] = "no cache trace"
+    if "traces" in prior:
+        check(0 < traces - prior["traces"] <= out["frame"] - previous["frame"]
+              and probes > prior["probes"], "Stale shared radiance cache")
+    if enabled:
+        if schedule is None or status["active"] is not True:
+            return dict(proof, gap=status["reason"] or "no native radiance schedule")
+        frame = schedule["frame"]
+        check(counts(status, "submitted_frames") == [frame] and traces == frame, "Stale native field clock")
+        last, age = counts(schedule["history"], "last_reset_frame frames_without_reset")
+        check(last <= frame and age == frame - max(last, 1), "Inconsistent field reset age")
+        measured = out["tasks"]["P-L13"]
+        if measured["counters"]["refinement"]["retained"]:
+            check(age > 0 and schedule["refinement"]["eligible"] is True, "Retained cold or disabled field rays")
+        proof.update(state=measured["state"], cold=age == 0)
+    else:
+        check(status["active"] is False and schedule is None and out["submissions"]["radiance_cache"] == "disabled"
+              and counts(status, "submitted_frames") == [0], "Native field still active on control")
+    return proof
+
+
+def gi_pair(series, reference, result, enabled, switch):
+    """The ownership plane identifies sampled donors. Field reuse counters cover the entire draw."""
+    on, off = (series, reference) if enabled else (reference, series)
+    draws = [dict(frame=a["frame"], enabled=a["gi_draw"], control=b["gi_draw"]) for a, b in zip(on, off)]
+    gaps = [d["frame"] for d in draws if d["enabled"]["gap"] or d["control"]["gap"]]
+    matched = {g["frame"]: g for g in result.get("gi_frames", []) if g["difference"]["count"]}
+    summary = dict(draws=draws, incomplete_frames=gaps, matched_frames=len(matched))
+    if switch == GATHER:
+        accepted = [d["enabled"].get("receivers", 0) > 0 and d["frame"] in matched
+                    for d in draws]
+        # Do not credit a stationary hold measured only on the ordinary fallback.
+        holds = 0
+        for g in result.get("stationary", []):
+            g["supported_gather"] = all(accepted[n] and all(
+                g["pixel"] in draws[n][arm].get("supported", []) for arm in ("enabled", "control"))
+                for n in range(g["start"], g["end"] + 1))
+            holds += g["supported_gather"]
+        summary.update(accepted_frames=sum(accepted), stationary_windows=holds)
+    else:
+        check(all(d["enabled"].get("owner") == d["control"].get("owner") for d in draws
+                  if d["frame"] not in gaps), "Field control changed the GI estimator")
+        events = radiance_scroll(on)
+        moving = {b["frame"] for a, b in zip(on, on[1:]) if a["view"]["camera"][:3] != b["view"]["camera"][:3]}
+        usable = {e["frame"] for e in events if not e["reset"] and e["common_world_cells"]} & moving
+        changes = [matched[f] for f in sorted(usable) if f in matched and matched[f]["change_vs_control"]["count"]]
+        summary.update(scrolls=len(events), scroll_comparisons=changes,
+                       cold_frames=sum(d["enabled"].get("cold", False) for d in draws),
+                       reuse_frames=sum(d["enabled"].get("state") == "measured" and d["frame"] in matched
+                                        for d in draws))
+    return summary
+
+
+def gi_summary(comparisons, switch):
+    clips = [row["gi_pair"] for row in comparisons]
+    gaps = []
+    if any(c["incomplete_frames"] for c in clips):
+        gaps.append("incomplete runtime evidence")
+    if switch == GATHER:
+        if not any(c["stationary_windows"] for c in clips):
+            gaps.append("no matched stationary window with supported ReSTIR receivers")
+        scope = ("Signed GI difference and stationary variance relative to the paired sampler. "
+                 "Full history storage does not prove reuse of any particular proposal.")
+    else:
+        if not any(c["reuse_frames"] for c in clips):
+            gaps.append("no warm draw with retained directions and accepted energy")
+        if not any(c["scroll_comparisons"] and c["reuse_frames"] for c in clips):
+            gaps.append("no clip with both warm reuse and matched GI changes across overlapping non-reset scrolls")
+        scope = ("Native field versus ordinary cache. Changes compare successive screen taps relative to the control. "
+                 "Coverage and ray density are scheduled by level. Actual GPU reuse is aggregate. "
+                 "A scroll can fall back even when another draw reuses light.")
+    return dict(paired=True, state="partial" if gaps else "measured", gaps=gaps, scope=scope)
 
 
 def clip_grid(folder, meta):
@@ -916,12 +1094,13 @@ def check_grid(uv, grid):
             for pair, expected in zip(uv, grid)), "Incorrect clip lighting coordinates")
 
 
-def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity=None, multiview_identity=None):
+def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity=None, multiview_identity=None,
+                gi_identity=None):
     from .light_receipts import clip_frame, clip_sequence, flag
     from . import reflection_receipts, radiosity_receipts
     doc = read(folder / (spec["name"] + ".json"))
     step = clip_sequence(spec, doc, commit, vsm)
-    paired_identity = contact_identity if contact_identity is not None else multiview_identity
+    paired_identity = next((x for x in (contact_identity, multiview_identity, gi_identity) if x is not None), None)
     if paired_identity is not None:
         from . import contact_pixels, sun_reuse
         sun_reuse.clip_command(folder, doc, commit, paired_identity)
@@ -948,9 +1127,15 @@ def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity
         out.update(name=spec["name"] + "/" + str(n), view=view, uv=sample["uv"], scene_frame=serial)
         if contact_identity is not None:
             contact_pixels.attach(out, row, flags["gi-contact"], sha)
-        skip = (contact_identity is not None
-                and out["contact_display"]["gap"] == "unaligned_or_missing_gi")
+        skip = (contact_identity is not None and out["contact_display"]["gap"] == "unaligned_or_missing_gi"
+                or gi_identity is not None and (sample.get("gi_route") or {}).get("status") == "unaligned_extent")
         out["taps"] = clip_taps(sample) if out["state"] == "recorded" and not skip else []
+        if gi_identity is not None:
+            switch = gi_identity["switch"]
+            out["gi_draw"] = gi_draw(row, out, switch, flags[switch], series[-1] if series else None)
+            if switch == GATHER and not out["gi_draw"]["gap"] and flag(doc["command_line"], "lumen-fallback-list"):
+                # ReSTIR forces inline fallback. Enabling the list also changes the control path.
+                out["gi_draw"]["gap"] = "fallback list requested on ordinary gather"
         reflection_receipts.attach(out, row, flags.get("lumen-reflections"))
         radiosity_receipts.attach(out, row, flags.get(radiosity_receipts.KEY))
         radiosity_receipts.verify_controls(out, flags)
@@ -989,12 +1174,14 @@ def clip_report(folder, against):
 
     specs, commit, vsm, flags, common = plan(folder)
     comparisons = []
-    contact_identity = multiview_identity = None
+    contact_identity = multiview_identity = gi_identity = None
     if against is not None:
         other, base, ref_vsm, control, ref_common = plan(against)
         check((other, base, ref_vsm, ref_common) == (specs, commit, vsm, common), "Unmatched clip inputs")
         changes = [k for k in flags if flags[k] != control.get(k)]
         check(set(control) == set(flags) and len(changes) == 1, "Change one explicit lighting switch")
+        if changes[0] in PAIRED_GI:
+            gi_identity = dict(switch=changes[0])
         if changes == [radiosity_receipts.MULTIVIEW]:
             multiview_identity = {}
         if changes == ["gi-contact"]:
@@ -1006,18 +1193,20 @@ def clip_report(folder, against):
     observations = []
     scrolling = {}
     grid = common[2]
-    identities = dict(contact_identity=contact_identity, multiview_identity=multiview_identity)
+    identities = dict(contact_identity=contact_identity, multiview_identity=multiview_identity, gi_identity=gi_identity)
     for spec in specs:
         series = clip_series(folder, spec, commit, vsm, flags, grid, **identities)
         observations.extend(series)
         scrolling[spec["name"]] = radiance_scroll(series)
         if against is not None:
             reference = clip_series(against, spec, commit, vsm, control, grid, **identities)
-            if (contact_identity is not None or multiview_identity is not None) and any(
+            if any(x is not None for x in identities.values()) and any(
                     not s["taps"] for s in series + reference):
                 result = dict(scope="Missing matched GI taps", gi=None)
             else:
-                result = temporal_comparison(series, reference)
+                result = temporal_comparison(series, reference, gi_frames=gi_identity is not None)
+            if gi_identity is not None:
+                result["gi_pair"] = gi_pair(series, reference, result, flags[changes[0]], changes[0])
             if contact_identity is not None:
                 current, disabled = (series, reference) if enabled else (reference, series)
                 result["contact_pixels"] = contact_pixels.compare(on, off, current, disabled)
@@ -1031,6 +1220,9 @@ def clip_report(folder, against):
             comparisons.append(dict(name=spec["name"], switch=changes[0], enabled=flags[changes[0]], **result))
     report = dict(mode="clip", commit=commit, observations=observations, comparison=comparisons,
                   radiance_scrolls=scrolling)
+    if gi_identity is not None:
+        switch = gi_identity["switch"]
+        report["gather_pair" if switch == GATHER else "radiance_pair"] = gi_summary(comparisons, switch)
     if multiview_identity is not None:
         report["multiview_pair"] = radiosity_receipts.multiview_summary(comparisons)
     return report
@@ -1250,7 +1442,7 @@ def main(argv=None):
     parser.add_argument("--earlier", type=Path, nargs=2, metavar=("LOW", "MID"),
                         help="Earlier fixed reference windows for the same path, with --against")
     parser.add_argument("--require", choices=TASKS, action="append", default=[],
-                        help="Require each draw. P-L07 needs paired multiview clips, P-L18 paired closed slabs "
+                        help="Require each draw. P-L07, P-L12 and P-L13 need their matched clip pair, P-L18 paired closed slabs "
                              "and P-L08 class coverage across paired poses")
     args = parser.parse_args(argv)
     try:
@@ -1266,7 +1458,8 @@ def main(argv=None):
             if any(row["switch"] == "gi-contact" and row["contact_pixels"]["state"] != "observed"
                    for row in report["comparison"]):
                 return 1
-        for task, field in (("P-L07", "multiview_pair"), ("P-L08", "surface_classes")):
+        for task, field in (("P-L07", "multiview_pair"), ("P-L08", "surface_classes"),
+                            ("P-L12", "gather_pair"), ("P-L13", "radiance_pair")):
             if task in required:
                 summary = report.get(field, {})
                 if summary.get("paired") is not True or summary.get("state") != "measured":

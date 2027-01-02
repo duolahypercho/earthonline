@@ -193,6 +193,257 @@ def adaptive_clip():
                                              lite=dict(active=False)), probe_sampling=probes, history=None))
 
 
+def paired_gi_clip(folder, switch, enabled):
+    if __package__:
+        from .test_light_receipts import clip_fixture, save
+    else:
+        from test_light_receipts import clip_fixture, save
+    import hashlib
+
+    clip_fixture(folder)
+    meta = verify.read(folder / "inputs.json")
+    doc = verify.read(folder / "road.json")
+    args = meta["args"]
+    args.extend(["--light-samples", "--scene-light-capture", "--devlogs", "--radiance-cache",
+                 "--no-lumen-fallback-list", "--no-lumen-adaptive-probes", "--no-lumen-lite",
+                 ("--" if enabled else "--no-") + switch])
+    meta["lumen_clip_evidence"] = True
+    if switch == verify.GATHER:
+        path = folder / meta["camera"]["path"]
+        spec, = verify.read(path)
+        spec.pop("hour_end")
+        spec["keys"][1].update(eye=[0, 1, 0], look_at=[0, 1, -1])
+        doc["sequence"]["keys"] = spec["keys"]
+        save(path, [spec])
+        meta["camera"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        doc["sun_clock"] = "fixed"
+        for row in doc["frames"]:
+            row.update(eye=[0, 1, 0], time_of_day=14, sun_sim_time_s=row["t_s"])
+    save(folder / "inputs.json", meta)
+    doc["build"].update(commit="a"*40, exe_sha256="e"*64)
+    doc["command_line"] = ["app", "--measured-defaults", "--clip", str(folder / "capture/clip.json"),
+                           *args[2:], "--out", str(folder)]
+    gather = switch == verify.GATHER and enabled
+    field = switch == verify.FIELD and enabled
+    for i, row in enumerate(doc["frames"]):
+        tick = row["sim_frame"]
+        clock = 31 + tick
+        receipt = still(observation())
+        receipt.update(shot_frame=tick, gi_trace=clock)
+        receipt["draw_submissions"]["shot_frame"] = tick
+        passes = receipt["draw_submissions"]["passes"]
+        passes["probe_visibility"] = dict(passes["screen_probes"])
+        for route in passes.values():
+            if route["status"] == "submitted":
+                route.update(before=clock-1, after=clock)
+        cache = receipt["surface_cache"]
+        cache.update(frames=clock)
+        cache["counters"].pop("gi_contact")
+        if not gather:
+            cache["final_gather"].update(restir_receivers=0, restir_fallback=0)
+        status = dict(requested=field, supported=True, active=field, submitted_frames=clock if field else 0,
+                      reason=None if field else "not requested")
+        restir = dict(requested=gather, supported=True, specialized=gather, active=gather,
+                      submitted_frames=clock if gather else 0, reason=None if gather else "not requested",
+                      history=dict(full=True, bytes=16) if gather else None)
+        lumen = dict(final_gather=dict(owner=verify.GATHER if gather else "screen probes", restir=restir,
+                                      lite=dict(active=False)), probe_sampling={}, history=None, radiance_cache=status)
+        if field:
+            if not i:
+                cache["radiance_cache"]["refinement"].update(active=False, retained=0, new_or_disabled=63)
+            grid = dict(cells=8, scheduled_since_placement=4, coverage=.5, pending_cells=4, scrolled_cells=0,
+                        scheduled_rays=0, rays_per_cell=0)
+            grids = [dict(grid, scheduled_rays=64, rays_per_cell=8, scrolled_cells=4 if i else 0), grid, dict(grid)]
+            lumen["radiance_coverage"] = dict(active=True, frames=clock, first_cell=[[i, 0, 0], [0]*3, [0]*3],
+                grids=[[2]*3]*3, spacing_m=[1, 2, 4], last_updates=[1, 0, 0], pending_cells=12,
+                history=dict(last_reset_frame=31, frames_without_reset=tick), refinement=dict(eligible=i > 0),
+                cascade_schedule=dict(valid=True, grids=grids, unassigned_rays=0))
+        else:
+            passes["radiance_cache"] = dict(passes["screen_trace_gi"], before=0, after=0, delta=0)
+            cache["radiance_cache"] = None
+            receipt["gi_card_matches"] = 2
+        layers = {k: dict(size=[1, 1], patches=[dict(pixel=[0, 0], rgba=[1.]*4)])
+                  for k in ("normal", "environment", "gi_depth", "gi_irradiance")}
+        if enabled and i == 1:
+            layers["gi_irradiance"]["patches"][0]["rgba"] = [4.]*4
+        key = 1 if gather else 3
+        layers["gi_depth"]["patches"][0]["rgba"][2] = key
+        donor = dict(raster_pixel=[0, 0], half_pixel=[0, 0], donor_key=key, ownership_mask=1,
+                     owns_pixel=True, gather="screen_probes",
+                     filtered_rgb=layers["gi_irradiance"]["patches"][0]["rgba"][:3])
+        route = dict(active=[1, 1], frame=clock, patches=[donor], status="recorded")
+        row.update(lumen_evidence=receipt, lumen=lumen, lumen_denoiser={},
+                   radiance_cache=dict(frames=clock, traced_frames=clock, probes_updated=clock),
+                   light_samples=dict(uv=[[0, 0]], frame=81+tick, layers=layers, gi_route=route))
+    save(folder / "road.json", doc)
+    return doc
+
+
+class PairedGameplayGI(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.on, self.off = (Path(tmp.name) / name for name in ("on", "off"))
+
+    def pair(self, switch):
+        self.doc = paired_gi_clip(self.on, switch, True)
+        self.control = paired_gi_clip(self.off, switch, False)
+
+    def gate(self, task, expected, paired=True):
+        output = io.StringIO()
+        extra = ["--against", str(self.off)] if paired else []
+        with redirect_stdout(output):
+            self.assertEqual(verify.main([str(self.on), *extra, "--require", task]), expected)
+        return json.loads(output.getvalue())
+
+    def test_gather_needs_its_matched_sampler_and_stationary_energy(self):
+        self.pair(verify.GATHER)
+        self.gate("P-L12", 1, paired=False)
+        self.gate("P-L13", 1)
+        report = self.gate("P-L12", 0)
+        self.assertEqual(report["gather_pair"]["state"], "measured")
+        result, = report["comparison"]
+        hold, = result["stationary"]
+        self.assertAlmostEqual(hold["variance"], 2.)
+        self.assertEqual(hold["reference_variance"], 0.)
+        self.assertAlmostEqual(hold["mean_signed"], 1.)
+        self.control["frames"][1]["light_samples"]["layers"]["gi_depth"]["patches"][0]["rgba"][0] = 2.
+        (self.off / "road.json").write_text(json.dumps(self.control))
+        self.gate("P-L12", 1)
+
+    def test_cold_field_draws_can_precede_real_retention_and_scroll(self):
+        self.pair(verify.FIELD)
+        report = self.gate("P-L13", 0)
+        self.assertEqual(report["observations"][0]["tasks"]["P-L13"]["state"], "fallback")
+        pair = report["comparison"][0]["gi_pair"]
+        self.assertEqual((pair["cold_frames"], pair["reuse_frames"]), (1, 2))
+        self.assertAlmostEqual(pair["scroll_comparisons"][0]["change_vs_control"]["mean_signed"], 3.)
+        self.gate("P-L12", 1)
+        self.gate("P-L13", 1, paired=False)
+
+
+    def test_gather_refuses_spatial_only_fallback_and_changed_lens(self):
+        self.pair(verify.GATHER)
+        for row in self.doc["frames"]:
+            row["lumen"]["final_gather"]["restir"]["history"]["full"] = False
+        (self.on / "road.json").write_text(json.dumps(self.doc))
+        report = self.gate("P-L12", 1)
+        self.assertEqual(report["comparison"][0]["gi_pair"]["incomplete_frames"], [0, 6, 12])
+        for row in self.doc["frames"]:
+            row["lumen"]["final_gather"]["restir"]["history"]["full"] = True
+            row["lumen_evidence"]["surface_cache"]["final_gather"].update(restir_receivers=0, restir_fallback=5)
+        (self.on / "road.json").write_text(json.dumps(self.doc))
+        self.gate("P-L12", 1)
+        for row in self.doc["frames"]:
+            row["lumen_evidence"]["surface_cache"]["final_gather"].update(restir_receivers=4, restir_fallback=1)
+        for folder, doc in ((self.on, self.doc), (self.off, self.control)):
+            doc["frames"][1]["lens"] = dict(focus_m=4., f_number=2.)
+            (folder / "road.json").write_text(json.dumps(doc))
+        self.gate("P-L12", 1)
+
+    def test_gather_rejects_disabled_owner_drift_stale_history_and_extra_settings(self):
+        self.pair(verify.GATHER)
+        for enabled, path, wrong, reason in (
+                (False, "lumen.final_gather.restir.requested", True, "request"),
+                (False, "lumen.final_gather.restir.specialized", True, "Disabled"),
+                (True, "lumen.final_gather.restir.submitted_frames", 31, "submission"),
+                (True, "lumen.final_gather.restir.history.bytes", 32, "allocation")):
+            folder, doc = (self.on, self.doc) if enabled else (self.off, self.control)
+            copy = deepcopy(doc)
+            mutate(copy["frames"][1], path, wrong)
+            (folder / "road.json").write_text(json.dumps(copy))
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, reason):
+                verify.verify(self.on, self.off)
+            (folder / "road.json").write_text(json.dumps(doc))
+        self.control["command_line"].insert(-2, "--no-rt-gi")
+        (self.off / "road.json").write_text(json.dumps(self.control))
+        with self.assertRaisesRegex(ValueError, "wrong rendered switch"):
+            verify.verify(self.on, self.off)
+
+    def test_gather_global_receivers_cannot_credit_a_fallback_pixel_or_multi_donor_stencil(self):
+        self.pair(verify.GATHER)
+        sample = self.doc["frames"][1]["light_samples"]
+        patch = sample["gi_route"]["patches"][0]
+        depth = sample["layers"]["gi_depth"]["patches"][0]["rgba"]
+        patch.update(gather="per_receiver", donor_key=0)
+        depth[2] = 0
+        (self.on / "road.json").write_text(json.dumps(self.doc))
+        self.gate("P-L12", 1)
+        patch.update(gather="screen_probes", donor_key=3)
+        depth[2] = 3
+        (self.on / "road.json").write_text(json.dumps(self.doc))
+        with self.assertRaisesRegex(ValueError, "selected donor mask"):
+            verify.verify(self.on, self.off)
+
+    def test_requested_gather_using_the_ordinary_sampler_reports_hardware_fallback(self):
+        self.pair(verify.GATHER)
+        self.doc["frames"] = self.control["frames"]
+        for row in self.doc["frames"]:
+            row["lumen"]["final_gather"]["restir"].update(requested=True, supported=False, reason="binding unavailable")
+        (self.on / "road.json").write_text(json.dumps(self.doc))
+        comparison, = self.gate("P-L12", 1)["comparison"]
+        self.assertEqual(comparison["gi_pair"]["draws"][0]["enabled"]["gap"], "binding unavailable")
+
+    def test_gather_compared_with_fallback_list_is_a_mixed_control(self):
+        self.pair(verify.GATHER)
+        for folder in (self.on, self.off):
+            for filename in ("inputs.json", "road.json"):
+                path = folder / filename
+                path.write_text(path.read_text().replace("--no-lumen-fallback-list", "--lumen-fallback-list"))
+        self.gate("P-L12", 1)
+
+    def test_field_requires_non_reset_scroll_and_measured_warm_energy(self):
+        self.pair(verify.FIELD)
+        for kind in ("reset", "stationary", "unretained"):
+            copy = deepcopy(self.doc)
+            for row in copy["frames"]:
+                coverage = row["lumen"]["radiance_coverage"]
+                if kind == "reset":
+                    # A reset after the preceding saved sample permits a later warm draw.
+                    coverage["history"].update(last_reset_frame=coverage["frames"]-1 if row["sim_frame"] else 31,
+                                               frames_without_reset=1 if row["sim_frame"] else 0)
+                elif kind == "stationary":
+                    coverage["first_cell"][0][0] = 0
+                else:
+                    decisions = row["lumen_evidence"]["surface_cache"]["radiance_cache"]["refinement"]
+                    decisions.update(active=False, retained=0, new_or_disabled=63)
+            (self.on / "road.json").write_text(json.dumps(copy))
+            with self.subTest(kind=kind):
+                self.gate("P-L13", 1)
+
+    def test_scroll_can_retain_directions_without_a_successful_gather(self):
+        self.pair(verify.FIELD)
+        _, scroll, warm = self.doc["frames"]
+        field = scroll["lumen_evidence"]["surface_cache"]["radiance_cache"]
+        field.update(accepted=0, attempted=1)
+        field["weights"].update(full=0, cache_sum=0, cache_y=0)
+        field["weights"]["q16_low_high"].update(cache_sum=[0, 0], cache_y=[0, 0])
+        coverage = warm["lumen"]["radiance_coverage"]
+        coverage["first_cell"][0][0] = 1
+        coverage["cascade_schedule"]["grids"][0]["scrolled_cells"] = 0
+        (self.on / "road.json").write_text(json.dumps(self.doc))
+        report = self.gate("P-L13", 0)
+        pair = report["comparison"][0]["gi_pair"]
+        self.assertEqual((pair["reuse_frames"], len(pair["scroll_comparisons"])), (1, 1))
+        self.assertEqual(pair["draws"][1]["enabled"]["state"], "fallback")
+
+    def test_field_rejects_old_or_native_control_and_retention_on_a_reset(self):
+        self.pair(verify.FIELD)
+        for enabled, path, wrong, reason in (
+                (False, "radiance_cache.traced_frames", 31, "Stale shared"),
+                (False, "lumen.radiance_cache.active", True, "still active"),
+                (True, "lumen.radiance_cache.submitted_frames", 31, "Stale native"),
+                (True, "lumen.radiance_coverage.history.last_reset_frame", 36, "reset age"),
+                (True, "lumen.radiance_coverage.history", dict(last_reset_frame=37, frames_without_reset=0), "cold")):
+            folder, doc = (self.on, self.doc) if enabled else (self.off, self.control)
+            copy = deepcopy(doc)
+            mutate(copy["frames"][1], path, wrong)
+            (folder / "road.json").write_text(json.dumps(copy))
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, reason):
+                verify.verify(self.on, self.off)
+            (folder / "road.json").write_text(json.dumps(doc))
+
+
 class LumenReceipts(unittest.TestCase):
     def test_rebase_requires_cold_capture_then_warm_reuse_across_presented_cells(self):
         import hashlib
