@@ -810,13 +810,4 @@ fn strand_fringe_eval(in: StrandVertOut) -> vec4<f32> {
 fn strand_fringe_fs(in: StrandVertOut) -> @location(0) vec4<f32> {
     return strand_fringe_eval(in);
 }
-
-// Match stacks.wgsl over(): round the source product in f32 before
-// accumulating the destination. With two blend factors Metal may instead
-// round the destination first, crossing an HDR half-float boundary.
-@fragment
-fn strand_ordered_fs(in: StrandVertOut) -> @location(0) vec4<f32> {
-    let src = strand_fringe_eval(in);
-    return vec4<f32>(src.rgb * src.a, 1.0 - src.a);
-}
 #endif_draw
