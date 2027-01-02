@@ -534,25 +534,35 @@ fn ownership_pipeline(
 
 #[test]
 fn nanite_shading_coplanar_ownership_matches_visibility_on_gpu() {
-    compare_ownership(MaterialCheck::Ids)
+    compare_ownership(MaterialCheck::Ids, false)
 }
 
 #[test]
 fn nanite_compute_shades_each_winning_opaque_sample_once_gpu() {
-    compare_ownership(MaterialCheck::Compare)
+    compare_ownership(MaterialCheck::Compare, false)
 }
 
 #[test]
 fn nanite_shading_compute_kit_paint_matches_fragment_and_rejects_stale_colors_gpu() {
-    compare_ownership(MaterialCheck::Paint)
+    compare_ownership(MaterialCheck::Paint, false)
 }
 
 #[test]
 fn nanite_shading_counts_original_tiny_and_retained_calls_and_duplicates_gpu() {
-    compare_ownership(MaterialCheck::Entries)
+    compare_ownership(MaterialCheck::Entries, false)
 }
 
-fn compare_ownership(check: MaterialCheck) {
+#[test]
+fn nanite_shading_early_and_late_retain_kit_paint_gpu() {
+    compare_ownership(MaterialCheck::Paint, true)
+}
+
+#[test]
+fn nanite_shading_early_and_late_retain_original_and_tiny_stamps_gpu() {
+    compare_ownership(MaterialCheck::Entries, true)
+}
+
+fn compare_ownership(check: MaterialCheck, phased: bool) {
     let evaluate = check == MaterialCheck::Compare;
     let paint = check == MaterialCheck::Paint;
     let stamp = check == MaterialCheck::Entries;
@@ -651,6 +661,10 @@ fn compare_ownership(check: MaterialCheck) {
     });
 
     for split in [false, true] {
+        if phased && !split {
+            // A single object cannot be in both camera lists.
+            continue;
+        }
         let (slots, commands, draws, routes) = if split {
             (
                 vec![[1, 65539, 0, 0], [2, 999983, 1, 0]],
@@ -699,11 +713,15 @@ fn compare_ownership(check: MaterialCheck) {
         };
         let objects = [GpuObject::new(kind, [0.; 3], [1.; 3], 0, 0, 0); 4];
         let feedback = storage(&[0; WORD + 14 + (W * H) as usize], Usage::COPY_SRC);
+        let routes = storage(&routes, Usage::empty());
+        // Replay the two culls' disjoint object routes in command order.
+        // Binned materials see both compacted draws only after the late cull.
+        let phases = phased.then(|| storage(&[0, 2, 1, 0, 0, 1, 3, 0], Usage::COPY_SRC));
         let shading = Shading::new(
             d,
             &raster,
             &objects,
-            &storage(&routes, Usage::empty()),
+            &routes,
             &camera,
             &indices,
             &feedback,
@@ -759,6 +777,7 @@ fn compare_ownership(check: MaterialCheck) {
             ctx.queue
                 .write_buffer(&counters, 0, bytemuck::cast_slice(&totals));
             let mut enc = d.create_command_encoder(&Default::default());
+            shading.clear_frame(&mut enc, stamp);
             raster.encode_with(
                 d,
                 &mut enc,
@@ -787,11 +806,18 @@ fn compare_ownership(check: MaterialCheck) {
                     } else {
                         retained[0] = half;
                     }
-                    shading.clear_audit(&mut enc, true);
                     shading.prepare_audit(d, &view, true);
                     storage(&retained, Usage::empty())
                 });
-                shading.encode_materials(d, &mut enc, &view, bounds, input, paint || stamp, hardware.as_ref());
+                for phase in 0..=u64::from(phased) {
+                    if let Some(src) = &phases {
+                        let size = routes.size();
+                        enc.copy_buffer_to_buffer(src, phase * size, &routes, 0, size);
+                    }
+                    shading.encode_materials(
+                        d, &mut enc, &view, bounds, input, paint || stamp, hardware.as_ref(),
+                    );
+                }
             }
             let ids = view.ids.create_view(&Default::default());
             let depth = view.depth.create_view(&Default::default());

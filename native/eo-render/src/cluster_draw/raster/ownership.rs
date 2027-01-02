@@ -9,10 +9,16 @@ pub(in crate::cluster_draw) struct Ownership {
     pub(in crate::cluster_draw) layout: BindGroupLayout,
     pub(in crate::cluster_draw) empty: BindGroup,
     pub(super) disabled: Buffer,
+    paint_start: u64,
 }
 
 impl Ownership {
-    pub(super) fn new(d: &Device, object_count: u32, words: u32) -> Option<Self> {
+    pub(super) fn new(d: &Device, object_count: u32, face_end: u32, slots: u32) -> Option<Self> {
+        // Four eligibility words per slot, 256 shared linear channels and
+        // the feedback pointer follow the compacted face keys.
+        let words = face_end
+            .checked_add(slots.checked_mul(4)?)?
+            .checked_add(257)?;
         let size = 4 * u64::from(words);
         let limits = d.limits();
         if size
@@ -67,6 +73,7 @@ impl Ownership {
             layout,
             empty,
             disabled,
+            paint_start: 4 * u64::from(face_end),
         })
     }
 
@@ -81,9 +88,10 @@ impl Ownership {
     }
 
     pub(super) fn clear(&self, enc: &mut wgpu::CommandEncoder) {
-        // Only the prefix controls access. The suffix is rewritten for
-        // each emitted face before its indirect draw is issued.
+        // Face keys are rewritten before a draw publishes them. Reset only
+        // their object pointers and paint state once for the whole camera.
         enc.clear_buffer(&self.data, 0, Some(4 * (2 + u64::from(self.object_count))));
+        enc.clear_buffer(&self.data, self.paint_start, None);
     }
 }
 

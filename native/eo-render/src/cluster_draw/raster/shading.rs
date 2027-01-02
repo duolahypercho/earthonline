@@ -97,14 +97,7 @@ impl Shading {
             *size = first;
         }
         words = words.checked_add((n - raster.slots.len() as u32).checked_mul(128)?)?;
-        // Four eligibility words per slot, one bit per source triangle.
-        // A shared table holds the 256 possible linear channel values.
-        // Keep published face keys and the final feedback pointer in place.
-        let ownership = Ownership::new(
-            d,
-            count,
-            words.checked_add(n.checked_mul(4)?)?.checked_add(256 + 1)?,
-        )?;
+        let ownership = Ownership::new(d, count, words, n)?;
         let mut seen = HashSet::new();
         let mut groups = raster
             .slots
@@ -220,11 +213,14 @@ impl Shading {
         }
     }
 
-    pub(in crate::cluster_draw) fn clear_audit(
+    // Final city bins shade both culls together. Their early face keys and
+    // paint eligibility must stay live through late material submission.
+    pub(in crate::cluster_draw) fn clear_frame(
         &self,
         enc: &mut wgpu::CommandEncoder,
         diagnostics: bool,
     ) {
+        self.ownership.clear(enc);
         if let Some(capture) = self.comparison.get() {
             capture.lock().unwrap().ready = false;
         }
@@ -389,7 +385,7 @@ impl Shading {
             ));
         }
         let [check, mark, start, emit] = &cached.as_ref().unwrap().compute;
-        self.ownership.clear(enc);
+        // Candidate masks and overflow are local to this cull.
         enc.clear_buffer(&self.masks, 0, None);
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Nanite visible triangle material submission"),

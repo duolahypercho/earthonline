@@ -214,12 +214,6 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
 // geometry must not be rewritten on the late occlusion pass.
 @compute @workgroup_size(64)
 fn start_ranges(@builtin(global_invocation_id) id: vec3u) {
-    // Clear the shared table once even for a single active slot.
-    if (id.x < 64u) {
-        for (var i = id.x; i < 256u; i += 64u) {
-            atomicStore(&ownership[channel_base() + i], 0u);
-        }
-    }
     if (id.x >= arrayLength(&eligible) || atomicLoad(&masks[overflow_word()]) != 0u) { return; }
     if (id.x == 0u) {
         if (info.scene.z != 0u) {
@@ -235,12 +229,6 @@ fn start_ranges(@builtin(global_invocation_id) id: vec3u) {
             select(info.scene.z, 0x80000001u, (info.scene.w & 2u) != 0u));
     }
     let item = eligible[id.x];
-    // Clear every kit slot, including subsequent slots of the same object.
-    if ((item.y & 255u) == 7u) {
-        for (var i = 0u; i < 4u; i++) {
-            atomicStore(&ownership[paint_mask(id.x) + i], 0u);
-        }
-    }
     if ((item.y & 0x100u) == 0u) { return; }
     let route = routes[item.x];
     if (route < 2u) { return; }

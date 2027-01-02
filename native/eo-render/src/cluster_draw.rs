@@ -1408,7 +1408,7 @@ impl ClusterDraw {
         }
         enc.clear_buffer(&self.feedback, 0, None);
         if let Some(r) = &self.raster { r.clear(enc); }
-        if let Some(s) = &self.shading { s.clear_audit(enc, self.diagnostics.load(Ordering::Relaxed)); }
+        if let Some(s) = &self.shading { s.clear_frame(enc, self.diagnostics.load(Ordering::Relaxed)); }
         // Count emulation clears each registered list to its draw bound.
         // Only fixed-count draws require clearing the entire command slab.
         if self.arena.is_none() && !self.indirect_count && self.lists.is_none() {
