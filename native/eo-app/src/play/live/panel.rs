@@ -483,6 +483,8 @@ impl Session {
         let page = panel.and_then(|p| p.title.as_deref());
         let camera = PAGES.iter().position(|(name, _)| *name == "Camera")
             .context("Camera tab missing")?;
+        let logs = PAGES.iter().position(|(name, _)| *name == "Logs")
+            .context("Logs tab missing")?;
         let step = self.drawer.check_step;
         match step {
             0 => {
@@ -517,11 +519,59 @@ impl Session {
             }
             n if n == camera + 4 => {
                 ensure!(self.scene.values["fov"].is_null(), "Lens did not return to inherited scope");
-                ensure!(self.key(Escape, false), "Closing the editor was refused");
+                ensure!(self.key(PageDown, false), "Next tab refused");
+            }
+            n if n < logs + 4 => {
+                ensure!(page == Some(PAGES[n - 4].0), "Skipped a tab on the way to Logs");
+                ensure!(self.key(PageDown, false), "Next tab refused");
+            }
+            n if n <= logs + 10 => {
+                let p = panel.context("Logs disappeared")?;
+                ensure!(page == Some("Logs"), "Navigation missed the Logs tab");
+                let expect = |label: &str, value: &str| -> Result<()> {
+                    ensure!(p.rows.iter().any(|r| r.label == label && r.value == value),
+                        "Logs did not present {label} = {value}");
+                    Ok(())
+                };
+                let keys: &[KeyCode] = match n - (logs + 4) {
+                    0 => {
+                        expect("Log view", "Live")?;
+                        expect("Severity", "All")?;
+                        &[ArrowDown, Enter]
+                    }
+                    1 => {
+                        expect("Log view", "Paused")?;
+                        &[ArrowDown, ArrowRight]
+                    }
+                    2 => {
+                        expect("Severity", "Info and up")?;
+                        &[ArrowLeft]
+                    }
+                    3 => {
+                        expect("Severity", "All")?;
+                        &[ArrowUp, Enter]
+                    }
+                    4 => {
+                        expect("Log view", "Live")?;
+                        &[ArrowDown, ArrowDown, Enter]
+                    }
+                    5 => {
+                        expect("Clear buffer", "Confirm")?;
+                        &[Backspace]
+                    }
+                    _ => {
+                        expect("Clear buffer", "Clear…")?;
+                        ensure!(self.scene.values["fov"].is_null(), "Log input changed the camera");
+                        &[Escape]
+                    }
+                };
+                for &key in keys {
+                    ensure!(self.key(key, false), "Logs refused {key:?}");
+                }
             }
             _ => {
                 ensure!(page.is_none() && self.drawer.page(&self.scene).is_none(), "Dock still covers play");
-                eprintln!("Editor input confirmed on frame {} (F2, pointer, keyboard, camera, undo, Escape)", self.frame);
+                eprintln!("Editor input confirmed on frame {} (F2, pointer, keyboard, camera, undo, Logs, Escape)", self.frame);
                 return Ok(true);
             }
         }

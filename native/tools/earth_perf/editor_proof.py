@@ -117,6 +117,21 @@ def check_panel(panel, page, expected=None):
         for key, value in expected.items():
             if actual.get(key) != value:
                 raise ValueError(f"{page} did not present {key}={value}, got {actual.get(key)}")
+    if page == "Logs":
+        controls = [(row.get("label"), row.get("value")) for row in rows[:4]]
+        if (len(controls) != 4 or controls[0] not in (("Logging", "On"), ("Logging", "Off"))
+                or controls[1:] != [("Log view", "Live"), ("Severity", "All"), ("Clear buffer", "Clear…")]):
+            raise ValueError("Log controls did not return to a live, unfiltered view after keyboard input")
+        if len(rows) < 5:
+            raise ValueError("No log source status")
+        source = rows[4]
+        if source.get("label") == "Entries hidden" and source.get("value") == "--no-devlogs-hud":
+            return
+        count = source.get("value")
+        if source.get("label") != "Recorded" or not isinstance(count, str) or not count.isdecimal():
+            raise ValueError("Missing recorded log count")
+        if int(count) and not any(r.get("note") and r.get("value") for r in rows[5:]):
+            raise ValueError("Recorded logs had no events in the panel")
     if page == "Errors" and not any("fov" in str(row).lower() for row in rows):
         raise ValueError("No visible record of the rejected lens change")
     if page == "History" and not any("Frame " in row["value"] and "→" in str(row.get("note")) for row in rows):
@@ -405,7 +420,7 @@ def inspect(live, report):
     change({"panel": "GPU passes"})
     capture("10b-passes", "GPU passes")
     for name, page in (("10c-renderer", "Renderer"), ("10d-activity", "Activity"),
-                       ("10e-sessions", "Sessions"), ("10f-flags", "Flags")):
+                       ("10e-sessions", "Sessions"), ("10f-flags", "Flags"), ("10g-logs", "Logs")):
         change({"panel": page})
         capture(name, page)
     change({"panel": None})

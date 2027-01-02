@@ -285,6 +285,26 @@ class EditorProofTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(dict(panel, title="Tasks", task_seq=7, warning="stale"), "Tasks")
 
+    def test_logs_show_recorded_events_and_return_to_live_after_editor_input(self):
+        controls = [dict(label=k, value=v) for k, v in (
+            ("Logging", "On"), ("Log view", "Live"), ("Severity", "All"), ("Clear buffer", "Clear…"))]
+        source = dict(label="Recorded", value="1")
+        event = dict(label="0.08s  INFO", value="DEV:UI", note="Opened the drawer")
+        def check(rows):
+            editor_proof.check_panel(dict(title="Logs", rows=rows), "Logs")
+        check(controls + [source, event])
+        check(controls + [dict(source, value="0")])
+        check(controls + [dict(label="Entries hidden", value="--no-devlogs-hud")])
+        for bad in [controls, controls + [source], controls + [source, dict(event, note=None)],
+                    controls + [dict(source, value="unknown"), event]]:
+            with self.assertRaises(ValueError):
+                check(bad)
+        for i, value in enumerate(("?", "Paused", "Errors", "Confirm")):
+            changed = controls.copy()
+            changed[i] = dict(changed[i], value=value)
+            with self.assertRaises(ValueError):
+                check(changed + [source, event])
+
     def test_selected_light_cannot_be_replaced_by_its_page_name(self):
         panel = dict(title="Point lights", rows=[dict(label="Light", value="inspection")])
         editor_proof.check_panel(panel, "Point lights", {"Light": "inspection"})
