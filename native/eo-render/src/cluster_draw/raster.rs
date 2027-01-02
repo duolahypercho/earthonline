@@ -17,6 +17,7 @@ use streamed::Streamed;
 pub(super) mod shading;
 mod hybrid_camera;
 mod cutout;
+mod uv0;
 #[cfg(test)]
 mod hybrid;
 #[cfg(test)]
@@ -69,6 +70,7 @@ struct Pipelines {
     passes: Vec<wgpu::RenderPipeline>,
     resolve: wgpu::RenderPipeline,
     stabilized: Option<bool>,
+    uv0: bool,
 }
 
 pub(crate) struct Raster {
@@ -345,11 +347,18 @@ impl Raster {
                 source: wgpu::ShaderSource::Wgsl(text.into()),
             })
         };
-        let (vertex, fragment) = if let Some(text) = cutout::source(&vertex_src, fragment_src) {
+        // A direct-UV specialization must never bypass the existing
+        // fail-closed mask guard on a streamed camera.
+        let mask_required = self.streamed.is_some() && crate::look::shader_features().park_aaa;
+        let uv = (d.limits().max_storage_buffers_per_shader_stage >= 12
+            && (!mask_required || vertex_src.contains("let park_aaa_discard = alb.a < m.base.a;")))
+            .then(|| uv0::visibility(&vertex_src, fragment_src)).flatten();
+        let uv0 = uv.is_some();
+        let (vertex, fragment) = if let Some(text) = uv.or_else(|| cutout::source(&vertex_src, fragment_src)) {
             let shader = shader("Nanite city projection and cutout visibility", &text);
             (shader.clone(), shader)
         } else {
-            if self.streamed.is_some() && crate::look::shader_features().park_aaa {
+            if mask_required {
                 // A missing cutout specialization must never turn a hole
                 // into an opaque occluder. Leave the assembled draws intact.
                 eprintln!("Nanite visibility unavailable: missing UV0 cutout specialization");
@@ -368,12 +377,14 @@ impl Raster {
             },
             count: None,
         };
+        let entries = [
+            binding(0, wgpu::BufferBindingType::Storage { read_only: false }),
+            binding(1, wgpu::BufferBindingType::Uniform),
+            binding(2, wgpu::BufferBindingType::Storage { read_only: false }),
+        ];
         let group = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Nanite visibility target"),
-            entries: &[
-                binding(0, wgpu::BufferBindingType::Storage { read_only: false }),
-                binding(1, wgpu::BufferBindingType::Uniform),
-            ],
+            entries: &entries[..if uv0 { 3 } else { 2 }],
         });
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Nanite hardware raster"),
@@ -443,6 +454,7 @@ impl Raster {
             self.gpu
                 .set(Pipelines {
                     layout: group,
+                    uv0,
                     passes,
                     resolve: export,
                     stabilized: [true, false].into_iter().find(|on| {
@@ -460,6 +472,19 @@ impl Raster {
         width: u32,
         height: u32,
     ) -> Option<Frame> {
+        // Reference replays must never publish inputs to a live owner.
+        self.frame_with_maps(d, gpu, width, height, None)
+    }
+
+    fn frame_with_maps(
+        &self,
+        d: &wgpu::Device,
+        gpu: &Pipelines,
+        width: u32,
+        height: u32,
+        owner: Option<&ownership::Ownership>,
+    ) -> Option<Frame> {
+        let owner = owner.filter(|o| gpu.uv0 && o.uv_start != 0);
         let count = u64::from(width) * u64::from(height);
         let size = count.checked_mul(8)?;
         let limits = d.limits();
@@ -479,7 +504,7 @@ impl Raster {
         });
         let dimensions = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Nanite visibility extent"),
-            contents: bytemuck::cast_slice(&[width, height, (self.first / 4) as u32, 0]),
+            contents: bytemuck::cast_slice(&[width, height, (self.first / 4) as u32, owner.map_or(0, |o| o.uv_start)]),
             usage: Usage::UNIFORM,
         });
         let texture = |label, format| {
@@ -517,6 +542,16 @@ impl Raster {
                 entries: &entries,
             })
         };
+        let disabled = (gpu.uv0 && owner.is_none()).then(|| d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("No Nanite material inputs"),
+            size: 4,
+            usage: Usage::STORAGE,
+            mapped_at_creation: false,
+        }));
+        let mut targets = vec![&pixels, &dimensions];
+        if let Some(data) = owner.map(|o| &o.data).or(disabled.as_ref()) {
+            targets.push(data);
+        }
         Some(Frame {
             hybrid: OnceLock::new(),
             depth: depth.create_view(&Default::default()),
@@ -524,7 +559,7 @@ impl Raster {
             raster: bind(
                 "Nanite hardware writes",
                 &gpu.layout,
-                &[&pixels, &dimensions],
+                &targets,
             ),
             resolve: bind(
                 "Nanite depth and identity",
@@ -569,9 +604,10 @@ impl Raster {
                 stabilized: self.gpu.get()?.stabilized?,
             })
         });
-        self.encode_visibility(
+        let owner = renderer.cluster_draw.as_ref().and_then(|c| c.shading.as_ref()).map(|s| &s.ownership);
+        self.encode_camera(
             d, enc, draw, |pass| renderer.look.bind_main(pass),
-            &renderer.vertex_buf, &renderer.index_buf, size, source,
+            &renderer.vertex_buf, &renderer.index_buf, size, source, owner,
         );
     }
 
@@ -590,6 +626,7 @@ impl Raster {
         self.encode_visibility(d, enc, draw, bind_light, vb, ib, size, None);
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn encode_visibility(
         &self,
@@ -602,13 +639,29 @@ impl Raster {
         size: (u32, u32),
         source: Option<hybrid_camera::Inputs<'_>>,
     ) {
+        self.encode_camera(d, enc, draw, bind_light, vb, ib, size, source, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_camera(
+        &self,
+        d: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        draw: &wgpu::BindGroup,
+        bind_light: impl Fn(&mut wgpu::RenderPass<'_>),
+        vb: &Buffer,
+        ib: &Buffer,
+        size: (u32, u32),
+        source: Option<hybrid_camera::Inputs<'_>>,
+        owner: Option<&ownership::Ownership>,
+    ) {
         let Some(gpu) = self.gpu.get() else { return };
         let mut frame = self.frame.lock().unwrap();
         if frame
             .as_ref()
             .is_none_or(|f| (f.view.width, f.view.height) != size)
         {
-            *frame = self.create_frame(d, gpu, size.0, size.1);
+            *frame = self.frame_with_maps(d, gpu, size.0, size.1, owner);
         }
         let Some(f) = frame.as_mut() else { return };
         if let Some(streamed) = &self.streamed {

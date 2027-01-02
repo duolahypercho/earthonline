@@ -145,7 +145,9 @@ fn stamp_winner(at: u32, kit: bool, opaque: bool, tiny: bool) {
     // An exact material stamp may carry two diagnostic result bits in
     // addition to entry and return. Never shorten a 21-bit slot identity.
     let factors = extended && (info.scene.y & 2u) != 0u && (old & 0x40000000u) != 0u;
-    if ((old & select(0x7fffff7fu, 0x67ffff7fu, factors)) == key) { return; }
+    let textured = factors && (info.scene.y >> 2u) != 0u;
+    let retain = select(select(0x7fffff7fu, 0x67ffff7fu, factors), 0x61ffff7fu, textured);
+    if ((old & retain) == key) { return; }
     if (old != 0u) {
         let entered = (old & 128u) != 0u;
         var counter = select(9u, 10u, entered);
@@ -167,13 +169,15 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
     // Only the extended, small-slot layout can carry factor attribution.
     if (at == 0u && (info.scene.y & 2u) != 0u &&
         arrayLength(&kit_audit) == arrayLength(&hits) + 32u) {
-        atomicStore(&kit_audit[2], 1u);
+        atomicOr(&kit_audit[2], select(1u, 3u, (info.scene.y >> 2u) != 0u));
     }
     let hit = nanite_unpack_visibility(hits[at]);
     if (hit.x >= arrayLength(&masks) / 4u || hit.y >= 128u) { return; }
     let cmd = info.draw_offset + 5u * hit.x;
-    if (slots[cmd + 1u] != 1u || slots[cmd + 4u] != hit.x ||
-        draw_material(hit.x, hit.y, slots[cmd] / 3u) == 0xffffffffu) { return; }
+    if (slots[cmd + 1u] != 1u || slots[cmd + 4u] != hit.x) { return; }
+    let material = draw_material(hit.x, hit.y, slots[cmd] / 3u);
+    if (material == 0xffffffffu) { return; }
+    // RESOLVE UV0
     // A late occlusion pass can see early hits. Count only objects
     // publishing a camera route in this pass, before material execution.
     if (info.scene.z != 0u && atomicLoad(&masks[overflow_word()]) == 0u) {
@@ -331,6 +335,16 @@ fn prepare_factor(slot: u32, base: u32, count: u32) {
     let material = draw_material(slot, tri, count);
     if (material >= arrayLength(&factor_materials)) { return; }
     let m = factor_materials[material];
+    let first_uv = info.scene.y >> 2u;
+    if (first_uv != 0u && uv0_supported(m)) {
+        // The slot still names its original model. The cell must also
+        // present this primitive and the exact coordinates in the camera.
+        atomicStore(&ownership[tag + 1u], eligible[slot].x);
+        atomicStore(&ownership[tag + 2u], material);
+        atomicStore(&ownership[tag + 3u], u32(m.layer));
+        atomicStore(&ownership[tag], 0x80000000u | first_uv);
+        return;
+    }
     if (!flat_factor_material(m)) { return; }
     let first = slots[base + 2u];
     if (first >= arrayLength(&indices) || 3u * (tri + 1u) > arrayLength(&indices) - first) { return; }

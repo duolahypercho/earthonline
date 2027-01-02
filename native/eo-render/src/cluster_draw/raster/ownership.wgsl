@@ -56,7 +56,8 @@ fn nanite_begin_kit(point: vec2f) {
     let base = 16u + arrayLength(&nanite_pixels);
     if (arrayLength(&nanite_feedback) == base + 16u && (marked & 0x40000000u) != 0u) {
         let start = base + select(0u, 8u, (marked & 0x20000000u) != 0u);
-        let mask = select(0x1fffff7fu, 0x07ffff7fu, atomicLoad(&nanite_feedback[2]) == 1u);
+        let mode = atomicLoad(&nanite_feedback[2]) & 3u;
+        let mask = select(select(0x1fffff7fu, 0x07ffff7fu, mode == 1u), 0x01ffff7fu, mode == 3u);
         if ((marked & mask) != nanite_pixels[at].x) {
             atomicAdd(&nanite_feedback[start + 7u], 1u);
             return;

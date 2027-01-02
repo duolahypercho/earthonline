@@ -11,10 +11,16 @@ pub(in crate::cluster_draw) struct Ownership {
     pub(super) disabled: Buffer,
     paint_start: u64,
     pub(super) factors: bool,
+    pub(super) uv_start: u32,
 }
 
 impl Ownership {
+    #[cfg(test)]
     pub(super) fn new(d: &Device, object_count: u32, face_end: u32, slots: u32) -> Option<Self> {
+        Self::for_camera(d, object_count, face_end, slots, false)
+    }
+
+    pub(super) fn for_camera(d: &Device, object_count: u32, face_end: u32, slots: u32, maps: bool) -> Option<Self> {
         // Four eligibility words per slot, 256 shared linear channels and
         // the feedback pointer follow the compacted face keys.
         let words = face_end
@@ -44,6 +50,13 @@ impl Ownership {
         {
             return None;
         }
+        // The clear spans only UV claims and existing paint tags. Offsets
+        // into the original face and model ranges are never relocated.
+        let paint_start = size - 4 * (u64::from(slots) * 4 + 257);
+        let uv_start = if factors && maps && super::uv0::supported(&limits, slots, size) {
+            (paint_start / 4) as u32
+        } else { 0 };
+        let size = size + if uv_start == 0 { 0 } else { super::uv0::BYTES };
         let data = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Nanite shaded face ownership"),
             size,
@@ -90,7 +103,8 @@ impl Ownership {
             disabled,
             // Only the cleared slot tags can publish a surface. Its eight
             // words are overwritten on a hit, so never clear them twice.
-            paint_start: size - 4 * (u64::from(slots) * 4 + 257),
+            paint_start: paint_start + if uv_start == 0 { 0 } else { super::uv0::PAYLOAD },
+            uv_start,
             factors,
         })
     }
@@ -240,6 +254,7 @@ fn material_source(src: String, paint_counts: bool, binned: bool) -> String {
         .expect("paint accounting");
     let (end, flat) = end.split_once("// BEGIN FLAT READ").expect("flat factors");
     let (src, flat) = factor_source(src, paint_counts, flat);
+    let src = super::uv0::camera(src, paint_counts);
     let account = if paint_counts { account } else { "" };
     // Wrap the single shared entry to cover every material return, including
     // specialized early returns and the RT G-buffer. Replays stay read-only.
@@ -319,7 +334,7 @@ fn factor_source(src: String, diagnostics: bool, helper: &str) -> (String, &str)
     // Validate normalization on measured receivers, never on normal draws.
     let receipt = if diagnostics {
         r#"
-        if (nanite_other_base != 0u && atomicLoad(&nanite_feedback[2]) == 1u) {
+        if (nanite_other_base != 0u && (atomicLoad(&nanite_feedback[2]) & 1u) != 0u) {
             let same = all(bitcast<vec3u>(model_factor.n) == bitcast<vec3u>(factor_normal(n_in)));
             nanite_factor_result = select(0x18000000u, 0x10000000u, same);
         }"#

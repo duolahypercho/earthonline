@@ -755,7 +755,7 @@ impl ClusterDraw {
         let feedback = buffer("cluster counts and demand", feedback_bytes, indirect);
         let shading = raster.as_ref().and_then(|r| {
             let (ib, delta) = arena.as_ref()?.shading()?;
-            raster::shading::Shading::new(d, r, scene?.objects, &routes, &commands, ib,
+            raster::shading::Shading::for_scene(d, r, scene?, &routes, &commands, ib,
                 &feedback, city_counts, delta, (HEADER_WORDS + page_count) as u32)
         });
         let camera_fallback = if !cooked.stream_kit.as_ref().is_some_and(|k| k.camera) {
@@ -1382,6 +1382,7 @@ impl ClusterDraw {
         if let (Some(shading), Some(bounds)) = (&self.shading, issued)
             && let Some((view, hardware)) = raster.material_inputs(diagnostics)
         {
+            shading.bind_camera_maps(d, &renderer.kit_textures, &renderer.kit_sampler);
             shading.prepare_audit(d, &view, diagnostics);
             shading.encode_surfaces(d, enc, &view, bounds, Some(&renderer.vertex_buf),
                 diagnostics, hardware.as_ref(), Some(&renderer._material_buf));

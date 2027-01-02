@@ -11,7 +11,9 @@ mod unculled;
 // the coverage partition, then 24 words for exact opaque bin attribution.
 // Twelve model-factor words and the first invalid bin witness precede
 // the optional unculled replay. All share the camera feedback submission.
-pub(in crate::cluster_draw) const ORIGINAL: usize = 128;
+// Keep all witness offsets. The final 12 words distinguish real UV0
+// material returns from raw compute work and fragment fallback.
+pub(in crate::cluster_draw) const ORIGINAL: usize = 140;
 pub(in crate::cluster_draw) const WORDS: usize = ORIGINAL + unculled::WORDS;
 const BYTES: u64 = (ORIGINAL * 4) as u64;
 
@@ -32,7 +34,8 @@ fn source(draw_start: u64, binned: bool) -> String {
         .expect("bin comparison")
         .0;
     format!(
-        "const DRAW_START: u32 = {draw_start}u;\n{}\n{}\n{}",
+        "const DRAW_START: u32 = {draw_start}u;\nconst UV_SUFFIX: u32 = {}u;\n{}\n{}\n{}",
+        super::super::uv0::BYTES / 4,
         crate::wgsl!("../../../cluster_geometry/nanite_pages/visibility.wgsl"),
         material_source(),
         if binned { shader } else { main }

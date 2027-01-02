@@ -1,6 +1,6 @@
 //! Use actual hardware visibility to feed the ordinary opaque material
 //! draws. Camera geometry stays independent of shadows and trace inputs.
-use super::{Raster, VisibilityView, ownership::Ownership};
+use super::{Raster, VisibilityView, ownership::Ownership, uv0};
 use crate::scene::{GpuObject, ObjectKind};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -31,6 +31,7 @@ pub(in crate::cluster_draw) struct Shading {
     comparison: std::sync::OnceLock<Mutex<comparison::Capture>>,
     check: wgpu::ComputePipeline,
     mark: wgpu::ComputePipeline,
+    maps: std::sync::OnceLock<wgpu::BindGroup>,
     start: wgpu::ComputePipeline,
     emit: wgpu::ComputePipeline,
     masks: Buffer,
@@ -63,6 +64,24 @@ impl Raster {
 
 impl Shading {
     #[allow(clippy::too_many_arguments)]
+    pub(in crate::cluster_draw) fn for_scene(
+        d: &wgpu::Device,
+        raster: &Raster,
+        scene: &crate::RendererInit<'_>,
+        routes: &Buffer,
+        camera: &Buffer,
+        indices: &Buffer,
+        feedback: &Buffer,
+        counters: &Buffer,
+        delta: u32,
+        count_word: u32,
+    ) -> Option<Self> {
+        Self::create(d, raster, scene.objects, routes, camera, indices, feedback,
+            counters, delta, count_word, uv0::requested(scene))
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::cluster_draw) fn new(
         d: &wgpu::Device,
         raster: &Raster,
@@ -74,6 +93,24 @@ impl Shading {
         counters: &Buffer,
         delta: u32,
         count_word: u32,
+    ) -> Option<Self> {
+        Self::create(d, raster, objects, routes, camera, indices, feedback, counters,
+            delta, count_word, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn create(
+        d: &wgpu::Device,
+        raster: &Raster,
+        objects: &[GpuObject],
+        routes: &Buffer,
+        camera: &Buffer,
+        indices: &Buffer,
+        feedback: &Buffer,
+        counters: &Buffer,
+        delta: u32,
+        count_word: u32,
+        maps: bool,
     ) -> Option<Self> {
         let n = (raster.records.size() / 16) as u32;
         if n > d.limits().max_compute_workgroups_per_dimension
@@ -100,7 +137,7 @@ impl Shading {
             *size = first;
         }
         words = words.checked_add((n - raster.slots.len() as u32).checked_mul(128)?)?;
-        let ownership = Ownership::new(d, count, words, n)?;
+        let ownership = Ownership::for_camera(d, count, words, n, maps)?;
         let mut seen = HashSet::new();
         let mut groups = raster
             .slots
@@ -134,9 +171,13 @@ impl Shading {
             usage: Usage::STORAGE | Usage::COPY_DST,
             mapped_at_creation: false,
         });
+        let mut source = material_kernel(ownership.factors);
+        if ownership.uv_start != 0 {
+            source = uv0::compute(source);
+        }
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Nanite camera material draws"),
-            source: wgpu::ShaderSource::Wgsl(material_kernel(ownership.factors).into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let make = |entry| {
             d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -155,6 +196,7 @@ impl Shading {
             comparison: Default::default(),
             check: make("check_issued"),
             mark: make("mark_faces"),
+            maps: Default::default(),
             start: make("start_ranges"),
             emit: make("emit_faces"),
             masks,
@@ -171,6 +213,21 @@ impl Shading {
                 counters.clone(),
             ],
         })
+    }
+
+    pub(in crate::cluster_draw) fn bind_camera_maps(
+        &self,
+        d: &wgpu::Device,
+        textures: &[wgpu::Texture; 3],
+        sampler: &wgpu::Sampler,
+    ) {
+        if self.ownership.uv_start != 0 {
+            // The camera kit arrays are updated in place. Bind the exact
+            // same views and sampler, never a copied or streamed substitute.
+            self.maps.get_or_init(|| {
+                uv0::bind(d, &self.mark, textures, sampler)
+            });
+        }
     }
 
     pub(in crate::cluster_draw) fn bytes(&self) -> u64 {
@@ -270,6 +327,9 @@ impl Shading {
         words[20] = self.ownership.object_count;
         let use_factors = self.ownership.factors && materials.is_some() && vertices.is_some();
         words[21] = u32::from(vertices.is_some()) | (u32::from(use_factors) << 1);
+        if use_factors {
+            words[21] |= self.ownership.uv_start << 2;
+        }
         if diagnostics {
             words[22] = word + 7;
             words[23] = u32::from(hardware.is_some()) | (u32::from(audit.is_some()) << 1);
@@ -319,7 +379,11 @@ impl Shading {
             })
         };
         let check = group(&self.check, &[0, 2, 10]);
-        let mark = group(&self.mark, &[0, 1, 2, 3, 4, 5, 6, 9, 13, 14, 15]);
+        let mark = if self.ownership.uv_start != 0 {
+            group(&self.mark, &[0, 1, 2, 3, 4, 5, 6, 9, 11, 13, 14, 15])
+        } else {
+            group(&self.mark, &[0, 1, 2, 3, 4, 5, 6, 9, 13, 14, 15])
+        };
         let start = group(&self.start, &[0, 2, 5, 6, 7, 9, 10, 11]);
         let emit = if self.ownership.factors {
             group(&self.emit, &[0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16])
@@ -439,19 +503,23 @@ impl Shading {
             )
             .compute(),
         });
-        for (pipe, bg, x, y) in [
-            (&self.check, check, 1, 1),
+        for (pipe, bg, maps, x, y) in [
+            (&self.check, check, None, 1, 1),
             (
                 &self.mark,
                 mark,
+                self.maps.get(),
                 view.width.div_ceil(8),
                 view.height.div_ceil(8),
             ),
-            (&self.start, start, active.div_ceil(64), 1),
-            (&self.emit, emit, active, 1),
+            (&self.start, start, None, active.div_ceil(64), 1),
+            (&self.emit, emit, None, active, 1),
         ] {
             pass.set_pipeline(pipe);
             pass.set_bind_group(0, bg, &[]);
+            if let Some(maps) = maps {
+                pass.set_bind_group(1, maps, &[]);
+            }
             pass.dispatch_workgroups(x, y, 1);
         }
     }
@@ -474,7 +542,7 @@ fn source() -> String {
     material_kernel(true)
 }
 
-fn material_kernel(factors: bool) -> String {
+pub(super) fn material_kernel(factors: bool) -> String {
     // Use the camera's own letter decoder and eo-kit's source palette.
     // Material selection and glyph sampling remain in the camera shader.
     let draw = crate::wgsl!("../../draw.wgsl");
@@ -502,6 +570,7 @@ fn material_kernel(factors: bool) -> String {
             .unwrap()
             .0;
         let base = base.replace("// PREPARE MODEL", "prepare_factor(slot, base, count);");
+        let shared = format!("{shared}\nconst F_UV0_MAPS = {}u;\n{}", crate::authored::F_UV0_MAPS, uv0::SUPPORTED);
         format!(
             "{base}\n{}\n{}\n{shared}\n{model}",
             record("struct Material {"),

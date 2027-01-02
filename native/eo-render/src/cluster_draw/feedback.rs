@@ -215,6 +215,13 @@ fn comparison(words: Option<[u32; super::raster::shading::comparison::WORDS]>) -
         "normal_bit_mismatches":w[103], "invalid":w[104], "tiny":depth(105),
         "scope":"Original returned flat model base surfaces from compute after exact material and normal matching. Tiny and selected bins are subsets. World-space detail and lighting remain in the camera shader."
     }));
+    let maps = (w[128] == 1 && w[64] == 1).then(|| json!({
+        "evaluated":w[129], "returned":depth(130),
+        "bin_selected":(w[72] == 1).then(|| depth(133)),
+        "fragment_fallback":w[136], "tiny_fallback":w[137],
+        "input_bit_mismatches":w[138], "invalid":w[139],
+        "scope":"Resident opaque model UV0 map sets. Evaluated counts compute work over both culls. Returned counts exact-input final camera receipts. Fallback includes address misses and altered gradients. No final RGB claim."
+    }));
     let witness = (w[12] != 0 && w[24] < size).then(|| json!({
         "xy":[w[24]%w[0],w[24]/w[0]], "key":[w[25],w[26]],
         "depth_bits":[w[27],w[28]], "material":[w[29],w[30]], "city_depth_bits":w[31]
@@ -226,7 +233,7 @@ fn comparison(words: Option<[u32; super::raster::shading::comparison::WORDS]>) -
         "material_mismatches":w[11], "different_pixels":w[12], "witness":witness,
         "tiny":depth(13), "retained_hardware":depth(16), "kit_completed":depth(19),
         "kit_stamp_mismatch":w[22], "kit_incomplete_at_equal_depth":w[23],
-        "non_kit_material":non_kit, "bin_owners":owners, "model_factors":factors,
+        "non_kit_material":non_kit, "bin_owners":owners, "model_factors":factors, "resident_uv0":maps,
         "scope":"Last visibility list against original hardware commands. Depth bins compare post-city depth to bit-identical winners. Equal depth admits ties. Kit completions require a matching shader stamp. No final RGB claim."
     }))
 }
@@ -655,6 +662,16 @@ mod tests {
         assert_eq!(factors["normal_bit_mismatches"], 3);
         assert_eq!(factors["invalid"], 2);
         assert_eq!(factors["tiny"]["equal"], 1);
+        assert!(comparison(Some(w)).unwrap()["resident_uv0"].is_null());
+        w[128..140].copy_from_slice(&[1,8,5,1,0,4,1,0,7,3,1,2]);
+        let maps = &comparison(Some(w)).unwrap()["resident_uv0"];
+        assert_eq!(maps["evaluated"], 8);
+        assert_eq!(maps["returned"]["equal"], 5);
+        assert_eq!(maps["bin_selected"]["equal"], 4);
+        assert_eq!(maps["fragment_fallback"], 7);
+        assert_eq!(maps["tiny_fallback"], 3);
+        assert_eq!(maps["input_bit_mismatches"], 1);
+        assert_eq!(maps["invalid"], 2);
         let offset = super::super::raster::shading::comparison::ORIGINAL;
         w[offset..offset+5].copy_from_slice(&[16,8,7,5,4]);
         w[offset+25] = 20;

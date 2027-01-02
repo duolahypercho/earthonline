@@ -76,7 +76,8 @@ fn compare_pixel(id: vec3u, binned: bool, bin: BinMapping) {
     let at = id.y * extent.x + id.x;
     let base = 16u + extent.x * extent.y;
     let extended = arrayLength(&stamps) == base + 16u;
-    let factors = extended && stamps[2] == 1u && arrayLength(&records) < (1u << 19u);
+    let maps = extended && (stamps[2] & 3u) == 3u && arrayLength(&records) < (1u << 17u);
+    let factors = maps || (extended && stamps[2] == 1u && arrayLength(&records) < (1u << 19u));
     if (at == 0u) {
         atomicStore(&result[0], extent.x);
         atomicStore(&result[1], extent.y);
@@ -84,6 +85,10 @@ fn compare_pixel(id: vec3u, binned: bool, bin: BinMapping) {
         if (extended) {
             if (binned) { atomicStore(&result[72], 1u); }
             if (factors) { atomicStore(&result[96], 1u); }
+            if (maps) {
+                atomicStore(&result[128], 1u);
+                atomicStore(&result[129], stamps[2] >> 2u);
+            }
             // No extra dispatch or readback. The first eight words of
             // each group describe all calls across the camera lists.
             atomicStore(&result[64], 1u);
@@ -145,10 +150,17 @@ fn compare_pixel(id: vec3u, binned: bool, bin: BinMapping) {
     atomicAdd(&result[select(16u, 13u, tiny) + relation], 1u);
     let stamp = stamps[16u + at];
     let model_tag = factors && (stamp & 0x40000000u) != 0u;
-    let key_mask = select(0x1fffff7fu, 0x07ffff7fu, model_tag);
+    let key_mask = select(select(0x1fffff7fu, 0x07ffff7fu, model_tag), 0x01ffff7fu, model_tag && maps);
+    let map_result = select(0u, (stamp >> 25u) & 3u, model_tag && maps);
     let consumed = model_tag && (stamp & 0x10000000u) != 0u;
     let mismatch = model_tag && (stamp & 0x08000000u) != 0u;
     if (mismatch) { atomicAdd(&result[103], 1u); }
+    if (map_result != 0u && (consumed || mismatch || (stamp & 0x80000080u) != 0x80000080u ||
+        (stamp & key_mask) != a.x || (records[live.x].w & 0x80000000u) != 0u ||
+        ((stamp & 0x20000000u) != 0u) != tiny || (map_result == 1u && tiny))) {
+        atomicAdd(&result[139], 1u);
+        return;
+    }
     if (consumed && ((stamp & 0x80000080u) != 0x80000080u ||
         (stamp & key_mask) != a.x || (records[live.x].w & 0x80000000u) != 0u ||
         ((stamp & 0x20000000u) != 0u) != tiny)) {
@@ -180,6 +192,7 @@ fn compare_pixel(id: vec3u, binned: bool, bin: BinMapping) {
             if ((stamp & 0x80000080u) == 0x80000080u) {
                 atomicAdd(&result[base_bin + 3u + relation], 1u);
                 if (consumed) { atomicAdd(&result[100u + relation], 1u); }
+                if (map_result == 1u) { atomicAdd(&result[133u + relation], 1u); }
             }
         }
     }
@@ -195,6 +208,12 @@ fn compare_pixel(id: vec3u, binned: bool, bin: BinMapping) {
         let status = stamp & 0x80000080u;
         if (status == 0x80000080u) {
             atomicAdd(&result[start + 11u + relation], 1u);
+            if (map_result == 1u) { atomicAdd(&result[130u + relation], 1u); }
+            if (map_result >= 2u) {
+                atomicAdd(&result[136], 1u);
+                if (tiny) { atomicAdd(&result[137], 1u); }
+                if (map_result == 3u) { atomicAdd(&result[138], 1u); }
+            }
             if (consumed) {
                 atomicAdd(&result[97u + relation], 1u);
                 if (tiny) { atomicAdd(&result[105u + relation], 1u); }
@@ -230,8 +249,10 @@ fn compare_bins(@builtin(global_invocation_id) id: vec3u) {
     // Ownership::new appends the per-slot paint masks, 256 channels,
     // and the active material audit sentinel after the face ranks.
     let slots_n = arrayLength(&records);
-    let model_capacity = count == 2u + owners[0] + 140u * slots_n + 257u;
-    let suffix = 257u + select(4u, 12u, model_capacity) * slots_n;
+    let model_end = 2u + owners[0] + 140u * slots_n + 257u;
+    let uv_capacity = count == model_end + UV_SUFFIX;
+    let model_capacity = count == model_end || uv_capacity;
+    let suffix = 257u + select(4u, 12u, model_capacity) * slots_n + select(0u, UV_SUFFIX, uv_capacity);
     if (any(textureDimensions(bin_ids) != extent) || count <= suffix + 2u ||
         owners[1] != extent.x || owners[0] == 0u || owners[0] > count - suffix - 2u ||
         owners[count - 1u] != 0x80000001u) {
