@@ -236,11 +236,20 @@ fn cut(x: vec3<f32>) -> vec3<f32> {
 // geometry / texel / depth / discard probes in stacks/tests/replay.rs.
 override SK_ORDERED_PRODUCTS: bool = false;
 
+// Subnormal products cannot survive the half attachment. Inspect
+// the exponent as integer bits to round each product to binary32 here.
+// A plain multiply followed by plus may contract back to a single FMA.
+fn ordered_term(product: vec3<f32>) -> vec3<f32> {
+    let bits = bitcast<vec3<u32>>(product);
+    let exponent = bits & vec3<u32>(0x7f800000u);
+    return bitcast<vec3<f32>>(select(vec3<u32>(0u), bits, exponent != vec3<u32>(0u)));
+}
+
 fn over(source: vec4<f32>, below: vec3<f32>) -> vec3<f32> {
     let transmission = vec3<f32>(1.0 - source.a);
     let covered = source.rgb * source.a;
     if (SK_ORDERED_PRODUCTS) {
-        return cut(below * transmission + covered);
+        return cut(ordered_term(below * transmission) + ordered_term(covered));
     }
     return cut(fma(below, transmission, covered));
 }
