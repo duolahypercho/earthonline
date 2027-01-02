@@ -403,6 +403,63 @@ fn editor_world_cache_receipt_keeps_the_first_lamp_submission_through_undo_and_r
     assert_eq!(retry["presented_frame"], 10);
 }
 
+/// Only the isolated, timed lamp script controls draw boundaries. A
+/// delayed request waits for the next real even DI bank before edit 1.
+#[derive(Default)]
+struct LampClock {
+    next: Option<Request>,
+    started: bool,
+    seeded: bool,
+}
+
+impl LampClock {
+    fn can_draw(&mut self, inbox: &mpsc::Receiver<Request>) -> bool {
+        if self.started && self.next.is_none() {
+            self.next = inbox.try_recv().ok();
+        }
+        !self.started || self.next.is_some()
+    }
+
+    fn simulation_step(&mut self, loaded: bool) -> f64 {
+        // The library and the simulator can arrive on separate draws.
+        // Post one synchronous tick once both exist to seed the feeder.
+        if self.started {
+            1. / 60.
+        } else if loaded && !self.seeded {
+            self.seeded = true;
+            eo_sim::consts::FIXED_STEP_S
+        } else {
+            0.
+        }
+    }
+}
+
+#[test]
+fn lamp_clock_waits_for_each_draw_and_seeds_after_both_loaders() {
+    let mut clock = LampClock::default();
+    let (tx, rx) = mpsc::channel();
+    assert!(clock.can_draw(&rx));
+    assert_eq!(clock.simulation_step(false), 0.);
+    assert_eq!(clock.simulation_step(true), eo_sim::consts::FIXED_STEP_S);
+    assert_eq!(clock.simulation_step(true), 0.);
+    clock.started = true;
+    assert!(!clock.can_draw(&rx));
+    for id in 1..=2 {
+        tx.send(Request {
+            command: Command::Events { after: Some(id) },
+            deadline: Instant::now(),
+            reply: mpsc::channel().0,
+        }).unwrap();
+    }
+    for id in 1..=2 {
+        assert!(clock.can_draw(&rx));
+        assert!(clock.can_draw(&rx));
+        assert!(matches!(clock.next.take().unwrap().command, Command::Events { after: Some(n) } if n == id));
+        assert_eq!(clock.simulation_step(true), 1. / 60.);
+    }
+    assert!(!clock.can_draw(&rx));
+}
+
 pub(super) struct Session {
     pub(super) offscreen: bool,
     city_return: CityReturn,
@@ -415,6 +472,7 @@ pub(super) struct Session {
     previews: Option<hot::Previews>,
     _server: bridge::Server,
     inbox: mpsc::Receiver<Request>,
+    lamp_clock: LampClock,
     enabled: bool,
     scene: Scene,
     launch_ns: u128,
@@ -648,6 +706,7 @@ impl Session {
             previews: (enabled && allow_reload).then(hot::Previews::default),
             _server: server,
             inbox,
+            lamp_clock: LampClock::default(),
             enabled,
             scene: Scene::new(format!("{launch_ns:x}")),
             launch_ns,
@@ -705,7 +764,29 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn lamp_can_draw(&mut self) -> bool {
+        self.lamp_clock.can_draw(&self.inbox)
+    }
+
+    pub(super) fn lamp_agent_step(
+        &mut self, agents: &mut crate::agents::AgentRuntime, renderer: &eo_render::Renderer,
+        base: f64, dt: f64,
+    ) -> f64 {
+        if !self.lamp_proof_session() {
+            return dt;
+        }
+        agents.lock_capture_feed(Some(std::time::Duration::from_secs(10)));
+        let sky = &renderer.look.sky;
+        if self.lamp_clock.started {
+            sky.set_clock(sky.world_time(), 1. / 60.);
+        } else {
+            sky.set_clock(base, 0.);
+        }
+        self.lamp_clock.simulation_step(agents.sim.is_some() && agents.lib.is_some())
+    }
+
     pub(super) fn recording_dt(&mut self, d: &wgpu::Device, dt: f64, frozen: bool) -> Option<f64> {
+        let dt = if self.lamp_clock.started { 1. / 60. } else { dt };
         self.recording.prepare(d, dt, frozen || self.paused())
     }
 
@@ -1101,7 +1182,21 @@ impl Session {
         if self.diagnostics.query_device.is_null() {
             self.diagnostics.query_device = crate::models::query_device(ctx);
         }
-        let first = self.inbox.try_recv().ok();
+        let retry = self.lamp_clock.next.is_some();
+        let mut first = self.lamp_clock.next.take().or_else(|| self.inbox.try_recv().ok());
+        if !self.lamp_clock.started && matches!(first.as_ref().map(|r| &r.command),
+            Some(Command::Frame { native_frame: true, lamp_edit: Some(_), .. }))
+            && self.lamp_proof_session()
+        {
+            if renderer.align_lamp_capture_phase() {
+                self.lamp_clock.started = true;
+            } else if !retry {
+                // One ordinary, unedited draw reaches the other bank.
+                self.lamp_clock.next = first.take();
+            } else if let Some(request) = first.take() {
+                let _ = request.reply.send(Err(anyhow::anyhow!("DI bank did not advance")));
+            }
+        }
         let city = *self
             .city_lights
             .get_or_insert_with(|| renderer.look.sky.lamp_count());
@@ -1153,7 +1248,8 @@ impl Session {
                 self.pointer_actions(&mut renderer.look, position);
             }
             let mut next = first;
-            for _ in 0..40 {
+            let limit = if self.lamp_clock.started { 1 } else { 40 };
+            for _ in 0..limit {
                 let Some(request) = next.take().or_else(|| self.inbox.try_recv().ok()) else {
                     break;
                 };
@@ -1569,6 +1665,8 @@ impl Session {
             let samples = match result {
                 Ok(v) => json!({
                     "frame":v["frame"], "uv":v["uv"], "di_clip":v["di_clip"],
+                    "lamp_clock": {"frame":v["frame"], "feed_current":agents.capture_feed_current(),
+                        "sim_time_s":agents.sim_time, "world_time_s":renderer.look.sky.world_time()},
                     "lamp_receivers":v["lamp_receivers"],
                     "layers":{"restir_diffuse":v["layers"]["restir_diffuse"]},
                 }),

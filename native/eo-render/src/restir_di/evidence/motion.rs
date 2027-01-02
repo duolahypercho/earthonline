@@ -1,6 +1,6 @@
 //! Saved clips and requested private editor frames. Append the current ordered prefix and sparse
-//! shadow cells to the existing light-sample map. Only ranks actually used
-//! by these cells leave the renderer. No second scene, map or dispatch.
+//! shadow cells to the existing light-sample map. Only the private editor
+//! series also reports unselected eligible points. No extra transfer.
 use super::*;
 use crate::restir_di::{INVALID_LIGHT, ORDER_BUFFER_BYTES, ORDER_RANK_RECORD_BYTES};
 
@@ -56,6 +56,7 @@ pub(crate) enum Capture {
         top: bool,
         history_input: bool,
         merged: bool,
+        lamp_interior: Option<bool>,
     },
 }
 
@@ -155,6 +156,9 @@ pub(crate) fn capture(
         top: mode.top,
         history_input: pass.shadow_history_input,
         merged,
+        lamp_interior: (std::env::var("EO_EDITOR_CHECK").as_deref() == Ok("1")
+            && std::env::var("EO_LAMP_SERIES").as_deref() == Ok("1"))
+            .then(|| renderer.look.compiled_features().rt_interior_emitters_active()),
     }
 }
 
@@ -170,12 +174,31 @@ fn source(data: &[u8], rank: u32) -> Result<Value> {
     Ok(json!({"raw":raw, "words":words, "matches_previous":witness[16] == 1}))
 }
 
+// The selected ranks alone cannot count a dense set of staged lights.
+// Read the same bounded prefix as the shader. Keep the census and all
+// eligible point slots separate from the sparse selected-rank evidence.
+fn point_table(data: &[u8], attempted: u32, interior: bool) -> Result<Value> {
+    let count = (attempted as usize).min(LIMIT);
+    let rows = bytemuck::pod_collect_to_vec::<_, GpuLight>(&data[TABLE..TABLE + count * ROW]);
+    let census = source_census(&rows, attempted, interior, None)?;
+    let mut points = std::collections::BTreeMap::new();
+    for rank in 0..count {
+        let pos = STRIDE + rank * 4;
+        let raw = bytemuck::pod_read_unaligned::<u32>(&data[pos..pos + 4]) as usize;
+        let bits = census["eligible_words"][raw / 32].as_u64().ok_or_else(|| anyhow!("DI point mask"))?;
+        if rows[raw].kind == 2 && bits & (1 << (raw % 32)) != 0 {
+            points.insert(rank, source(data, rank as u32)?);
+        }
+    }
+    Ok(json!({"census":census, "points":points}))
+}
+
 impl Capture {
     pub(crate) fn read(&self, frame: u64, uv: &[[f32; 2]], data: &[u8]) -> Result<Value> {
-        let (dispatch, size, parity, history, top, history_input, merged) = match *self {
+        let (dispatch, size, parity, history, top, history_input, merged, lamp_interior) = match *self {
             Self::Unavailable(reason) => return Ok(json!({"state":"unavailable","reason":reason,"frame":frame})),
-            Self::Recorded { dispatch, size, parity, history, top, history_input, merged } => {
-                (dispatch, size, parity, history, top, history_input, merged)
+            Self::Recorded { dispatch, size, parity, history, top, history_input, merged, lamp_interior } => {
+                (dispatch, size, parity, history, top, history_input, merged, lamp_interior)
             }
         };
         ensure!(data.len() as u64 == bytes(uv.len()), "DI clip size");
@@ -241,6 +264,9 @@ impl Capture {
         if history {
             result["mover_encoding"] = json!(source::MOVER_ENCODING);
         }
+        if let Some(interior) = lamp_interior {
+            result["point_table"] = point_table(data, attempted, interior)?;
+        }
         Ok(result)
     }
 }
@@ -287,8 +313,35 @@ mod tests {
             top: false,
             history_input: true,
             merged: true,
+            lamp_interior: None,
         };
         (tap, data)
+    }
+
+    #[test]
+    fn clip_di_lamp_table_uses_all_eligible_point_ranks_and_checks_unsampled_payloads() {
+        let (mut tap, mut data) = payload();
+        let uv = [[0.43, 0.25]];
+        assert!(tap.read(17, &uv, &data).unwrap().get("point_table").is_none());
+        if let Capture::Recorded { lamp_interior, .. } = &mut tap {
+            *lamp_interior = Some(false);
+        }
+        let out = tap.read(17, &uv, &data).unwrap();
+        assert_eq!(out["sources"].as_object().unwrap().len(), 1);
+        let table = &out["point_table"];
+        assert_eq!(table["census"]["eligible_by_kind"]["2"], 2);
+        assert_eq!(table["points"]["0"], out["sources"]["0"]);
+        assert_eq!(table["points"]["1"]["raw"], 0);
+        // Raw slot zero is rank one, absent from all sampled picks.
+        let intensity = TABLE + 12;
+        data[intensity..intensity + 4].copy_from_slice(&64f32.to_ne_bytes());
+        assert!(tap.read(17, &uv, &data).is_err());
+        data[intensity..intensity + 4].fill(0);
+        let witness = STRIDE + ORDER + ORDER_RANK_RECORD_BYTES as usize + 12;
+        data[witness..witness + 4].fill(0);
+        let off = tap.read(17, &uv, &data).unwrap();
+        assert_eq!(off["point_table"]["census"]["eligible_words"], json!([2]));
+        assert_eq!(off["point_table"]["points"], off["sources"]);
     }
 
     #[test]

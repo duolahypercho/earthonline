@@ -180,11 +180,13 @@ def shadow(row, requested, prior, gaps):
     return True
 
 
-def sources(lamps, row, reserved):
-    """Count unique sampled positions. A point absent from the grid may still be drawn."""
+def sources(lamps, row, reserved, records=None):
+    """Match the same unique addresses in either sampled or eligible records."""
     lookup = {address(v): k for k, v in lamps.items()}
     matches = {}
-    for rank, source in row["light_samples"]["di_clip"]["sources"].items():
+    if records is None:
+        records = row["light_samples"]["di_clip"]["sources"]
+    for rank, source in records.items():
         w = source["words"]
         if w[13] != 2:
             continue
@@ -242,7 +244,8 @@ def read(root, requested):
     reserved = {address(v) for _, patch in specs for k, v in patch.items() if k.startswith("light.")}
     missing = [n for n in COUNTS if n > saved["limit"]]
     gaps = {"insufficient_editor_capacity"} if missing else set()
-    report, records, vsm, previous = {}, {}, {}, samples[-1]
+    report, records, vsm = {}, {}, {}
+    previous = dict(samples[-1], lamp_clock=series.lamp_clock(start["light_samples"]))
     edits = []
     for (name, patch), saved_stage in zip(specs, saved["stages"]):
         edit, frames = saved_stage["edit"], saved_stage["frames"]
@@ -280,13 +283,27 @@ def read(root, requested):
             found.update(ranks.values())
             ambiguous.update(uncertain)
             di = row["light_samples"]["di_clip"]
+            points = series.eligible_points(di, gaps)
+            eligible = None
+            if points is None:
+                gaps.add(name + "_missing_eligible_table")
+            else:
+                eligible, multiple = sources(lamps, row, reserved, points)
+                if multiple or set(eligible.values()) != set(lamps):
+                    gaps.add(name + "_incomplete_eligible_lamps")
+                for rank in eligible:
+                    series.check_point_lobe(points[str(rank)]["words"])
+                if index:
+                    interval = series.settle_draws(values) + 1 if index == 1 else 1
+                    require(last - states[-1]["frame"] == interval, "Wrong lamp sweep interval")
             if actor["state"] == "ordinary" and values[series.RECEIVER].get("live_pose"):
                 gaps.add(name + "_ordinary_pose_fallback")
-            observations.append(dict(sample=previous, ranks=ranks, actor=actor, route=row["restir_receivers"],
+            observations.append(dict(sample=previous, ranks=ranks, eligible=eligible, actor=actor, route=row["restir_receivers"],
                                      active=shadow_active, stages=counters, lamp=highlighted,
                                      same_pose=same_pose, step=name))
             states.append(dict(sample=label, frame=last, serial=previous["serial"], dispatch=previous["dispatch"],
                                vsm_active=shadow_active, fallback=data["rendering"]["virtual_shadow_maps"]["fallback_reason"],
+                               eligible=None if eligible is None else len(eligible),
                                sampled=len(ranks), attempted=di["attempted"], capacity=di["capacity"],
                                actor=actor["state"], agent_index=actor.get("agent_index"), receiver=lane,
                                response=counters.get("receivers", {}).get(lane)))
@@ -298,7 +315,10 @@ def read(root, requested):
         if set(lamps) - found:
             gaps.add(name + "_not_all_lamps_sampled")
         records[name] = observations
+        covered = [set(obs["eligible"].values()) for obs in observations if obs["eligible"] is not None]
+        common = set.intersection(*covered) if len(covered) == len(SAMPLES) else None
         report[name] = dict(revision=rev, placed=len(lamps), sampled=len(found), not_observed=len(set(lamps) - found),
+                            eligible_every_draw=None if common is None else len(common),
                             ambiguous=sorted(ambiguous),
                             unsampled=sorted(set(lamps) - found - ambiguous), samples=states,
                             stability=statistics_for(stable))
@@ -334,7 +354,13 @@ def pair(name, enabled, disabled, gaps):
         ra, rb = set(a["ranks"].values()), set(b["ranks"].values())
         only_on.append(sorted(ra - rb))
         only_off.append(sorted(rb - ra))
+        if a.get("eligible") != b.get("eligible"):
+            gaps.add(name + "_unmatched_eligible_ranks")
         da, db = a["sample"], b["sample"]
+        clocks = [d.get("lamp_clock") for d in (da, db)]
+        if any(clocks):
+            require(all(clocks) and all(clocks[0][k] == clocks[1][k] for k in ("sim_time_s", "world_time_s")),
+                    "Unmatched sweep clocks")
         same_actor = all(a["actor"].get(k) == b["actor"].get(k)
                          for k in ("state", "model", "reason", "pose_status", "hero_skin", "strands"))
         aligned.append(a["active"] and not b["active"] and same_actor and da["dispatch"] == db["dispatch"]
@@ -386,7 +412,8 @@ def verify(folder, against):
                 matched=comparison, single_lamp_blocked_lane=lane, single_lamp_blocked_position=blocked,
                 scope="First and three later native draws at fixed UVs. Raw and filtered DI luminance "
                       "variance and adjacent differences describe the three later observations. Other lights "
-                      "may contribute. A missing position/range match is unsampled, not a missing light. "
+                      "may contribute. Eligibility in the ordered input precedes receiver tests. Sparse picks "
+                      "report sampled positions separately. "
                       "Only the single-lamp counters identify a staged source. VSM covers the sun pages. "
                       "No per-lamp VSM assignment, door state, full-image noise or visual verdict.")
 

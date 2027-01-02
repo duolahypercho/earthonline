@@ -278,6 +278,26 @@ impl crate::Renderer {
         }
     }
 
+    /// Start a private staged series on the next common shader seed, like
+    /// a locked clip. Never relabel a completed draw or swap the bank to
+    /// force a match. A false result needs one real draw before the edit.
+    pub fn align_lamp_capture_phase(&self) -> bool {
+        let period = crate::CAPTURE_PHASE_PERIOD;
+        if let Some(state) = &self.restir_di {
+            let mut st = state.lock().unwrap();
+            if st.pass.parity != 0 {
+                return false;
+            }
+            st.frame_idx = (st.frame_idx / period + 1).wrapping_mul(period);
+            // No history from the variable startup interval. The next
+            // render starts a continuous sequence through every later edit.
+            st.pass.observe_view(None, false);
+            st.pass.receivers = None;
+        }
+        self.look.align_frame_phase(period);
+        true
+    }
+
     /// The attached standalone pass actually compiled the rank pipeline.
     pub fn restir_ordered_proposals(&self) -> bool {
         self.restir_di.as_ref().is_some_and(|s| s.lock().unwrap().pass.ordered_indices().is_some())

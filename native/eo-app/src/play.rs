@@ -6075,6 +6075,14 @@ mod window {
         }
 
         fn redraw(&mut self, el: &ActiveEventLoop) {
+            #[cfg(unix)]
+            if self.live.as_mut().is_some_and(|s| !s.lamp_can_draw()) {
+                // Keep the event loop and test deadline live while the
+                // private client receives a frame and prepares the next RPC.
+                el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                    Instant::now() + std::time::Duration::from_millis(10)));
+                return;
+            }
             crate::drive_switches::sync();
             let revision = eo_assets::material_live::scoped_revision();
             if self.hud_revision.replace(revision) != Some(revision) {
@@ -7085,6 +7093,10 @@ mod window {
                 } else {
                     crate::agents::AgentView::City(Some(&cam))
                 };
+                #[cfg(unix)]
+                let wdt = self.live.as_mut().map_or(wdt, |s| {
+                    s.lamp_agent_step(&mut g.agents, &g.renderer, self.args.look.sky.world_time_s, wdt)
+                });
                 g.agents.pump_for_scene(&g.ctx, &g.renderer, focus, wdt, agent_view);
             });
             detail!("post_agents_and_water");

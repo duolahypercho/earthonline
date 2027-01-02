@@ -151,6 +151,29 @@ class Sweep(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inactive staged position"):
             sweep.read(self.on, True)
 
+    def test_all_eligible_points_are_independent_of_sparse_selections(self):
+        with patch.object(Editor, "request", wire.clocked(Editor.request)):
+            document = self.capture(self.on, True)
+            self.capture(self.off, False)
+        report = sweep.verify(self.on, self.off)
+        for n in sweep.COUNTS:
+            name = f"{n:02}-origin"
+            row = report["on"]["stages"][name]
+            self.assertEqual(row["eligible_every_draw"], n)
+            self.assertEqual([r["eligible"] for r in row["samples"]], [n]*4)
+            self.assertEqual(row["sampled"], 1)
+            if n > 1:
+                self.assertIn(name + "_not_all_lamps_sampled", report["gaps"])
+        samples = document["stages"][-1]["frames"][-1]["rendering"]["lamp_series"]["samples"]
+        di = samples["di_clip"]
+        # The sparse pick is still valid, but an unselected rank has
+        # been reassigned to the same raw slot as another point.
+        rows = [source for k, source in di["point_table"]["points"].items() if k not in di["sources"]]
+        rows[0]["raw"] = rows[1]["raw"]
+        (self.on / "lamp-sweep.json").write_text(json.dumps(document))
+        with self.assertRaises(ValueError):
+            sweep.verify(self.on, self.off)
+
     def test_paired_counts_and_temporal_samples_keep_unsampled_lights_unknown(self):
         saved = self.capture(self.on, True)
         self.capture(self.off, False)

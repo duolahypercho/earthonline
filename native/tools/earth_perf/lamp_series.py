@@ -153,6 +153,13 @@ def read_frame(reply, edit, expected, initial, history, previous, grid, gaps, *,
     route = rendering["gpu_passes"]["restir_receivers"]
     row = dict(light_samples=samples, restir_receivers=route)
     observed = light_receipts.motion_frame(row, SIZE, history, previous, step, gaps, uv=grid)
+    clock = lamp_clock(samples)
+    if clock:
+        if previous:
+            require(previous.get("lamp_clock") is not None and
+                    all(math.isclose(clock[k] - previous["lamp_clock"][k], step / 60, abs_tol=1e-6)
+                        for k in ("sim_time_s", "world_time_s")), "Lamp world or simulation clock discontinuity")
+        observed["lamp_clock"] = clock
     row.update(actor=edit["actor"], revision=rev, presented_revision=reply["presented_revision"], presented_frame=frame,
                values=shot["values"], camera=camera, player=player, viewport=SIZE,
                eye_offset_m=[a-b for a, b in zip(camera["eye_m"], player["feet"])])
@@ -163,6 +170,49 @@ def read_frame(reply, edit, expected, initial, history, previous, grid, gaps, *,
     else:
         require(RECEIVER not in shot.get("placed_poses", {}), "Stale live pose after removal")
     return row, observed
+
+
+def eligible_points(di, gaps):
+    """Join every eligible point to its raw mask, rank and any selected evidence."""
+    if "point_table" not in di:
+        return None  # Historical captures contain only sampled ranks.
+    table = di["point_table"]
+    require(isinstance(table, dict) and isinstance(table.get("points"), dict), "Missing eligible point table")
+    points, census = table["points"], table["census"]
+    summary = light_receipts.census(census)
+    require(summary["attempted"] == di["attempted"] and census["capacity"] == di["capacity"]
+            and len(points) == summary["eligible_by_kind"].get("2", 0), "Incomplete eligible point prefix")
+    for key, picked in di["sources"].items():
+        if picked["words"][13] == 2 or key in points:
+            require(points.get(key) == picked, "Selected and eligible point payloads disagree")
+    # Check the union for out-of-range, duplicate or out-of-order slots.
+    light_receipts.motion_sources(dict(di, sources={**di["sources"], **points}), gaps)
+    for record in points.values():
+        words, raw = record["words"], record["raw"]
+        require(words[13] == 2 and struct.unpack("<f", struct.pack("<I", words[7]))[0] > 0.1
+                and census["eligible_words"][raw//32] & (1 << (raw % 32)), "Ineligible point slot")
+    return points
+
+
+def check_point_lobe(words):
+    require(words[8:13] == list(struct.unpack("<5I", struct.pack("<5f", 0, -1, 0, -2, -1))),
+            "Staged lamp lacks the registered point lobe")
+
+
+def lamp_clock(samples):
+    if "point_table" not in samples["di_clip"] and "lamp_clock" not in samples:
+        return None
+    clock = samples.get("lamp_clock")
+    require("point_table" in samples["di_clip"] and isinstance(clock, dict)
+            and clock.get("frame") == samples["frame"] and clock.get("feed_current") is True
+            and all(light_receipts.finite(clock.get(k)) for k in ("sim_time_s", "world_time_s")),
+            "Missing or stale lamp clock, source table or agent feed")
+    return clock
+
+
+def settle_draws(values):
+    # Keep the live-pose wait budget, independent of worker completion.
+    return 12 if values.get(RECEIVER, {}).get("live_pose") else 3
 
 
 def lamp_support(row, plan, index, gaps):
@@ -182,6 +232,22 @@ def lamp_support(row, plan, index, gaps):
     stale = sorted(rank for rank, pos in seen.items() if pos in positions and pos != xyz(at))
     row.update(lamp_position=at, sampled_ranks_at_position=hits, sampled_ranks_at_prior_positions=stale)
     active = row["action"] in ("on", "move")
+    lamp_clock(row["light_samples"])
+    points = eligible_points(row["light_samples"]["di_clip"], gaps)
+    if points is not None:
+        admitted = []
+        for rank, source in points.items():
+            words = source["words"]
+            if words[7] != radius or tuple(words[:3]) not in positions:
+                continue
+            check_point_lobe(words)
+            if tuple(words[:3]) != xyz(at) or not active:
+                gaps.add(f"{index:02d}-{row['action']}_unexpected_eligible_source")
+            else:
+                admitted.append(int(rank))
+        row["eligible_ranks_at_position"] = sorted(admitted)
+        if active and len(admitted) != 1:
+            gaps.add(f"{index:02d}-{row['action']}_missing_or_ambiguous_eligible_source")
     if stale or (not active and hits):
         gaps.add(f"{index:02d}-{row['action']}_unexpected_source")
     if active and len(hits) != 1:
@@ -252,6 +318,10 @@ def first_run(folder):
         sample = light_receipts.motion_frame(row, SIZE, run["history"], previous, step, gaps, uv=grid)
         later_sample = settled_samples[i]
         delta = later_sample["serial"] - serial
+        if any("point_table" in r["light_samples"]["di_clip"] for r in (row, later)):
+            require(all("point_table" in r["light_samples"]["di_clip"] for r in (row, later))
+                    and delta == settle_draws(row["values"]) + 1 == later["presented_frame"] - row["presented_frame"],
+                    "Incomplete or mistimed lamp observations")
         require((sample["dispatch"] + delta) % 2**32 == later_sample["dispatch"]
                 and (sample["parity"] + delta) % 2 == later_sample["parity"], "Stale first dispatch or bank")
         expected = dict(action=row["action"], light_samples=row["light_samples"])
@@ -264,7 +334,7 @@ def first_run(folder):
     require(run["first_gaps"] == sorted(gaps), "First lamp gaps differ")
     return light_receipts.LampRun(dict(commit=report["commit"], camera=report["camera"], asset=run["asset"],
                                        frames=frames, gaps=sorted(gaps), state="partial" if gaps else "observed"),
-                                  inputs, dict(run, frames=rows), samples)
+                                  inputs, dict(run, frames=rows, settled_frames=run["frames"]), samples)
 
 
 def _portal_support(lane, frame, row, capability):
@@ -369,6 +439,11 @@ def verify_first(folder, against=None):
     gaps = set(history.report["gaps"] + reference.report["gaps"])
     steps, cells = [], {}
     for i in range(len(history.samples)):
+        for key in ("frames", "settled_frames"):
+            clocks = [lamp_clock(a.run[key][i]["light_samples"]) for a in (history, reference)]
+            if any(clocks):
+                require(all(clocks) and all(clocks[0][k] == clocks[1][k] for k in ("sim_time_s", "world_time_s")),
+                        "Unmatched staged lamp clocks")
         step, cells = light_receipts.lamp_pair_step(i, history, reference, cells, gaps)
         steps.append(step)
     return dict(state="partial" if gaps else "observed", gaps=sorted(gaps), steps=steps,
@@ -439,19 +514,24 @@ class Staging:
         reply = self.request("frame", revision=self.rev, native_frame=True,
                              lamp_edit=dict(actor=self.actor, request=uuid.uuid4().hex, changes=patch))
         self.rev = applied(reply.get("first_edit"), self.actor, self.rev, patch, frame)
+        shot = reply["rendering"]["lamp_series"]
+        self.clocked = "lamp_clock" in shot["samples"]
         self.expected, self.pending = self.pending, None
         return reply
 
     def wait_for_pose(self):
-        # The simulation feed is asynchronous. Never repeat a capture to
-        # conceal a failed or absent claim.
-        if self.expected.get(RECEIVER, {}).get("live_pose"):
-            for _ in range(12):
+        # Each status advances one actual draw in a private series. Always
+        # consume the same interval even when the first pose is ready early.
+        live_pose = self.expected.get(RECEIVER, {}).get("live_pose")
+        if self.clocked or live_pose:
+            for _ in range(settle_draws(self.expected)):
                 ready = self.status()
                 editor_proof.presented(ready, self.rev)
-                target = ready["rendering"]["placed_poses"].get(RECEIVER)
-                if target and target.get("reason") != "waiting_for_pose":
-                    break
+                if not self.clocked:
+                    # An older native editor advances between requests.
+                    target = ready["rendering"]["placed_poses"].get(RECEIVER)
+                    if target and target.get("reason") != "waiting_for_pose":
+                        break
 
     def cleanup(self):
         # A failed image transfer can lose the acknowledgement after an

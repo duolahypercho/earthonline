@@ -314,6 +314,42 @@ class Editor:
         route["history_validation"] = "fresh_shadow_share" if self.history else "fresh_only"
 
 
+def clocked(request):
+    """A clocked native editor, with many eligible points and one selected rank."""
+    def submit(editor, live, actor, op, args, timeout):
+        reply = request(editor, live, actor, op, args, timeout)
+        if op != "earth_frame":
+            return reply
+        samples = reply["rendering"]["lamp_series"]["samples"]
+        di = samples["di_clip"]
+        samples["lamp_clock"] = dict(frame=samples["frame"], feed_current=True,
+                                     sim_time_s=editor.frame/60, world_time_s=editor.frame/60)
+        rows = []
+        for name, lamp in editor.values.items():
+            if not name.startswith("light.light_1") or not lamp["candela"]:
+                continue
+            payload = [*lamp["position"], 10, 1, 1, 1, lamp["range"], 0, -1, 0, -2, -1, 0, 0, 0]
+            words = list(struct.unpack("<16I", struct.pack("<16f", *payload)))
+            words[13] = 2
+            rows.append(dict(raw=len(rows), words=words, matches_previous=False))
+        rows.sort(key=lambda row: row["words"])
+        points = {str(i): row for i, row in enumerate(rows)}
+        if rows:
+            i = next(i for i, row in enumerate(rows) if row["raw"] == 0)
+            di["sources"] = {str(i): copy.deepcopy(rows[i])}
+            tap = di["taps"][0]
+            tap["ranks"] = [i]
+            if di["history"]:
+                for key in ("carried", "kept"):
+                    tap[key][3] = 1 + i/1024
+        n = di["attempted"] = len(rows)
+        census = dict(attempted=n, kept=n, capacity=1024, overflow=0, eligible=n, eligible_by_kind={"2": n},
+                      eligible_words=[(1 << min(n-i, 32))-1 for i in range(0, n, 32)])
+        di["point_table"] = dict(census=census, points=points)
+        return reply
+    return submit
+
+
 class Series(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -340,6 +376,41 @@ class Series(unittest.TestCase):
         editor = Editor(history)
         editor.first_counters = counters
         return self.run_script(editor)
+
+    def test_clocked_first_frames_wait_fixed_draws_and_fail_closed_on_stale_sources(self):
+        with patch.object(Editor, "request", clocked(Editor.request)):
+            run = self.verified_script()
+        self.assertEqual(series.verify_first(self.root)["gaps"], [])
+        for first, later in zip(run["first_frames"], run["frames"]):
+            self.assertEqual(later["presented_frame"] - first["presented_frame"], 4)
+        self.assertEqual(run["frames"][1]["eligible_ranks_at_position"], [0])
+        for mutate in (
+            lambda s: s["lamp_clock"].update(feed_current=False),
+            lambda s: s["lamp_clock"].update(frame=42),
+            lambda s: s["di_clip"]["point_table"]["points"].clear(),
+            lambda s: s["di_clip"]["point_table"]["points"]["0"]["words"].__setitem__(0, 1),
+            lambda s: s["di_clip"]["point_table"]["census"].update(eligible_words=[0]),
+            lambda s: s["di_clip"].pop("point_table"),
+        ):
+            broken = copy.deepcopy(run)
+            mutate(broken["first_frames"][1]["light_samples"])
+            (self.root / "lamp-series.json").write_text(json.dumps(broken))
+            with self.assertRaises(ValueError):
+                series.verify_first(self.root)
+
+    def test_clocked_pose_uses_same_wait_for_early_and_delayed_delivery(self):
+        for arrival in (1, 8):
+            ids = []
+            def status():
+                ids.append(len(ids)+1)
+                state = {"reason": "waiting_for_pose"} if len(ids) < arrival else {"state": "live"}
+                return dict(presented_frame=ids[-1], revision="s-1", presented_revision="s-1",
+                            rendering=dict(placed_poses={series.RECEIVER: state}))
+            stage = series.Staging(None, status, "x", dict(revision="s-1", values={}), ())
+            stage.expected = {series.RECEIVER: {"live_pose": True}}
+            stage.clocked = True
+            stage.wait_for_pose()
+            self.assertEqual(len(ids), 12)
 
     def test_first_frames_match_the_journal_and_independent_fresh_control(self):
         root = self.root
