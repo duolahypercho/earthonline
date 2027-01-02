@@ -1470,6 +1470,7 @@
      "sun-bounce": false,
      "sun-bounce-reach": true,
      "sun-clipmap": false,
+     "sun-cutout-shadows": false,
      "sun-exposure": false,
      "sun-footprint": false,
      "sun-one-answer": false,
@@ -3459,6 +3460,7 @@
      "sun-bounce": true,
      "sun-bounce-reach": true,
      "sun-clipmap": false,
+     "sun-cutout-shadows": false,
      "sun-exposure": false,
      "sun-footprint": false,
      "sun-one-answer": false,
@@ -5190,6 +5192,7 @@
      "sun-bounce": false,
      "sun-bounce-reach": true,
      "sun-clipmap": false,
+     "sun-cutout-shadows": false,
      "sun-exposure": false,
      "sun-footprint": false,
      "sun-one-answer": false,
@@ -7242,6 +7245,7 @@
      "sun-bounce": true,
      "sun-bounce-reach": true,
      "sun-clipmap": false,
+     "sun-cutout-shadows": false,
      "sun-exposure": false,
      "sun-footprint": false,
      "sun-one-answer": false,
@@ -9306,6 +9310,7 @@
      "sun-bounce": true,
      "sun-bounce-reach": true,
      "sun-clipmap": false,
+     "sun-cutout-shadows": false,
      "sun-exposure": false,
      "sun-footprint": false,
      "sun-one-answer": false,
@@ -11201,6 +11206,7 @@
      "sun-bounce": false,
      "sun-bounce-reach": true,
      "sun-clipmap": false,
+     "sun-cutout-shadows": false,
      "sun-exposure": false,
      "sun-footprint": false,
      "sun-one-answer": false,
@@ -13096,6 +13102,7 @@
      "sun-bounce": false,
      "sun-bounce-reach": true,
      "sun-clipmap": false,
+     "sun-cutout-shadows": false,
      "sun-exposure": false,
      "sun-footprint": false,
      "sun-one-answer": false,
@@ -15158,6 +15165,7 @@
      "sun-bounce": true,
      "sun-bounce-reach": true,
      "sun-clipmap": false,
+     "sun-cutout-shadows": false,
      "sun-exposure": false,
      "sun-footprint": false,
      "sun-one-answer": false,
@@ -17225,6 +17233,7 @@
      "sun-bounce": true,
      "sun-bounce-reach": true,
      "sun-clipmap": false,
+     "sun-cutout-shadows": false,
      "sun-exposure": false,
      "sun-footprint": false,
      "sun-one-answer": false,
@@ -18957,6 +18966,7 @@
      "sun-bounce": false,
      "sun-bounce-reach": true,
      "sun-clipmap": false,
+     "sun-cutout-shadows": false,
      "sun-exposure": false,
      "sun-footprint": false,
      "sun-one-answer": false,
@@ -21225,6 +21235,7 @@
      "sun-bounce": true,
      "sun-bounce-reach": true,
      "sun-clipmap": false,
+     "sun-cutout-shadows": false,
      "sun-exposure": true,
      "sun-footprint": true,
      "sun-one-answer": true,
@@ -23517,11 +23528,11 @@
   }
  },
  "counts": {
-  "features": 1903,
-  "names": 3341,
+  "features": 1904,
+  "names": 3343,
   "kill_only": 306,
   "opt_in_only": 159,
-  "both_forms": 1438,
+  "both_forms": 1439,
   "play_look_on": 288,
   "refused": 0,
   "other_program": 26,
@@ -23538,7 +23549,7 @@
   "EN": 6,
   "GA": 521,
   "LF": 19,
-  "LI": 297,
+  "LI": 298,
   "ON": 9,
   "PF": 66,
   "PH": 5,
@@ -82955,6 +82966,43 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "sun-cutout-shadows",
+   "on": "--sun-cutout-shadows",
+   "off": "--no-sun-cutout-shadows",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2027-01-02",
+   "added_commit": "1491f6f5",
+   "parser": {
+    "--sun-cutout-shadows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-sun-cutout-shadows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
     }
    },
    "status": []
