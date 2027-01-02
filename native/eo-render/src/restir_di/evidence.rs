@@ -382,7 +382,10 @@ fn source_census(lights: &[GpuLight], attempted: u32, interior: bool, linked: Op
     for (i, l) in lights.iter().enumerate() {
         let clustered = linked.is_some_and(|v| v[i]);
         let short = interior && matches!(l.kind, 4 | 11) && l.cos_outer < 0.;
-        let allowed = !matches!(l.kind, 5 | 6 | 10) && l.intensity > 0.
+        // Shadow assignment preserves the quarter-slot even on slot -1.
+        // WGSL fract(-0.75) is 0.25. Keep negative storey cuts separate.
+        let pooled = matches!(l.kind, 0 | 3) && l.pad >= -1. && l.pad - l.pad.floor() == 0.25;
+        let allowed = !pooled && !matches!(l.kind, 5 | 6 | 10) && l.intensity > 0.
             && l.range > if short { 0. } else { 0.1 };
         if !allowed {
             if clustered && l.intensity > 0. && l.range > 0. { raster_only += 1; }
@@ -580,6 +583,22 @@ mod tests {
                         GpuLight { intensity: 2., ..b }, GpuLight { color: [1.; 3], ..b }] {
             assert_ne!(id(&[a, b]), id(&[a, changed]));
         }
+    }
+
+    #[test]
+    fn direct_capture_leaves_only_transition_lamps_with_the_cluster() {
+        let base = GpuLight { intensity: 1., range: 2., ..Default::default() };
+        let samples = [(0, -0.75), (3, 0.25), (3, 19.25), (0, -1.), (3, 0.),
+                       (0, 19.), (0, -1000.75), (1, 0.25)];
+        let lamps = samples.map(|(kind, pad)| GpuLight { kind, pad, ..base });
+        let record = source_census(&lamps, 8, true, Some(&[true; 8])).unwrap();
+        assert_eq!(record["eligible_words"][0], 0b1111_1000);
+        assert_eq!(record["clustered_outside_support"], 3);
+        assert_eq!(record["clustered_eligible"], 5);
+        assert_eq!(record["with_floor"], 1);
+        assert_eq!(record["with_atlas_slot"], 1);
+        assert_eq!(record["eligible_payload_sha256"],
+                   source_census(&lamps[3..], 5, true, None).unwrap()["eligible_payload_sha256"]);
     }
 
     #[test]
