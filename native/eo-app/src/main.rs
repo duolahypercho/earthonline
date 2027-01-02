@@ -1260,6 +1260,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-shadows" => a.look.shadows = false,
             "--stable-car-shadows" | "--no-stable-car-shadows" => a.look.stable_car_shadows = s == "--stable-car-shadows",
             "--virtual-shadow-maps" | "--no-virtual-shadow-maps" => a.look.virtual_shadow_maps = s == "--virtual-shadow-maps",
+            "--sun-cutout-shadows" | "--no-sun-cutout-shadows" => a.look.sun_cutout_shadows = s == "--sun-cutout-shadows",
             "--vsm-compact-receivers" | "--no-vsm-compact-receivers" => a.look.vsm_compact_receivers = s == "--vsm-compact-receivers",
             "--wheel-finish" | "--no-wheel-finish" => a.look.wheel_finish = s == "--wheel-finish",
             "--rotor-pbr" | "--no-rotor-pbr" => a.look.rotor_pbr = s == "--rotor-pbr",
@@ -6545,6 +6546,14 @@ mod tests {
         assert!(args(&["--bounded-draws"]).bounded_draws);
         assert!(!args(&["--no-bounded-draws", "--bounded-draws"]).bounded_draws);
         assert!(!args(&["--bounded-draws", "--no-bounded-draws"]).bounded_draws);
+    }
+
+    #[test]
+    fn sun_cutout_shadows_follow_explicit_startup_controls() {
+        let requested = |line: &[&str]| super::parse_args_from(&line.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap().look.sun_cutout_shadows;
+        assert!(!requested(&["--play-look"]));
+        assert!(requested(&["--play-look", "--sun-cutout-shadows"]));
+        assert!(!requested(&["--play-look", "--sun-cutout-shadows", "--no-sun-cutout-shadows"]));
     }
 
     #[test]

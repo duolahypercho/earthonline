@@ -291,6 +291,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["settled_waiting"] = json!(settled_rows(eo_render::settled_uniforms::waiting()));
     // added here: one more row in the literal passes `json!`'s recursion limit
     status["shadow_draw_bounds"] = renderer.shadow_draw_bounds_status();
+    status["sun_cutout_shadows"] = renderer.look.sun_cutout_status();
     // added only when asked for (and one more key is past what `json!` expands)
     // (`--idle-lamp-maps-rest`) why the lamp and headlight depth passes did or did not rest
     status["lamp_maps_rest"] = serde_json::json!(renderer.light_shadow.stats().rest_why);
@@ -1713,6 +1714,8 @@ mod tests {
         let [on, off] = eo_render::sun_rule::DAYLIGHT_SWITCHES;
         assert!(pairs.contains(&(on.into(), off.into())) && !is_live("interior_daylight"));
         assert!(SHADER_OPTIONS.iter().any(|(key, _)| *key == "rt_gi"));
+        assert!(keys.contains(&"sun_cutout_shadows") && !is_live("sun_cutout_shadows"));
+        assert!(pairs.contains(&("--sun-cutout-shadows".into(), "--no-sun-cutout-shadows".into())));
         assert!(keys.contains(&"virtual_shadow_maps") && !is_live("virtual_shadow_maps"));
         assert!(pairs.contains(&("--virtual-shadow-maps".into(), "--no-virtual-shadow-maps".into())));
         assert!(SHADER_OPTIONS.iter().any(|(key, _)| *key == "virtual_shadow_maps"));

@@ -1,10 +1,10 @@
 //! `--local-shadow-updates` (off by default): a write drops only the virtual sun
 //! pages whose casters it can change. A page's static half draws the city's own
-//! vertices, indices, objects, groups and far-cell flags, by position alone
-//! (look_shadow_draw.wgsl `shadow_vs`); props, people, cars and plants are
+//! vertices, indices, objects, groups, far-cell flags and optional UV0 masks.
+//! Props, people, cars and plants are
 //! drawn into the posed half every frame.
 //!
-//! - A write of textures, prop records or other streamed bytes keeps the pages.
+//! - Only writes to active mask albedo layers can change static depth via texture data.
 //! - A rewrite of moved vertices (doors, lifts, gates, hands) drops the pages
 //!   under its old and new places; with the same places (a new colour) none.
 //!   The first rewrite of a range has no old place, so it drops all. A write

@@ -2427,6 +2427,12 @@ impl Renderer {
             cluster_views.as_ref().filter(|_| model_lods.is_none()),
             capture,
             light_samples::lamp_receivers::allocate(ctx),
+            if sf.sun_cutout_shadows && sf.uv0_maps && sf.park_aaa {
+                let ids = look::shadow_cutouts::layers(init.materials, init.kit_layers);
+                (!ids.is_empty()).then_some(look::shadow_cutouts::Maps {
+                    materials: &material_buf, albedo: &albedo_tex, sampler: &sampler, layers: ids,
+                })
+            } else { None },
         );
         if let Some(m) = &model_lods {
             look_gpu.attach_model_lods(d, &object_buf, &group_buf, m.clone());
@@ -3857,12 +3863,18 @@ impl Renderer {
         self.frame_upload_bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Streamed texture bytes: counted for probe deferral like any upload. They
-    /// cannot change a static sun page, whose casters are drawn by a vertex
-    /// stage that reads no texture (look_shadow_draw.wgsl, no fragment stage),
-    /// so with `--shadow-draw-bounds` the pages stay (lab toggle `shadow_texture_keep`).
+    /// Non-kit textures (e.g. impostors) cannot change static sun depth.
+    /// Masked kit layers use the targeted invalidation below.
     pub fn note_streamed_texture_bytes(&self, bytes: u64) {
-        if bytes != 0 { self.invalidate_for_texture(); }
+        self.note_texture_batch(bytes, false);
+    }
+
+    fn note_texture_batch(&self, bytes: u64, touched_mask: bool) {
+        if touched_mask {
+            self.shadow_write("alpha mask", true);
+        } else if bytes != 0 {
+            self.invalidate_for_texture();
+        }
         self.frame_upload_bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
@@ -4004,6 +4016,7 @@ impl Renderer {
                 self.shadow_write("vertex write", true);
             }
             upload::Target::Index => self.shadow_write("index write", true),
+            upload::Target::Texture { map: 0, layer, .. } if self.look.shadow_mask_write(layer) => self.shadow_write("alpha mask", true),
             upload::Target::Texture { .. } => self.invalidate_for_texture(),
             _ => {}
         }
@@ -4183,6 +4196,9 @@ impl Renderer {
                 self.texture_layers,
                 self.texture_res
             ));
+        }
+        if layers.clone().any(|layer| self.look.shadow_mask_write(layer as u32)) {
+            self.shadow_write("alpha mask", true);
         }
         for layer in layers {
             for (tex, chain) in self.kit_textures.iter().zip(kit.layers[layer].iter()) {
