@@ -1825,7 +1825,14 @@ def verify_motion(folder, against=None):
 LAMP_RECEIVERS = ("fog", "people", "hero_skin", "strands")
 
 
-def lamp_stages(row, lamp, person):
+def lamp_actor_match(stage, actor):
+    """Every visit must come from the actor index claimed in this submission."""
+    index = actor.get("agent_index")
+    lo, hi = stage.get("agent_index_min"), stage.get("agent_index_max")
+    return count(index) and index < 2**32 - 1 and count(lo) and count(hi) and lo == hi == index
+
+
+def lamp_stages(row, lamp, person, actor):
     """Authenticate proof-only counters from the same GPU copy as the DI taps."""
     samples = row["light_samples"]
     record = samples.get("lamp_receivers")
@@ -1858,6 +1865,11 @@ def lamp_stages(row, lamp, person):
                 and positive <= admitted and outside + blocked + admitted <= visits
                 and (feet or not visits) and (point or not (outside + blocked + admitted)),
                 f"Inconsistent {key} lamp measurements")
+        if key in ("hero_skin", "strands") and actor[key] and visits:
+            require(lamp_actor_match(obs, actor), f"Missing, mixed or wrong {key} actor index")
+        if not visits or key not in ("hero_skin", "strands"):
+            require(obs.get("agent_index_min") is None and obs.get("agent_index_max") is None,
+                    f"Unexpected {key} actor index")
         seen += outside + blocked + admitted
         if key == "fog" and admitted + blocked:
             fog = row["restir_receivers"]["fog"]
@@ -1932,11 +1944,13 @@ def lamp_comparison(frames):
         for point, rows in groups.items():
             def observed(r):
                 actor = r["actor"]
-                if lane in ("hero_skin", "strands") and not actor[lane]:
+                stage = r["stages"].get("receivers", {}).get(lane)
+                if lane in ("hero_skin", "strands") and (
+                        not actor[lane] or not stage or not lamp_actor_match(stage, actor)):
                     return None
                 if lane == "people" and actor["state"] != "ordinary":
                     return None
-                return r["stages"].get("receivers", {}).get(lane)
+                return stage
 
             hits = [observed(r) for r in rows]
             if all(h and h["positive"] and not h["outside"] and not h["blocked"] for h in hits):
@@ -2035,17 +2049,18 @@ def lamp_run(folder):
                 if ranks[0] in tap["ranks"] and current["surface"] == old["surface"]:
                     cells.append(dict(cell=current["cell"], sources=len(tap["ranks"]),
                                       raw_y=current["current"], baseline_y=old["current"]))
+        receiver_actor = lamp_actor(row, values.get(lamp_series.RECEIVER), run.get("asset_details"))
         captures.append(dict(step=i, action=action, frame=row["presented_frame"], serial=serial,
                              same_pose=same_pose, lamp=values.get(key), sampled_ranks=ranks,
                              same_surface_cells=cells,
-                             actor=lamp_actor(row, values.get(lamp_series.RECEIVER), run.get("asset_details")),
-                             stages=lamp_stages(row, values.get(key), values.get(lamp_series.RECEIVER))))
+                             actor=receiver_actor,
+                             stages=lamp_stages(row, values.get(key), values.get(lamp_series.RECEIVER), receiver_actor)))
     require(sorted(gaps) == run["gaps"], "Lamp evidence gaps differ")
     report = dict(commit=commits[0], asset=asset, camera=camera, frames=captures, gaps=sorted(gaps),
                   comparison=lamp_comparison(captures),
                   scope="Raw DI can include other lamps. Receiver counts cover shader evaluations near the staged "
-                        "feet before blending. A live claim and encoded draw establish an actor in this submission. "
-                        "A winning pixel, per-fragment mesh identity and physical door state remain unverified.")
+                        "feet before blending. Skin and strand comparisons require one matching agent index per draw. "
+                        "Fog and ordinary people remain spatial. Winning pixels and physical door state are unverified.")
     return LampRun(report, inputs, run, samples)
 
 

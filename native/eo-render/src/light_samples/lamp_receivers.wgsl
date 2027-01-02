@@ -20,6 +20,16 @@ fn lr_visit(world: vec3f) {
     if (lr_here) { atomicAdd(&lr_proof.counts[LR_BASE], 1u); }
 }
 
+// Agent zero is valid. Storing the inverted minimum lets both atomics
+// start from the same zero-filled buffer as the other stage counters.
+fn lr_actor(world: vec3f, agent: u32) {
+    lr_visit(world);
+    if (lr_here) {
+        atomicMax(&lr_proof.counts[LR_BASE + 6u], ~agent);
+        atomicMax(&lr_proof.counts[LR_BASE + 7u], agent);
+    }
+}
+
 fn lr_gate(ok: bool, owner: IvLightReceiver, kind: u32, position: vec3f, reach: f32) -> bool {
     lr_matched = false;
     if (lr_here && kind == 2u && reach > 0.

@@ -199,6 +199,7 @@ class Sweep(unittest.TestCase):
                         samples = row["rendering"]["lamp_series"]["samples"]
                         lanes = samples["lamp_receivers"]["receivers"]
                         lanes[lane], lanes["people"] = lanes["people"], lanes[lane]
+                        lanes[lane].update(agent_index_min=7, agent_index_max=7)
                         lanes["people"].update(visits=1, state="lamp_not_evaluated")
                 (folder / "lamp-sweep.json").write_text(json.dumps(data))
             with self.subTest(lane=lane):
@@ -211,8 +212,15 @@ class Sweep(unittest.TestCase):
                 for arm in records:
                     for frames in arm.values():
                         for row in frames:
-                            row["actor"] = dict(state="live", hero_skin=True, strands=lane == "strands")
+                            row["actor"] = dict(state="live", hero_skin=True, strands=lane == "strands", agent_index=7)
                 self.assertEqual(sweep.occlusion(*records), (lane, "translated"))
+                one = records[1]["01-translated"][-1]["stages"]["receivers"][lane]
+                one["agent_index_max"] = 11
+                self.assertEqual(sweep.occlusion(*records), (None, None))
+                one["agent_index_min"] = 11
+                self.assertEqual(sweep.occlusion(*records), (None, None))
+                del one["agent_index_min"]
+                self.assertEqual(sweep.occlusion(*records), (None, None))
 
     def test_live_actor_cannot_claim_nearby_ordinary_receivers(self):
         records = []

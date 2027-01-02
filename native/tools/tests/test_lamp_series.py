@@ -124,6 +124,11 @@ class PortalReceivers(unittest.TestCase):
             stages = dict(state="recorded", receivers={k: dict(sample if on else missing)
                           for k, on in (("people", not live), ("hero_skin", live),
                                         ("strands", live and groom), ("fog", fog))})
+            if live:
+                actor["agent_index"] = i + 17
+                for lane in ("hero_skin", "strands"):
+                    if actor[lane]:
+                        stages["receivers"][lane].update(agent_index_min=i + 17, agent_index_max=i + 17)
             frames.append(dict(step=i, actor=actor, same_pose=True, stages=stages,
                                lamp=dict(position=[int(blocked), 2, 3], candela=200)))
             rows.append(dict(restir_receivers=dict(fog=dict(active=fog,

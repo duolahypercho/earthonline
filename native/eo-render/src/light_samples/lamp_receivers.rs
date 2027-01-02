@@ -126,8 +126,16 @@ pub(crate) fn decode(bytes: &[u8], frame: u64) -> Result<Value> {
     let mut rows = json!({});
     let mut found = false;
     for (lane, row) in LANES.iter().zip(words[12..].chunks_exact(8)) {
-        let [visits, outside, blocked, shared, positive, bits, _, _] =
-            *<&[u32; 8]>::try_from(row).unwrap();
+        let [
+            visits,
+            outside,
+            blocked,
+            shared,
+            positive,
+            bits,
+            reverse_index,
+            max_index,
+        ] = *<&[u32; 8]>::try_from(row).unwrap();
         let peak = f32::from_bits(bits);
         let seen = u64::from(blocked) + u64::from(shared) + u64::from(outside);
         ensure!(
@@ -160,12 +168,26 @@ pub(crate) fn decode(bytes: &[u8], frame: u64) -> Result<Value> {
         };
         rows[*lane] = json!({"state":state, "visits":visits, "outside":outside, "blocked":blocked,
             "admitted":shared, "positive":positive, "peak_rgb":peak});
+        if matches!(*lane, "hero_skin" | "strands") && visits > 0 {
+            let min_index = !reverse_index;
+            ensure!(
+                min_index <= max_index && (min_index == max_index || visits > 1),
+                "missing or inconsistent {lane} actor identities"
+            );
+            rows[*lane]["agent_index_min"] = min_index.into();
+            rows[*lane]["agent_index_max"] = max_index.into();
+        } else {
+            ensure!(
+                reverse_index == 0 && max_index == 0,
+                "unexpected {lane} actor identities"
+            );
+        }
     }
     ensure!(found == slot.is_some(), "lamp slot and counters disagree");
     Ok(
         json!({"state":"recorded","frame":frame,"change":change,"source_slot":slot,
         "point_range":active.then_some(light),"feet":staged.then_some(feet),"receivers":rows,
-        "scope":"Actual evaluations within 0.75 m of the staged feet, up to 2.2 m high. Peak is the largest linear channel before blending. Spatial attribution cannot identify a winning pixel or mesh."}),
+        "scope":"Actual evaluations within 0.75 m of the staged feet, up to 2.2 m high. Peak is the largest linear channel before blending. Skin and strand ranges cover all visiting agent indices. Fog and ordinary people are spatial only. These counts do not identify winning pixels."}),
     )
 }
 
@@ -223,14 +245,23 @@ pub(crate) fn hero(src: String, enabled: bool, strands: bool) -> String {
     }
     let test = "iv_receives_lamp(hero_lamp_receiver, li.pos, is_int_tube)";
     let at = "let cl = hero_light_cluster(world);";
+    let actor = "lr_actor(world, h_instances[slot].mesh_slice.w);";
     let src = src.replace(GATHER, TRACK).replace(
         test,
         &format!("lr_gate({test}, hero_lamp_receiver, li.kind, li.pos, li.range)"),
     );
     if strands {
         let term = "li.color * e * collection_strand(t, v, l, color, r, specular, 1.0, 0.0)";
+        // The measured scalp is shared by the direct and stacked draws.
+        // Both use the compact owner carried by the current opacity map.
+        // Other strands carry their own slot into strand_shade.
+        let measured = "let lr_dom = h_strand_dom_u.params.z;
+            if (lr_dom >= 2. && lr_dom < 2. + f32(arrayLength(&h_instances))) {
+                lr_actor(world, h_instances[u32(lr_dom) - 2u].mesh_slice.w);
+            }";
         let src = src
-            .replace(at, &format!("lr_visit(world); {at}"))
+            .replace(at, &format!("{actor} {at}"))
+            .replacen(actor, measured, 1)
             .replace(term, &format!("lr_energy({term})"))
             .replace(
                 "acc = acc + rad * (bsdf_l + lamp_sheen);",
@@ -242,11 +273,7 @@ pub(crate) fn hero(src: String, enabled: bool, strands: bool) -> String {
         let term = "rad * local_irr * (s.albedo / HERO_PI) * dir_ao";
         let src = src
             .replace(at, &format!("lr_here = false; {at}"))
-            .replacen(
-                at,
-                &format!("if (s.is_skin) {{ lr_visit(world); }} {at}"),
-                1,
-            )
+            .replacen(at, &format!("if (s.is_skin) {{ {actor} }} {at}"), 1)
             .replace(term, &format!("lr_energy({term})"));
         add_probe(src, 2)
     }
@@ -278,6 +305,100 @@ mod tests {
                 crate::cache_visibility_test::validate(&fog(air, true));
             },
         );
+    }
+
+    #[test]
+    fn lamp_receivers_validate_the_stacked_scalp_path() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::people_hero::HeroPeopleFeatures;
+        with_shader_features(
+            ShaderFeatures {
+                interior_volumes: true,
+                ..ShaderFeatures::NONE
+            },
+            || {
+                let src = crate::people_strands::stacks_draw_source(HeroPeopleFeatures::ALL, 32_768);
+                assert_eq!(hero(src.clone(), false, true), src);
+                crate::cache_visibility_test::validate(&hero(src, true, true));
+            },
+        );
+    }
+
+    #[test]
+    fn lamp_receivers_require_actor_indices_only_for_visited_hero_lanes() {
+        let mut w = controls(1, None, Some([0.; 3]));
+        let read = |w: &[u32]| decode(bytemuck::cast_slice(w), 77);
+        let base = 12 + 2 * 8;
+        w[base] = 1;
+        assert!(read(&w).is_err(), "unidentified visit");
+        w[base + 6] = !0;
+        let row = read(&w).unwrap();
+        assert_eq!(row["receivers"]["hero_skin"]["agent_index_min"], 0);
+        assert_eq!(row["receivers"]["hero_skin"]["agent_index_max"], 0);
+        w[base + 7] = 4;
+        assert!(read(&w).is_err(), "one visit cannot have two owners");
+        w[base] = 2;
+        let row = read(&w).unwrap();
+        assert_eq!(row["receivers"]["hero_skin"]["agent_index_min"], 0);
+        assert_eq!(row["receivers"]["hero_skin"]["agent_index_max"], 4);
+        w[base] = 0;
+        assert!(
+            read(&w).is_err(),
+            "stale identity after the draw disappeared"
+        );
+    }
+
+    #[test]
+    fn lamp_receivers_gpu_preserve_skin_and_strand_agent_indices() {
+        // Different compact slots, primary indices and visibility. Use the
+        // actual proof shader specialization on both cluster call patterns.
+        let input = [[0u32, 0, 0, 17], [0, 0, 0, 4], [0, 0, 0, 93]];
+        let common = r#"
+struct IvLightReceiver { enabled: bool, room: i32 }
+struct TestInstance { mesh_slice: vec4u }
+@group(0) @binding(1) var<storage, read> h_instances: array<TestInstance>;
+struct TestDom { params: vec4f }
+var<private> h_strand_dom_u: TestDom;
+struct Skin { is_skin: bool }
+fn hero_light_cluster(world: vec3f) -> vec2u { return vec2u(0u); }
+fn first(world: vec3f, slot: u32) {
+    let s = Skin(true);
+    let cl = hero_light_cluster(world);
+}
+fn second(world: vec3f, slot: u32) {
+    let cl = hero_light_cluster(world);
+}
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x != 0u) { return; }
+    lr_proof.feet = vec4f(0., 0., 0., 1.);
+    lr_proof.change = vec2u(1u, 0u);
+    h_strand_dom_u.params.z = 3.;
+    first(vec3f(0., 1., 0.), 0u);
+    second(vec3f(0., 1., 0.), 0u);
+    first(vec3f(3., 1., 0.), 2u);
+    second(vec3f(3., 1., 0.), 2u);
+}
+"#;
+        for hair in [false, true] {
+            let src = hero(common.into(), true, hair).replace(
+                &format!("@group(1) @binding({DRAW_BINDING})"),
+                "@group(0) @binding(0)",
+            );
+            let Some(rows) = crate::metal_energy_tests::read_grid_with_input(
+                src,
+                6,
+                1,
+                Some((1, bytemuck::cast_slice(&input))),
+            ) else {
+                return;
+            };
+            let result = decode(&bytemuck::cast_slice(&rows)[..BYTES as usize], 1).unwrap();
+            let lane = &result["receivers"][if hair { "strands" } else { "hero_skin" }];
+            assert_eq!(lane["visits"], if hair { 2 } else { 1 });
+            assert_eq!(lane["agent_index_min"], if hair { 4 } else { 17 });
+            assert_eq!(lane["agent_index_max"], 17);
+        }
     }
 
     #[test]

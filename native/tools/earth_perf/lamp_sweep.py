@@ -267,7 +267,7 @@ def read(root, requested):
             shadow_active = shadow(data, on, vsm, gaps)
             row["change"] = data["change"]
             actor = light.lamp_actor(row, values[series.RECEIVER], run["asset_details"])
-            counters = light.lamp_stages(row, highlighted, values[series.RECEIVER])
+            counters = light.lamp_stages(row, highlighted, values[series.RECEIVER], actor)
             if actor["state"] == "ordinary":
                 lane = "people"
             else:
@@ -288,7 +288,7 @@ def read(root, requested):
             states.append(dict(sample=label, frame=last, serial=previous["serial"], dispatch=previous["dispatch"],
                                vsm_active=shadow_active, fallback=data["rendering"]["virtual_shadow_maps"]["fallback_reason"],
                                sampled=len(ranks), attempted=di["attempted"], capacity=di["capacity"],
-                               actor=actor["state"], receiver=lane,
+                               actor=actor["state"], agent_index=actor.get("agent_index"), receiver=lane,
                                response=counters.get("receivers", {}).get(lane)))
         stable = sequence(observations)
         if not stable:

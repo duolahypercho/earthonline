@@ -195,7 +195,7 @@ def first_evidence(row, sample, key, asset_details, prior, index, gaps):
     name = f"{index:02d}-{action}"
     lamp, person = values.get(key), values.get(RECEIVER)
     actor = light_receipts.lamp_actor(row, person, asset_details)
-    stages = light_receipts.lamp_stages(row, lamp, person)
+    stages = light_receipts.lamp_stages(row, lamp, person, actor)
     if stages["state"] != "recorded":
         gaps.add(name + "_receivers_" + stages["reason"])
     elif person:

@@ -1619,7 +1619,9 @@ class EditorLampReceipts(unittest.TestCase):
         stages = [dict(positive=2, blocked=0, outside=0, admitted=2),
                   dict(positive=0, blocked=1, outside=0, admitted=0)]
         frames = [dict(step=i, same_pose=True, actor=accepted, lamp=dict(position=[0,4,i], candela=1),
-                       stages=dict(receivers={lane: sample for lane in check.LAMP_RECEIVERS}))
+                       stages=dict(receivers={lane: dict(sample, agent_index_min=17, agent_index_max=17)
+                                              if lane in ("hero_skin", "strands") else sample
+                                              for lane in check.LAMP_RECEIVERS}))
                   for i, sample in enumerate(stages)]
         result = check.lamp_comparison(frames)
         self.assertTrue(result["hero_skin"]["positive_and_blocked"])
@@ -1628,6 +1630,34 @@ class EditorLampReceipts(unittest.TestCase):
         frames[1]["actor"] = resolve(draw=dict(draw, head_in_frustum=False))
         self.assertFalse(check.lamp_comparison(frames)["strands"]["positive_and_blocked"])
         self.assertFalse(check.lamp_comparison(frames)["hero_skin"]["positive_and_blocked"])
+
+    def test_lamp_hero_evaluations_require_one_current_actor_even_when_blocked(self):
+        from earth_perf import lamp_series
+        run = json.loads(self.path.read_bytes())
+        self.stage_record(run)
+        for index in (1, 2):
+            row = run["frames"][index]
+            lamp = row["values"]["light.light_1"]
+            person = row["values"][lamp_series.RECEIVER]
+            stages = row["light_samples"]["lamp_receivers"]["receivers"]
+            for lane in ("hero_skin", "strands"):
+                previous = stages[lane]
+                actor = dict(hero_skin=True, strands=True, agent_index=0)
+                for ids in ({}, dict(agent_index_min=0), dict(agent_index_min=0, agent_index_max=17),
+                            dict(agent_index_min=17, agent_index_max=17),
+                            dict(agent_index_min=False, agent_index_max=0)):
+                    stages[lane] = dict(stages["people"], **ids)
+                    with self.subTest(index=index, lane=lane, ids=ids), self.assertRaisesRegex(
+                            ValueError, "actor index"):
+                        check.lamp_stages(row, lamp, person, actor)
+                stages[lane] = dict(stages["people"], agent_index_min=0, agent_index_max=0)
+                got = check.lamp_stages(row, lamp, person, actor)
+                self.assertEqual(got["receivers"][lane]["state"], "positive" if index == 1 else "blocked")
+                # A separate nearby actor remains spatial evidence when this lane has fallen back.
+                stages[lane]["agent_index_max"] = 17
+                fallback = dict(hero_skin=False, strands=False)
+                self.assertEqual(check.lamp_stages(row, lamp, person, fallback)["state"], "recorded")
+                stages[lane] = previous
 
     def test_blocked_and_positive_are_per_receiver_with_no_promotion_of_missing_strands(self):
         replace(self.path, self.stage_record)
