@@ -1,8 +1,8 @@
 """Read native --light-check, --editor-check, --region-crossing and --pt-frames Lumen receipts.
 
-From native: python3 -m tools.earth_perf.lumen_receipts REPORT [--require P-L15]
+From native run python3 -m tools.earth_perf.lumen_receipts REPORT
 REPORT is a directory or one of its NAME.json / NAME.lumen.json receipts.
-For paired contact pixels use CONTACT_CLIPS --against DISABLED_CLIPS.
+For paired contact pixels use CONTACT_CLIPS --against DISABLED_CLIPS --require P-L15.
 For multiview cards use CARD_MASKS --against CARD_FIRST --require P-L07.
 For ReSTIR use GATHER --against SCREEN_PROBES --require P-L12.
 For native field refinement use FIELD --against LEGACY_CACHE --require P-L13.
@@ -1082,9 +1082,18 @@ def clip_grid(folder, meta):
     check(record["path"] == "capture/light-grid.json", "Unexpected clip light grid")
     path = folder / record["path"]
     data = path.read_bytes()
-    check(digest(data) == record["sha256"] and json.loads(data) == CLIP_LIGHT_GRID,
-          "Changed clip light grid")
-    return CLIP_LIGHT_GRID
+    grid = CLIP_LIGHT_GRID
+    if "contact_source" in record:
+        from .contact_pixels import corner_grid
+        source = record["contact_source"]
+        check(meta.get("lumen_clip_evidence") is True and source["path"] == "capture/contact-source.json",
+              "Unexpected contact source")
+        raw = (folder / source["path"]).read_bytes()
+        check(digest(raw) == source["sha256"], "Changed contact source")
+        size, grid = corner_grid(raw)
+        check(size == source["size"], "Changed contact extent")
+    check(digest(data) == record["sha256"] and json.loads(data) == grid, "Changed clip light grid")
+    return grid
 
 
 def check_grid(uv, grid):
@@ -1130,6 +1139,9 @@ def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity
         skip = (contact_identity is not None and out["contact_display"]["gap"] == "unaligned_or_missing_gi"
                 or gi_identity is not None and (sample.get("gi_route") or {}).get("status") == "unaligned_extent")
         out["taps"] = clip_taps(sample) if out["state"] == "recorded" and not skip else []
+        if contact_identity and contact_identity.get("source") and not out["contact_display"]["gap"]:
+            gather_support(row, out, False)
+            contact_pixels.bind_taps(out, sample, contact_identity["source"])
         if gi_identity is not None:
             switch = gi_identity["switch"]
             out["gi_draw"] = gi_draw(row, out, switch, flags[switch], series[-1] if series else None)
@@ -1188,8 +1200,7 @@ def clip_report(folder, against):
             from . import contact_pixels
             enabled = flags["gi-contact"]
             on, off = (folder, against) if enabled else (against, folder)
-            contact_pixels.inputs(on, off)
-            contact_identity = {}
+            contact_identity = dict(source=contact_pixels.inputs(on, off))
     observations = []
     scrolling = {}
     grid = common[2]
@@ -1209,7 +1220,8 @@ def clip_report(folder, against):
                 result["gi_pair"] = gi_pair(series, reference, result, flags[changes[0]], changes[0])
             if contact_identity is not None:
                 current, disabled = (series, reference) if enabled else (reference, series)
-                result["contact_pixels"] = contact_pixels.compare(on, off, current, disabled)
+                result["contact_pixels"] = contact_pixels.compare(
+                    on, off, current, disabled, contact_identity["source"])
             result["reference_scrolls"] = radiance_scroll(reference)
             result["reflection_filter"] = reflection_receipts.compare(series, reference, changes[0])
             if changes[0] in radiosity_receipts.CONTROLS:
@@ -1442,7 +1454,7 @@ def main(argv=None):
     parser.add_argument("--earlier", type=Path, nargs=2, metavar=("LOW", "MID"),
                         help="Earlier fixed reference windows for the same path, with --against")
     parser.add_argument("--require", choices=TASKS, action="append", default=[],
-                        help="Require each draw. P-L07, P-L12 and P-L13 need their matched clip pair, P-L18 paired closed slabs "
+                        help="Require each draw. P-L07, P-L12, P-L13 and P-L15 need their matched clip pair, P-L18 paired closed slabs "
                              "and P-L08 class coverage across paired poses")
     args = parser.parse_args(argv)
     try:
@@ -1454,10 +1466,18 @@ def main(argv=None):
         if "P-L18" in required and (not report["observations"] or any(
                 "glass_control" not in p for p in report["observations"])):
             return 1
-        if "P-L15" in required and report.get("mode") == "clip":
-            if any(row["switch"] == "gi-contact" and row["contact_pixels"]["state"] != "observed"
-                   for row in report["comparison"]):
+        if "P-L15" in required:
+            pairs = report.get("comparison")
+            if report.get("mode") != "clip" or not pairs or any(
+                    row["switch"] != "gi-contact" or row["contact_pixels"]["state"] != "observed"
+                    or not row["contact_pixels"]["sampled"]
+                    or row["contact_pixels"]["measured_frames"] != row["contact_pixels"]["frames"]
+                    for row in pairs):
                 return 1
+            # The disabled arm has no correction of its own, even when supplied first.
+            required.remove("P-L15")
+            if not required:
+                return 0
         for task, field in (("P-L07", "multiview_pair"), ("P-L08", "surface_classes"),
                             ("P-L12", "gather_pair"), ("P-L13", "radiance_pair")):
             if task in required:

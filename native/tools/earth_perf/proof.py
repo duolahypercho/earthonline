@@ -828,9 +828,23 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             raise ValueError("--clip-light-grid needs a diagnostic play-look clip with --light-samples")
         points = report / "capture" / "light-grid.json"
         points.parent.mkdir(exist_ok=True)
-        release.save_json(points, CLIP_LIGHT_GRID)
+        grid = CLIP_LIGHT_GRID
+        contact_source = None
+        if clip_light_grid and clip_light_grid is not True:
+            from .contact_pixels import corner_grid
+            if args.count("--gi-contact") + args.count("--no-gi-contact") != 1:
+                raise ValueError("A contact grid needs one explicit GI contact switch")
+            original = Path(clip_light_grid).read_bytes()
+            size, grid = corner_grid(original)
+            source = points.with_name("contact-source.json")
+            source.write_bytes(original)
+            contact_source = dict(path=str(source.relative_to(report)), sha256=hashlib.sha256(original).hexdigest(),
+                                  size=size)
+        release.save_json(points, grid)
         grid_hash = hashlib.sha256(points.read_bytes()).hexdigest()
         inputs["clip_light_grid"] = dict(path=str(points.relative_to(report)), sha256=grid_hash)
+        if contact_source:
+            inputs["clip_light_grid"]["contact_source"] = contact_source
     if light_check or light_reference:
         if task != "--shots" or light_check and light_reference:
             raise ValueError("Select one fixed lighting mode with --shots")
@@ -863,6 +877,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             raise ValueError("Recorded camera plan changed during proof")
         if "clip_light_grid" in inputs and hashlib.sha256(points.read_bytes()).hexdigest() != grid_hash:
             raise ValueError("Recorded light grid changed during proof")
+        if "contact_source" in inputs.get("clip_light_grid", {}) and source.read_bytes() != original:
+            raise ValueError("Recorded contact source changed during proof")
         if "layer" in inputs and hashlib.sha256(layer.read_bytes()).hexdigest() != layer_hash:
             raise ValueError("Recorded settings layer changed during proof")
 
@@ -1001,8 +1017,9 @@ def run(argv):
                           help="capture the same fixed frame count with --no-restir-di and linear scene light")
     lighting.add_argument("--light-check", action="store_true",
                         help="verify fixed play-look --shots with --restir-di --light-samples --scene-light-capture")
-    parser.add_argument("--clip-light-grid", action="store_true",
-                        help="sample 32 fixed screen positions in a diagnostic lighting clip")
+    parser.add_argument("--clip-light-grid", nargs="?", const=True, default=False, type=Path,
+                        metavar="CONTACT_REPORT", help="sample 32 fixed clip positions or pin up to 32 "
+                        "corrected corners from a prior Lumen clip report on both contact controls")
     parser.add_argument("--against", help="base bench arguments, for example '--bench --no-fog'")
     parser.add_argument("--base-root", type=Path, help="optional clean worktree for the base")
     parser.add_argument("args", nargs=argparse.REMAINDER)

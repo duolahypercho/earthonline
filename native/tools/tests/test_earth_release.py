@@ -632,6 +632,44 @@ class Release(unittest.TestCase):
                 proof.execute(self.home, wrapper, self.repo, self.root / f"bad-grid-{i}", invalid,
                               clip_light_grid=True)
 
+    def test_clip_light_grid_freezes_prior_contact_pixels_and_keeps_the_most_frequent(self):
+        from earth_perf import lumen_receipts
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        route = self.root / "route.json"
+        route.write_text("[]")
+        args = ["--clip", str(route), "--play-look", "--devlogs", "--scene-light-capture", "--light-samples"]
+        prior = self.root / "prior.json"
+        def frame(x):
+            sample = dict(pixel=[x, 2], normal=[0, 1, 0], bent_normal=[.6, .8, 0], residual=.4,
+                          relative_luma_loss=.2, blocker_normals=[[1, 0, 0], [0, 0, 1]],
+                          before_luma=5., after_luma=4.)
+            corners = dict(schema="eo-gi-contact-corners/1", corrected=1, bent=1, already_covered=0,
+                           bent_and_darkened=1, sample=sample)
+            c = dict(corrected=1, bent=1, already_covered=0, darkened=1, corners=corners)
+            return dict(view=dict(size=[100, 10]), tasks={"P-L15": dict(state="measured", counters=c)})
+        prior.write_text(json.dumps(dict(mode="clip", observations=[frame(i*2) for i in range(33)] + [frame(64)])))
+        for switch in ("--gi-contact", "--no-gi-contact"):
+            folder = self.root / switch
+            with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                    patch.object(subprocess, "call", return_value=0) as launch:
+                self.assertEqual(proof.execute(self.home, wrapper, self.repo, folder, args+[switch],
+                                               clip_light_grid=prior), 0)
+            meta = json.loads((folder / "inputs.json").read_text())
+            points = lumen_receipts.clip_grid(folder, meta)
+            self.assertEqual(json.loads(Path(launch.call_args.kwargs["env"]["EO_LIGHT_SAMPLES"]).read_bytes()), points)
+            self.assertEqual(points, [[.64, .2]] + [[i*2/100, .2] for i in range(31)])
+            saved = folder / meta["clip_light_grid"]["contact_source"]["path"]
+            self.assertEqual(saved.read_bytes(), prior.read_bytes())
+        with self.assertRaisesRegex(ValueError, "explicit GI contact"):
+            proof.execute(self.home, wrapper, self.repo, self.root / "no-switch", args, clip_light_grid=prior)
+        prior.write_text(json.dumps(dict(mode="clip", observations=[frame(7)])))
+        with self.assertRaisesRegex(ValueError, "source pixel"):
+            proof.execute(self.home, wrapper, self.repo, self.root / "odd", args + ["--gi-contact"],
+                          clip_light_grid=prior)
+
     def test_native_lamp_series_requires_a_private_fresh_history_choice_and_a_pinned_grid(self):
         from contextlib import nullcontext
         from earth_perf import lumen_receipts, task_feed

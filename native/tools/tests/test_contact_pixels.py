@@ -17,6 +17,7 @@ else:
     from test_light_receipts import clip_fixture, save
     from test_lumen_receipts import adaptive_clip, observation, mutate
 from earth_perf import lumen_receipts as lumen
+from earth_perf.light_receipts import digest
 
 
 def fixture(root, enabled):
@@ -163,10 +164,107 @@ class ContactPixels(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 self.compare()
 
+    def pin_receiver(self):
+        corner = self.doc["frames"][0]["lumen_evidence"]["surface_cache"]["counters"]["gi_contact"]
+        prior = dict(mode="clip", observations=[dict(view=dict(size=[12, 8]), tasks={
+            "P-L15": dict(state="measured", counters=corner)})])
+        for root, doc in ((self.on, self.doc), (self.off, self.control)):
+            source = root / "capture/contact-source.json"
+            save(source, prior)
+            grid = root / "capture/light-grid.json"
+            uv = [[.5, .25]]
+            save(grid, uv)
+            meta = lumen.read(root / "inputs.json")
+            meta["clip_light_grid"] = dict(path="capture/light-grid.json", sha256=digest(grid.read_bytes()),
+                contact_source=dict(path="capture/contact-source.json", sha256=digest(source.read_bytes()),
+                                    size=[12, 8]))
+            save(root / "inputs.json", meta)
+            for row in doc["frames"]:
+                light = row["light_samples"]
+                light["uv"] = uv
+                for k, layer in light["layers"].items():
+                    tap = layer["patches"][0]
+                    tap["pixel"] = [3, 1] if k.startswith("gi_") else [6, 2]
+                    if k == "normal":
+                        tap["rgba"] = [.5, 1., .5, 1.]
+                    if k == "gi_depth":
+                        tap["rgba"] = [7., 1., 1., 1.]
+                        layer["format"] = "Rgba32Float"
+                    if k == "display":
+                        with Image.open(root / row["file"]) as image:
+                            rgb = image.getpixel((6, 2))[:3]
+                        tap["rgba"] = [((x/255+.055)/1.055)**2.4 if x > 10 else x/255/12.92 for x in rgb] + [1.]
+                light["gi_route"]["patches"] = [dict(raster_pixel=[6, 2], half_pixel=[3, 1],
+                    trace_pixel=[6, 2], gather="screen_probes", owns_pixel=True, ownership_mask=1,
+                    donor_key=1, filtered_rgb=[1., .5, .2])]
+            save(root / "road.json", doc)
+
+    def test_pinned_contacts_compare_only_matching_gather_receivers(self):
+        self.pin_receiver()
+        report = self.compare()
+        self.assertEqual(report["state"], "observed")
+        self.assertEqual(report["matched_receiver_taps"], 2)
+        self.assertEqual(report["samples"][2]["gather_receiver"]["gap"], "outside_pinned_grid")
+        self.assertEqual(report["composite_ownership"], "unmeasured")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(lumen.main([str(self.off), "--against", str(self.on), "--require", "P-L15"]), 0)
+        for field in ("depth", "donor", "ownership", "normal"):
+            changed = deepcopy(self.control)
+            for row in changed["frames"]:
+                samples = row["light_samples"]
+                depth = samples["layers"]["gi_depth"]["patches"][0]["rgba"]
+                patch = samples["gi_route"]["patches"][0]
+                if field == "depth":
+                    depth[0] += 1
+                elif field == "donor":
+                    depth[2] = patch["donor_key"] = 2
+                elif field == "ownership":
+                    depth[3] = patch["ownership_mask"] = 0
+                    patch["owns_pixel"] = False
+                else:
+                    samples["layers"]["normal"]["patches"][0]["rgba"][0] = 1.
+            save(self.off / "road.json", changed)
+            with self.subTest(field=field):
+                result = self.compare()
+                self.assertIn("no_matching_receiver_tap", result["gaps"])
+                self.assertEqual(result["matched_receiver_taps"], 0)
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(lumen.main([str(self.on), "--against", str(self.off), "--require", "P-L15"]), 1)
+
+    def test_pinned_grid_checks_the_source_and_actual_trace_pixel(self):
+        self.pin_receiver()
+        self.doc["frames"][0]["light_samples"]["gi_route"]["patches"][0]["trace_pixel"] = [2, 4]
+        save(self.on / "road.json", self.doc)
+        with self.assertRaisesRegex(ValueError, "trace pixel"):
+            self.compare()
+        (self.on / "capture/contact-source.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "Changed contact source"):
+            self.compare()
+
+    def test_unsupported_composite_claims_cannot_be_promoted(self):
+        row = self.doc["frames"][0]
+        row["lumen_evidence"]["surface_cache"]["counters"]["gi_contact"]["corners"]["sample"]["composite_owned"] = True
+        save(self.on / "road.json", self.doc)
+        with self.assertRaisesRegex(ValueError, "Unsupported GI corner"):
+            self.compare()
+
+    def test_other_clip_pairs_cannot_satisfy_contact(self):
+        for root, doc, switch in ((self.on, self.doc, "--probe-aim-rays"),
+                                  (self.off, self.control, "--no-probe-aim-rays")):
+            meta = lumen.read(root / "inputs.json")
+            meta["args"][-1] = switch
+            doc["command_line"][-3] = switch
+            save(root / "inputs.json", meta)
+            save(root / "road.json", doc)
+        self.assertEqual(lumen.verify(self.on, self.off)["comparison"][0]["switch"], "probe-aim-rays")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(lumen.main([str(self.on), "--against", str(self.off), "--require", "P-L15"]), 1)
+
     def test_require_contact_does_not_promote_unstamped_pairs(self):
         args = [str(self.on), "--against", str(self.off), "--require", "P-L15"]
         with redirect_stdout(io.StringIO()):
             self.assertEqual(lumen.main(args), 0)
+            self.assertEqual(lumen.main([str(self.on), "--require", "P-L15"]), 1)
             del self.control["frames"][0]["light_samples"]["gi_route"]["contact"]
             save(self.off / "road.json", self.control)
             self.assertEqual(lumen.main(args), 1)

@@ -1222,7 +1222,8 @@ class LumenReceipts(unittest.TestCase):
             (directory / "inputs.json").write_text(json.dumps(dict(editor_check=True, commits={"run": "a"*40})))
             path = directory / "04-light.lumen.json"
             path.write_text(json.dumps(editor(observation())))
-            self.assertEqual(verify.main([str(path), "--require", "P-L15"]), 0)
+            self.assertEqual(verify.main([str(path)]), 0)
+            self.assertEqual(verify.main([str(path), "--require", "P-L15"]), 1)
             self.assertEqual(verify.main([d, "--require", "P-L04"]), 1)
             path.write_text(json.dumps(editor(dict(state="unavailable", reason="no surface cache or gi", revision=23))))
             self.assertEqual(verify.main([d]), 1)

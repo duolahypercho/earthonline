@@ -6,12 +6,43 @@ probes miss. The disabled control has no correction selector of its own.
 """
 from collections import Counter
 from io import BytesIO
+import json
 import math
 from statistics import fmean
 
 from . import sun_reuse
-from .light_receipts import count, digest, flag, require
+from .light_receipts import address, count, digest, flag, require
 from .radiosity_receipts import luma
+
+
+def corner_grid(data):
+    """Select repeat observations first, with ties in capture order. Only locations carry over."""
+    from .lumen_receipts import corner_contact
+    hits = Counter()
+    size = None
+    try:
+        report = json.loads(data)
+        require(report["mode"] == "clip", "Expected a prior Lumen clip report")
+        for frame in report["observations"]:
+            task = frame["tasks"]["P-L15"]
+            c = task["counters"]
+            if task["state"] != "measured" or not corner_contact(c):
+                continue
+            dims = frame["view"]["size"]
+            require(len(dims) == 2 and all(count(d) and 0 < d <= 65536 for d in dims)
+                    and (size is None or dims == size), "Inconsistent contact source extent")
+            size = dims
+            point = tuple(c["corners"]["sample"]["pixel"])
+            require(trace_pixel(point, size), "Invalid contact source pixel")
+            hits[point] += 1
+    except (KeyError, TypeError, IndexError, AttributeError) as exc:
+        raise ValueError("Incomplete contact source report") from exc
+    require(hits, "No corrected GI corners in source clip")
+    return size, [[x / size[0], y / size[1]] for (x, y), _ in hits.most_common(32)]
+
+
+def trace_pixel(point, size):
+    return all(p % 2 == 0 and p // 2 < max(1, lim // 2) for p, lim in zip(point, size))
 
 
 def inputs(on, off):
@@ -22,9 +53,12 @@ def inputs(on, off):
         require(sum(args.count(x) for x in switches) == 1 and flag(args, "gi-contact") is enabled,
                 "Expected one explicit GI contact control")
         require(not any(spec.get("hud") for spec in specs), "HUD overlay can replace the sampled pixels")
-        return specs, vsm, build, [x for x in args if x not in switches], settings
+        grid = json.loads((root / "inputs.json").read_bytes()).get("clip_light_grid", {})
+        return specs, vsm, build, [x for x in args if x not in switches], settings, grid
 
-    require(plan(on, True) == plan(off, False), "Another input changed with GI contact")
+    current = plan(on, True)
+    require(current == plan(off, False), "Another input changed with GI contact")
+    return current[-1].get("contact_source")
 
 
 def attach(out, row, requested, sha):
@@ -61,6 +95,8 @@ def attach(out, row, requested, sha):
         proof["gap"] = "missing_contact_stamp" if route.get("status") == "recorded" else "unaligned_or_missing_gi"
         return
     probes = out["probes"]
+    require(set(stamp) == {"scene_frame", "gi_trace", "gi_frame", "submitted_frames", "active",
+                           "room_shade_made", "light_field"}, "Unsupported GI contact stamp")
     require(all(count(stamp[k]) for k in ("scene_frame", "gi_trace", "gi_frame", "submitted_frames"))
             and stamp["scene_frame"] == out["scene_frame"] > 0
             and stamp["gi_trace"] == out["gi_trace"] > 0
@@ -97,6 +133,38 @@ def attach(out, row, requested, sha):
                     and len(point) == 2 and all(count(p) and p < limit for p, limit in zip(point, size))
                     and len(tap["rgba"]) == 4, "Misaligned display tap")
             proof["display_checks"].append((point, display_codes(tap["rgba"][:3], proof["format"])))
+
+
+def bind_taps(out, samples, source):
+    """Join validated gather support to the full-rate receiver, before the composite."""
+    size = out["view"]["size"]
+    require(size == source["size"], "Contact clip extent differs from the pinned grid")
+    for i, tap in enumerate(out["taps"]):
+        patch = samples["gi_route"]["patches"][i]
+        require(tap["pixel"] == address(samples["uv"][i], size) == patch["trace_pixel"]
+                and trace_pixel(tap["pixel"], size), "Contact tap misses its trace pixel")
+        if tap.get("probe_owned"):
+            tap["donor_key"] = patch["donor_key"]
+
+
+def receiver(a, b, sample):
+    pixel = sample["pixel"]
+    for x, y in zip(a["taps"], b["taps"]):
+        if x["pixel"] != pixel or y["pixel"] != pixel:
+            continue
+        if not (x.get("probe_owned") and y.get("probe_owned")):
+            return dict(gap="missing_gather_support")
+        if any(x[k] != y[k] for k in ("normal", "depth", "roughness", "donor_key")):
+            return dict(gap="different_receiver_or_stencil")
+        normal = [2*v-1 for v in x["normal"][:3]]
+        length = math.hypot(*normal)
+        # The gather normalizes the G-buffer before packing the corner into snorm8.
+        require(length > 0 and x["normal"][3] >= .25 and all(
+            abs(v/length - n) <= .5/127 + 1e-6 for v, n in zip(normal, sample["normal"])),
+            "Corner disagrees with its tapped normal")
+        return dict(gap=None, depth=x["depth"], donor_key=x["donor_key"], roughness=x["roughness"],
+                    filtered_luma_on=x["gi"], filtered_luma_off=y["gi"])
+    return dict(gap="outside_pinned_grid")
 
 
 def display_codes(rgb, fmt):
@@ -146,7 +214,7 @@ def display(root, entry, pixel):
                 local_contrast8=fmean(neighbors)-luma(rgb) if neighbors else None)
 
 
-def compare(on, off, series, reference):
+def compare(on, off, series, reference, source=None):
     """Use the enabled draw's exact packed location on both sides, in either CLI order."""
     gaps, rows = Counter(), []
     no_corner = 0
@@ -177,7 +245,10 @@ def compare(on, off, series, reference):
             continue
         require(a["tasks"]["P-L15"]["state"] == "measured", "Unmeasured GI correction")
         pixel = sample["pixel"]
-        require(all(p % 2 == 0 and p // 2 < max(1, lim // 2) for p, lim in zip(pixel, a["view"]["size"])),
+        require(set(sample) == {"pixel", "normal", "bent_normal", "blocker_normals", "residual",
+                                "relative_luma_loss", "before_luma", "after_luma"},
+                "Unsupported GI corner evidence")
+        require(trace_pixel(pixel, a["view"]["size"]),
                 "GI correction outside the traced half-rate footprint")
         enabled, disabled = display(on, a, pixel), display(off, b, pixel)
         difference = enabled["luma8"] - disabled["luma8"]
@@ -189,16 +260,22 @@ def compare(on, off, series, reference):
                          bend_deg=math.degrees(math.acos(max(-1., min(1., cosine)))),
                          enabled=enabled, disabled=disabled, delta_luma8=difference,
                          delta_local_contrast8=u-v if u is not None and v is not None else None))
+        if source:
+            rows[-1]["gather_receiver"] = receiver(a, b, sample)
+    matched = sum(r["gather_receiver"]["gap"] is None for r in rows) if source else None
     if not rows:
         gaps["no_matched_corner"] += 1
+    if source and not matched:
+        gaps["no_matching_receiver_tap"] += 1
     return dict(state="partial" if gaps else "observed", gaps=dict(gaps), frames=len(series),
+                measured_frames=sum(a["tasks"]["P-L15"]["state"] == "measured" for a in series),
+                contact_source=source, matched_receiver_taps=matched, composite_ownership="unmeasured",
                 no_selected_corner=no_corner, sampled=len(rows),
                 darker=sum(r["delta_luma8"] < 0 for r in rows),
                 lighter=sum(r["delta_luma8"] > 0 for r in rows),
                 unchanged=sum(r["delta_luma8"] == 0 for r in rows), samples=rows,
                 scope="Sampled two-wall corrections precede filtering. Display differences are enabled minus "
                       "disabled at its full-resolution coordinate. Local contrast is adjacent mean minus "
-                      "center in PNG luma codes. For these samples, light-field GI excludes screen AO on "
-                      "the traced branch and "
-                      "neither arm made a room factor. History, compositing and post can mix other light. "
-                      "This does not identify the final surface, isolate irradiance or judge image quality.")
+                      "center in PNG luma codes. Neither arm made a room factor. Matched taps establish "
+                      "half-rate probe support before upsampling. Composite acceptance, final surface "
+                      "identity and the number of AO applications remain unmeasured.")
