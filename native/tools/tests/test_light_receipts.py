@@ -612,6 +612,54 @@ class LightingReceipts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check.verify(self.on, self.off)
 
+    def test_edge_receipts_preserve_filtered_ownership_and_allow_trailing_odd_pixels(self):
+        empty = dict(state="no_pixels", pixels=0, no_response=0, dark_footprint=0, rejected_taps=0,
+                     accepted_dark=0, positive=0, nearest_accepted=0, sample=None,
+                     edge_recovered=0, edge_recovered_lit=0, edge_recovered_sample=None)
+        edge = dict(pixel=[4, 4], linear_rgb=[1, .5, 0])
+        opaque = dict(empty, state="rejected_taps", pixels=2, dark_footprint=1, rejected_taps=1,
+                      edge_recovered=2, edge_recovered_lit=1, edge_recovered_sample=edge)
+        classes = dict(opaque=opaque, props=empty, vehicles=empty, people=empty)
+        record = dict(state="measured", scene_frame=21, size=[5, 5], tagged=True, classes=classes,
+                      vehicle_slots=1, eligible_lights=1, glass_excluded=0, no_primary=23)
+        routes = dict(active=True, vehicle_slots=1, eligible_diffuse_routes=dict(stochastic=15))
+
+        def read(data):
+            return check.receiver_contributions(dict(receiver_contributions=data), routes,
+                                                dict(eligible=data["eligible_lights"]), 21, [5, 5])
+
+        result = read(record)["classes"]["opaque"]
+        self.assertEqual(result["positive"], 0)
+        self.assertEqual(result["edge_recovered_sample"], edge)
+        self.assertEqual(result["pixels"], 2)
+        legacy = {k: v for k, v in empty.items() if not k.startswith("edge_")}
+        unavailable = dict(state="unavailable", reason="no_class_channel")
+        untagged = dict(record, tagged=False, classes=dict(unclassified_opaque=opaque, people=empty,
+                                                          props=unavailable, vehicles=unavailable))
+        self.assertEqual(read(untagged), untagged)
+        dark = dict(opaque, state="no_eligible_lights", edge_recovered_lit=0, edge_recovered_sample=None)
+        no_sources = dict(record, classes=dict(classes, opaque=dark), eligible_lights=0)
+        self.assertEqual(read(no_sources), no_sources)
+        for change in (dict(edge_recovered=3), dict(edge_recovered=True), dict(edge_recovered_lit=3),
+                       dict(edge_recovered_lit=0), dict(edge_recovered_sample=None),
+                       dict(edge_recovered_sample=dict(edge, pixel=[2, 2])),
+                       dict(edge_recovered_sample=dict(edge, pixel=[1, 5])),
+                       dict(edge_recovered_sample=dict(edge, linear_rgb=[0, 0, 0])),
+                       dict(edge_recovered_sample=dict(edge, linear_rgb=[0, math.nan, 0]))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                read(dict(record, classes=dict(classes, opaque=dict(opaque, **change))))
+        oversized = dict(opaque, pixels=22, rejected_taps=21, edge_recovered=22)
+        filtered = dict(empty, state="positive", pixels=1, positive=1, sample=edge)
+        for bad in (dict(record, classes=dict(classes, props=legacy)),
+                    dict(record, classes=dict(classes, opaque=oversized), no_primary=3),
+                    dict(record, classes=dict(classes, people=filtered), no_primary=22),
+                    dict(record, classes=dict(classes, people=opaque), no_primary=21),
+                    dict(record, classes=dict(classes, opaque=dict(opaque, state="positive"))),
+                    dict(no_sources, classes=dict(classes, opaque=dict(opaque, state="no_eligible_lights"))),
+                    dict(untagged, classes=dict(untagged["classes"], props=dict(unavailable, edge_recovered=1)))):
+            with self.assertRaises(ValueError):
+                read(bad)
+
     def test_unavailable_vsm_does_not_claim_zero_misses(self):
         def edit(row):
             fallback = dict(active=False, fallback_reason="atlas_too_small")

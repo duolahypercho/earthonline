@@ -515,6 +515,15 @@ def inputs(path, di, routes, size, uv, frame, check):
     return final, source_probes(di, data, base, frame, points)
 
 
+def positive_receiver_pixel(sample, size, supported, key):
+    pixel = sample.get("pixel") if isinstance(sample, dict) else None
+    require(supported and isinstance(pixel, list) and len(pixel) == 2
+            and all(count(p) and p < d for p, d in zip(pixel, size))
+            and xyz(sample.get("linear_rgb")) and min(sample["linear_rgb"]) >= 0
+            and max(sample["linear_rgb"]) > 0, f"invalid positive DI sample for {key}")
+    return tuple(pixel)
+
+
 def receiver_contributions(di, routes, actual, frame, size, samples=None):
     """Saved-frame DI observations are separate from the earlier pre-filter probes."""
     if not routes["active"]:
@@ -535,11 +544,19 @@ def receiver_contributions(di, routes, actual, frame, size, samples=None):
     opaque = "opaque" if record["tagged"] else "unclassified_opaque"
     require(set(classes) == {opaque, "props", "vehicles", "people"}, "unknown DI receiver class")
     bins = ("no_response", "dark_footprint", "rejected_taps", "accepted_dark", "positive")
+    # Historical shots have no edge fields. New shots report them together
+    # for each measured class, as subsets of rejected half-grid footprints.
+    edge_fields = {"edge_recovered", "edge_recovered_lit", "edge_recovered_sample"}
+    has_edges = any(edge_fields.intersection(row) for row in classes.values())
+    half = [max(1, n//2) for n in size]
+    recovered = 0
+    filtered_pixels, edge_pixels = set(), set()
     for index, key in enumerate((opaque, "props", "vehicles", "people")):
         row = classes[key]
         if not record["tagged"] and key in ("props", "vehicles"):
             require(row["state"] == "unavailable" and row["reason"] == "no_class_channel"
-                    and "pixels" not in row, "unsupported receiver class counted")
+                    and "pixels" not in row and not edge_fields.intersection(row),
+                    "unsupported receiver class counted")
             continue
         routed = bool(routes["eligible_diffuse_routes"]["stochastic"] & (1 << index))
         n = row["pixels"]
@@ -548,15 +565,27 @@ def receiver_contributions(di, routes, actual, frame, size, samples=None):
                 and row["nearest_accepted"] <= row["accepted_dark"] + row["positive"],
                 f"invalid receiver counts for {key}")
         total += n
+        supported = actual["eligible"] and (key != "vehicles" or record["vehicle_slots"])
         sample = row["sample"]
         if row["positive"]:
-            require(actual["eligible"] and (key != "vehicles" or record["vehicle_slots"])
-                    and isinstance(sample, dict) and len(sample["pixel"]) == 2
-                    and all(count(p) and p < d for p, d in zip(sample["pixel"], size))
-                    and xyz(sample["linear_rgb"]) and min(sample["linear_rgb"]) >= 0
-                    and max(sample["linear_rgb"]) > 0, f"invalid positive DI sample for {key}")
+            filtered_pixels.add(positive_receiver_pixel(sample, size, supported, key))
         else:
             require(sample is None, f"unexpected DI sample for {key}")
+        if has_edges:
+            require(edge_fields.issubset(row), f"incomplete edge coverage for {key}")
+            edges, lit = row["edge_recovered"], row["edge_recovered_lit"]
+            require(count(edges) and count(lit)
+                    and lit <= edges <= row["dark_footprint"] + row["rejected_taps"],
+                    f"invalid edge coverage for {key}")
+            recovered += edges
+            sample = row["edge_recovered_sample"]
+            if lit:
+                pixel = positive_receiver_pixel(sample, size, supported, key)
+                require(pixel not in edge_pixels and any(p % 2 or p//2 >= h for p, h in zip(pixel, half)),
+                        f"shared or anchored edge sample for {key}")
+                edge_pixels.add(pixel)
+            else:
+                require(sample is None, f"unexpected edge sample for {key}")
         if not routed:
             state = "no_vehicle_slots" if key == "vehicles" and not record["vehicle_slots"] else "no_receiver_list"
         elif not n:
@@ -569,6 +598,8 @@ def receiver_contributions(di, routes, actual, frame, size, samples=None):
             state = next(k for k in reversed(bins) if row[k])
         require(row["state"] == state, f"wrong DI receiver state for {key}")
     require(total == size[0]*size[1], "incomplete DI composite coverage")
+    require(recovered <= total - half[0]*half[1] and not edge_pixels.intersection(filtered_pixels),
+            "edge recovery overlaps filtered coverage")
     if "samples" in record:
         composite_probes(record, di["half_xy"], samples)
     return record
