@@ -613,10 +613,9 @@ fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
     // The nearest fallback shares this footprint. Fetch it once, even on
     // lit pixels. A debug view still needs coverage for dark surfaces.
     let taps = rc_di_taps(p, hd);
-    // di:proof rc_positive_tap = rc_di_has_light(taps);
-    if (!rc_debug() && !rc_di_has_light(taps)) {
-        return rc_value(vec4f(0.), 0.);
-    }
+    // Black is a valid shadow. Only the surface tests can reject the footprint.
+    let positive_tap = rc_di_has_light(taps);
+    // di:proof rc_positive_tap = positive_tap;
     var best_score = 1e30;
     var any_fb = false;
     for (var k = 0; k < 4; k++) {
@@ -656,6 +655,9 @@ fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
         let bw = (select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1) + 1e-4) * nw * zw;
         s = s + taps[k] * bw;
         wsum = wsum + bw;
+        if (!positive_tap && wsum > 1e-6 && !rc_debug()) {
+            return rc_value(vec4f(0.), 1.);
+        }
     }
     if (wsum <= 1e-6) {
         if (any_fb) {
@@ -1210,25 +1212,45 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     if (sample_di && !debug_view) {
         sample_di = rc_view.restir.y != 0.;
     }
+    var edge_gain = vec3f(0.);
     if (sample_di) {
         let rdi_s = rc_upsample_restir(p, vd, n_up);
-        // di:proof if (rc_counts.mode != 0u && rdi_s.w <= 0.) { rc_count_di(p, d, gn, textureLoad(rc_gb_b, p, 0), false, vec3f(0.), vec3f(0.), vec3f(0.)); }
+        let gb_rdi = textureLoad(rc_gb_b, p, 0);
+        // `gb_rdi.rgb` carries `albedo / PI * diffuse_share * s.ao * rg_keep`.
+        // Keep the stored texel for the proof. Decode compact RGB before
+        // multiplication so Metal applies the factor of three only to B.
+        let gb_rdi_rgb = select(gb_rdi.rgb, gb_rdi.rgb * (1.0 / 3.0), rc_view.restir.x > 1.5);
+        let ao_rdi = rc_multi_bounce(mix(gb_rdi.a, 1.0, 0.35));
+        let gain_rdi = gb_rdi_rgb * ao_rdi * rc_view.restir.y;
         if (rdi_s.w > 0.0) {
-            let gb_rdi = textureLoad(rc_gb_b, p, 0);
-            // `gb_rdi.rgb` carries `albedo / PI * diffuse_share * s.ao * rg_keep`
-            // (scaled by 3.0 when compact `Rgba8Unorm` G-buffer is active: `rc_view.restir.x > 1.5`).
-            // Both proof outcomes identify the stored texel. Only physical gain decodes it.
-            // Select the decoded surface before combining it with the light.
-            // Selecting a scalar scale let Metal associate the compact decode
-            // with a different operand when the proof also consumed the gain.
-            let gb_rdi_rgb = select(gb_rdi.rgb, gb_rdi.rgb * (1.0 / 3.0), rc_view.restir.x > 1.5);
-            let ao_rdi = rc_multi_bounce(mix(gb_rdi.a, 1.0, 0.35));
-            let gain_rdi = gb_rdi_rgb * ao_rdi * rc_view.restir.y;
             let incident_rdi = max(rdi_s.v.rgb, vec3f(0.));
             let direct_rgb = incident_rdi * gain_rdi;
             add = add + direct_rgb;
             // di:proof if (rc_counts.mode != 0u) { rc_count_di(p, d, gn, gb_rdi, true, direct_rgb, incident_rdi, gain_rdi); }
-            any_term = true;
+            // A matched shadow owns the sample but needs no additive colour write.
+            any_term = any_term || debug_view || any(incident_rdi > vec3f(0.));
+        } else {
+            edge_gain = gain_rdi;
+            // di:proof if (rc_counts.mode != 0u) { rc_count_di(p, d, gn, gb_rdi, false, vec3f(0.), vec3f(0.), vec3f(0.)); }
+        }
+    }
+// sf:end
+// sf:RESTIR_DI&!PT_RESTIR_DI+
+    // Only an unsupported receiver may read its own fresh visibility result.
+    // The top-left half grid belongs to the filter. In an odd viewport the
+    // final even column or row has no anchor and uses the adjacent spare slot.
+    if (any(edge_gain > vec3f(0.)) && d > 0. && vd > 0.) {
+        let fd = vec2i(rc_view.size.zw);
+        let hd = vec2i(rc_view.size.xy);
+        let slot = p / 2 + (p % vec2i(2)) * ((fd + 1) / 2);
+        if (any(slot >= hd) && all(textureDimensions(rc_restir_di) >= vec2u(fd))) {
+            let edge = textureLoad(rc_restir_di, slot, 0);
+            if (edge.a == 1.) {
+                let recovered = max(edge.rgb, vec3f(0.)) * edge_gain;
+                add = add + recovered;
+                any_term = any_term || debug_view || any(recovered > vec3f(0.));
+                // di:proof if (rc_counts.mode != 0u) { rc_count_edge(p, recovered); }
+            }
         }
     }
 // sf:end

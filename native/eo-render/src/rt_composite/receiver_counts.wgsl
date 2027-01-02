@@ -16,6 +16,8 @@ struct RcCounters {
     // Per-probe winning depth, packed normal and diffuse response for the
     // matching clustered still. No independent texture lookup.
     surfaces: array<atomic<u32>, 192>,
+    // Per class: supported edge, lit edge, and one lit pixel plus RGB.
+    edges: array<atomic<u32>, 24>,
 }
 @group(0) @binding(21) var<storage, read_write> rc_counts: RcCounters;
 fn rc_probe_pixel(i: u32) -> vec2i {
@@ -41,6 +43,7 @@ fn rc_contact_add(p: vec2i, ao: f32, fade: f32, support: f32) {
 
 var<private> rc_positive_tap: bool;
 var<private> rc_nearest_di: bool;
+var<private> rc_di_class: u32;
 
 fn rc_primary_class(alpha: f32, key: vec4f) -> u32 {
     if (alpha < 0.5) { return 3u; } // packed person
@@ -101,6 +104,7 @@ fn rc_count_di(p: vec2i, depth: f32, gn: vec4f, response: vec4f, accepted: bool,
     var key = vec4f(0.);
     if (rc_counts.mode == 2u) { key = textureLoad(rc_gb_k, p, 0); }
     let index = rc_primary_class(gn.a, key);
+    rc_di_class = index;
     let base = 10u * index;
     var bucket = 0u;
     if (any(response.rgb > vec3f(0.))) {
@@ -120,5 +124,19 @@ fn rc_count_di(p: vec2i, depth: f32, gn: vec4f, response: vec4f, accepted: bool,
         atomicStore(&rc_counts.rows[base + 6u], bitcast<u32>(contribution.r));
         atomicStore(&rc_counts.rows[base + 7u], bitcast<u32>(contribution.g));
         atomicStore(&rc_counts.rows[base + 8u], bitcast<u32>(contribution.b));
+    }
+}
+
+// Subset of rejected footprints. Never attribute these fresh samples to
+// an accepted half-grid tap or include them in the filtered energy sum.
+fn rc_count_edge(p: vec2i, contribution: vec3f) {
+    let base = 6u * rc_di_class;
+    atomicAdd(&rc_counts.edges[base], 1u);
+    if (!any(contribution > vec3f(0.))) { return; }
+    if (atomicAdd(&rc_counts.edges[base + 1u], 1u) == 0u) {
+        atomicStore(&rc_counts.edges[base + 2u], u32(p.y) * u32(rc_view.size.z) + u32(p.x));
+        for (var j = 0u; j < 3u; j++) {
+            atomicStore(&rc_counts.edges[base + 3u + j], bitcast<u32>(contribution[j]));
+        }
     }
 }

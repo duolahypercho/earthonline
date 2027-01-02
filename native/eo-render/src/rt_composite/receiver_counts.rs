@@ -1,6 +1,8 @@
 //! Fixed-shot direct light and diagnostic clip GI use the same receiver slots
 //! on separate draws. No target, pass or readback in ordinary play.
 pub(crate) mod contact;
+#[cfg(test)]
+mod edge;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -12,7 +14,8 @@ const SCALE: f64 = (1u32 << 24) as f64;
 const INPUT: usize = SUMS + 4 * 2;
 pub(crate) const SAMPLES: usize = INPUT + 65;
 const SURFACES: usize = SAMPLES + 32 * 11;
-pub(crate) const BYTES: u64 = (SURFACES + 32 * 6) as u64 * 4;
+const EDGES: usize = SURFACES + 32 * 6;
+pub(crate) const BYTES: u64 = (EDGES + 4 * 6) as u64 * 4;
 
 // K carries traced direct sun. These secondary receivers shade the sun
 // forward, leaving K zero. The only shading read clamps K.a to [0,1] and
@@ -193,6 +196,8 @@ pub(crate) fn report(
     let tagged = words[0] == 2;
     let pixels = u64::from(size[0]) * u64::from(size[1]);
     let mut classified = u64::from(words[3]);
+    let half = size.map(|n| (n / 2).max(1));
+    let mut recovered = 0u64;
     let mut classes = json!({});
     let cd_per_unit = crate::scene_light::SceneLight::cd_per_unit();
     ensure!(words[45] == 0, "nonfinite or overflowing DI light sum, mask {}", words[45]);
@@ -209,6 +214,28 @@ pub(crate) fn report(
         total += sum;
         let observed = r[..5].iter().copied().map(u64::from).sum::<u64>();
         classified += observed;
+        let edge = &words[EDGES + 6 * index..][..6];
+        ensure!(
+            edge[1] <= edge[0] && u64::from(edge[0]) <= u64::from(r[1]) + u64::from(r[2]),
+            "DI edge recovery outside rejected footprint for {name}"
+        );
+        recovered += u64::from(edge[0]);
+        let edge_sample = if edge[1] > 0 {
+            let pixel = [edge[2] % size[0], edge[2] / size[0]];
+            let rgb = [edge[3], edge[4], edge[5]].map(f32::from_bits);
+            ensure!(
+                eligible != 0
+                    && u64::from(edge[2]) < pixels
+                    && pixel.iter().zip(half).any(|(&p, h)| p % 2 != 0 || p / 2 >= h)
+                    && rgb.iter().all(|v| v.is_finite() && *v >= 0.)
+                    && rgb.iter().any(|v| *v > 0.),
+                "DI edge recovery sample for {name}"
+            );
+            json!({"pixel":pixel, "linear_rgb":rgb})
+        } else {
+            ensure!(edge[2..].iter().all(|&v| v == 0), "stale DI edge sample for {name}");
+            Value::Null
+        };
         let route = &routes[name];
         if !tagged && matches!(name, "props" | "vehicles") {
             ensure!(observed == 0, "DI tag without K");
@@ -264,11 +291,16 @@ pub(crate) fn report(
             "state":state, "pixels":observed, "no_response":r[0], "dark_footprint":r[1],
             "rejected_taps":r[2], "accepted_dark":r[3], "positive":r[4], "nearest_accepted":r[9],
             "sample":sample,
+            "edge_recovered":edge[0], "edge_recovered_lit":edge[1], "edge_recovered_sample":edge_sample,
             "linear_y_sum":sum,
             "frame_mean_y_cd_m2":sum * cd_per_unit / pixels as f64,
             "positive_mean_y_cd_m2":(r[4] > 0).then(|| sum * cd_per_unit / f64::from(r[4])),
         });
     }
+    ensure!(
+        recovered <= pixels - u64::from(half[0]) * u64::from(half[1]),
+        "DI edge recoveries exceed the non-anchor pixel count"
+    );
     ensure!(
         classified + u64::from(words[44]) == pixels,
         "DI composite pixel count"
@@ -280,7 +312,7 @@ pub(crate) fn report(
         "samples":probe_values(&words, size)?,
         "frame_mean_y_cd_m2":total * cd_per_unit / pixels as f64,
         "cd_per_unit":cd_per_unit, "linear_y_step":1. / SCALE,
-        "scope":"Final DI diffuse addend before blending and display. Frame mean uses all pixels at the scene PFM scale, including the night lamp multiplier. Nearest is a subset of accepted pixels. Glass is excluded. Does not establish per-light visibility, motion, hair, fog or reflection energy."
+        "scope":"Filtered DI diffuse before blending. Nearest is a subset of accepted pixels. Fresh edge recoveries are a subset of rejected footprints, excluded from filtered light sums. Frame mean uses all pixels at the scene PFM scale, including the night lamp multiplier. Glass is excluded. Does not establish per-light visibility, motion, hair, fog or reflection energy."
     }))
 }
 
