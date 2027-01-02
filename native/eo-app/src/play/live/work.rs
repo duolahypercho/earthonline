@@ -90,6 +90,23 @@ fn timestamp(row: &Value) -> String {
 }
 
 impl Work {
+    // Older publishers capped a single file while still advertising the
+    // full journal total. A shorter indexed page is normal, including the
+    // last one. Inspect only the metadata already loaded by the reader.
+    fn partial_feed(&self) -> Option<(u64, u64)> {
+        let loaded = self.snapshot["tasks"].as_array()?.len() as u64;
+        let total = self.snapshot["total"].as_u64()?;
+        if loaded >= total {
+            return None;
+        }
+        let size = self.snapshot["page_size"].as_u64().unwrap_or(0);
+        let page = self.snapshot["page"].as_u64().unwrap_or(0);
+        let indexed = self.snapshot["task_pages"].as_object()
+            .is_some_and(|index| index.len() as u64 == total);
+        let expected = total.saturating_sub(page.saturating_mul(size)).min(size);
+        (!indexed || expected == 0 || loaded != expected).then_some((loaded, total))
+    }
+
     pub(super) fn warning(&self) -> Option<String> {
         let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default().as_secs_f64();
@@ -97,8 +114,12 @@ impl Work {
             Some(format!("Task feed unavailable · {e}"))
         } else if self.snapshot.is_null() {
             Some("Waiting for task feed".into())
+        } else if stale(&self.snapshot, now) {
+            Some("Task feed stale · showing saved activity".into())
         } else {
-            stale(&self.snapshot, now).then(|| "Task feed stale · showing saved activity".into())
+            self.partial_feed().map(|(loaded, total)| {
+                format!("Partial · {loaded}/{total} tasks · Restart task service")
+            })
         }
     }
 
@@ -177,6 +198,11 @@ impl Work {
             .as_secs_f64();
         if self.error.is_some() || stale(&self.snapshot, now) {
             return "Assignments unavailable".into();
+        }
+        if self.partial_feed().is_some()
+            || (self.has_pages() && !self.snapshot["assignments"].is_object())
+        {
+            return "Assignments incomplete".into();
         }
         let worker = format!("mcp-{actor}");
         let current: Vec<_> = if let Some(all) = self.snapshot["assignments"].as_object() {
@@ -275,7 +301,7 @@ impl Work {
                         count("waiting"),
                         count("available"),
                         rows.len(),
-                        self.snapshot["total"]
+                        self.snapshot["total"].as_u64().unwrap_or(rows.len() as u64)
                     ),
                 ),
             );
@@ -399,6 +425,7 @@ fn engine_dock_follows_selected_tasks_across_pages_and_rejects_mixed_updates() {
     let mut work = Work { snapshot: load(&head, 0, None).unwrap(), ..Default::default() };
     let rows = work.rows(false);
     assert_eq!(rows[0].value, "1 / 2");
+    assert!(work.warning().is_none());
     work.select(3, rows.len());
     work.present_tasks(true);
     assert_eq!(work.selected.as_deref(), Some("B"));
@@ -418,10 +445,13 @@ fn engine_dock_follows_selected_tasks_across_pages_and_rejects_mixed_updates() {
     assert!(!work.accepts_pointer(), "old click would select a different task");
     let rows = work.rows(false);
     assert_eq!(rows[0].value, "2 / 2");
+    assert!(work.warning().is_none());
     assert_eq!(rows[1].value, "1 active");
     assert!(rows[work.selected_row(rows.len()).unwrap()].label.starts_with("B "));
     assert_eq!(work.latest_seq(), 93);
     assert_eq!(work.assignments("ada"), "Current tasks · A");
+    work.snapshot.as_object_mut().unwrap().remove("assignments");
+    assert_eq!(work.assignments("ada"), "Assignments incomplete");
     work.turn(1);
     assert_eq!(work.requested, 0);
     assert!(work.selected.is_none());
@@ -430,6 +460,47 @@ fn engine_dock_follows_selected_tasks_across_pages_and_rejects_mixed_updates() {
     work.present_tasks(false);
     assert_eq!(work.requested, 0);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn engine_dock_warns_on_partial_legacy_feeds_without_losing_the_loaded_rows() {
+    let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let tasks: Vec<_> = (0..512).map(|i| json!({"id":format!("T{i}"),"state":"ready"})).collect();
+    let mut data = json!({"version":1,"time":now.as_secs_f64(),"total":588,"tasks":tasks,"activity":[]});
+    data["tasks"][0] = json!({"id":"T0","state":"active","actor":"mcp-ada"});
+    let head = std::env::temp_dir().join(format!("eo-task-legacy-{}.json", now.as_nanos()));
+    std::fs::write(&head, data.to_string()).unwrap();
+    let snapshot = load(&head, 2, None).unwrap();
+    std::fs::remove_file(head).unwrap();
+    let mut work = Work { snapshot, ..Default::default() };
+    assert!(!work.has_pages());
+    let warning = work.warning().unwrap();
+    assert!(warning.contains("Partial") && warning.contains("512/588") && warning.contains("Restart"));
+    assert_eq!(work.assignments("ada"), "Assignments incomplete");
+    assert_eq!(work.assignments("bea"), "Assignments incomplete");
+    let rows = work.rows(false);
+    assert_eq!(rows.len(), 513); // Existing summary and tasks only.
+    work.select(512, rows.len());
+    assert_eq!(work.selected.as_deref(), Some("T511"));
+    work.snapshot["assignments"] = json!({"mcp-ada":["T0"]});
+    assert_eq!(work.assignments("ada"), "Assignments incomplete");
+
+    work.snapshot["time"] = json!(0);
+    assert!(work.warning().unwrap().contains("stale"));
+    assert_eq!(work.assignments("ada"), "Assignments unavailable");
+    work.error = Some("disconnected".into());
+    assert!(work.warning().unwrap().contains("unavailable"));
+
+    // A complete legacy file needs neither a page index nor an assignment map.
+    work.error = None;
+    work.snapshot["time"] = json!(now.as_secs_f64());
+    work.snapshot["total"] = json!(512);
+    work.snapshot.as_object_mut().unwrap().remove("assignments");
+    assert!(work.warning().is_none());
+    assert_eq!(work.assignments("ada"), "Current tasks · T0");
+    work.snapshot.as_object_mut().unwrap().remove("total");
+    assert!(work.warning().is_none());
+    assert!(work.rows(false)[0].note.as_ref().unwrap().contains("512 of 512"));
 }
 
 #[test]
