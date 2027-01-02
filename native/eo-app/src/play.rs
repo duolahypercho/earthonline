@@ -1613,7 +1613,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--steer-slew" | "--no-steer-slew" => crate::agents::STEER_SLEW.store(s == "--steer-slew", std::sync::atomic::Ordering::Relaxed),
             // (`--no-motion-interp`: the newest whole step, as before) the movers at the display time (agents.rs `AGENT_INTERP`, `PLAYER_INTERP`)
             "--motion-interp" | "--no-motion-interp" | "--agent-interp" | "--no-agent-interp" | "--player-interp" | "--no-player-interp" => crate::agents::set_motion_interp(s),
-            "--no-occlusion" => a.perf.occlusion = false,           // occlusion
+            "--occlusion" | "--no-occlusion" => a.perf.occlusion = s == "--occlusion",
             "--no-view-detail" => a.perf.view_detail.enabled = false,
             "--agent-density" => a.agent_density = val()?.parse::<u32>()?.clamp(1, 64),
             // read by main's `groundscale_flags`.

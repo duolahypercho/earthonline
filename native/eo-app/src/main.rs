@@ -2142,7 +2142,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
                 a.perf.one_cascade = Some(c);
             }
             // occlusion / hitch
-            "--no-occlusion" => a.perf.occlusion = false,
+            "--occlusion" | "--no-occlusion" => a.perf.occlusion = s == "--occlusion",
             "--occlusion-check" => a.perf.occlusion_check = true,
             "--no-thread-priority" => a.perf.thread_priority = false,
             "--no-settle-pace" => a.perf.settle_pace = false,
@@ -2613,7 +2613,7 @@ Display, world, capture, streaming & hardware:\n\
   --no-rt-near-streets --no-street-asphalt-4k --no-street-sharp --no-street-bank-pbr --no-street-near-zone --no-smooth-carriageway\n\
   --ground-scale F --height-scale F --people-scale F --vehicle-scale F --low-camera|--default-camera\n\
   --no-models --no-kit --no-streets --no-props --no-agents --no-landmarks --no-water --no-farshore --no-sky --no-shadows --stable-car-shadows|--no-stable-car-shadows --virtual-shadow-maps|--no-virtual-shadow-maps --vsm-compact-receivers|--no-vsm-compact-receivers --no-audio --audio-null\n\
-  --no-occlusion --occlusion-check --no-view-detail --no-upload-ring --no-submit-pacing --no-thread-priority --no-indirect-count --no-count-emulation --bounded-draws|--no-bounded-draws\n\
+  --occlusion|--no-occlusion --occlusion-check --no-view-detail --no-upload-ring --no-submit-pacing --no-thread-priority --no-indirect-count --no-count-emulation --bounded-draws|--no-bounded-draws\n\
   --play --metahuman-actor [DIR] --metahuman-crowd [DIR] --resident-seed N"
                 );
                 std::process::exit(0);
@@ -6495,6 +6495,29 @@ mod tests {
         }
         for name in eo_render::water::UNDERWATER_FX_OPT_IN {
             assert!(super::parse_args_from(&[name.to_string(), "--play-look".into()]).is_ok(), "{name} with the play look");
+        }
+    }
+
+    #[test]
+    fn occlusion_defaults_on_and_the_last_switch_wins_in_clips_and_play() {
+        let cases: &[(&[&str], bool)] = &[
+            (&[], true),
+            (&["--occlusion"], true),
+            (&["--no-occlusion"], false),
+            (&["--no-occlusion", "--occlusion"], true),
+            (&["--occlusion", "--no-occlusion"], false),
+        ];
+        let modes: &[&[&str]] = &[&[], &["--clip", "views.json", "--play-look"], &["--play"]];
+        for &mode in modes {
+            for &(flags, expected) in cases {
+                let raw: Vec<String> = mode.iter().chain(flags).map(|s| s.to_string()).collect();
+                let args = match mode.first() {
+                    Some(&"--play") => crate::play::parse_play_for_test(&raw),
+                    _ => super::parse_args_from(&raw),
+                }.unwrap_or_else(|e| panic!("{raw:?}: {e:#}"));
+                assert_eq!(args.perf.occlusion, expected, "{raw:?}");
+                assert!(!args.perf.occlusion_check, "{raw:?}");
+            }
         }
     }
 
