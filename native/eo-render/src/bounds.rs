@@ -488,7 +488,7 @@ mod tests {
         b.now = Some(prior);
         let mut enc = d.create_command_encoder(&Default::default());
         b.feedback.stamp(q, 2);
-        assert!(b.feedback.record(&mut enc, 2, &[], (prior, None)));
+        assert!(b.feedback.record(&mut enc, 2, &[], (prior, None, None)));
         b.park();
         b.park();
         assert!(b.now.is_none() && b.probe_faces.is_none() && b.probe_asked.is_none());
@@ -498,11 +498,11 @@ mod tests {
         q.submit([enc.finish()]);
         let mut enc = d.create_command_encoder(&Default::default());
         b.feedback.stamp(q, 3);
-        assert!(b.feedback.record(&mut enc, 3, &[], (crate::FrameBounds { frame: 3, ..prior }, None)));
+        assert!(b.feedback.record(&mut enc, 3, &[], (crate::FrameBounds { frame: 3, ..prior }, None, None)));
         q.submit([enc.finish()]);
         d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let mut delivered = Vec::new();
-        b.feedback.collect(|(m, _)| m.frame, |(m, _), _| delivered.push(m.frame));
+        b.feedback.collect(|(m, ..)| m.frame, |(m, ..), _| delivered.push(m.frame));
         assert_eq!(delivered, [3]);
     }
 
