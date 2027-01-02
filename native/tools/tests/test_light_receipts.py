@@ -354,6 +354,141 @@ class LightingReceipts(unittest.TestCase):
         replace(self.path, lambda s: s["taa"]["restir_inputs"].update(receiver_contributions=active))
         replace(self.off / "shop.json", lambda s: s["light_samples"].update(clustered_receivers=off))
 
+    def install_energy_pair(self):
+        self.install_clustered_pair()
+        sha = check.digest(bytes(64))
+
+        def reference(shot):
+            shot["direct_lighting"]["sky_frame"]["eligible_payload_sha256"] = sha
+            for tap in shot["light_samples"]["clustered_receivers"]["samples"]:
+                tap.update(terms=1, diffuse_rgb=[4, 0, 0], contribution_rgb=[2, 0, 0])
+
+        path = self.off / "shop.json"
+        replace(path, reference)
+        retained = json.loads(path.read_bytes())["light_samples"]["clustered_receivers"]
+        retained["role"] = "retained"
+        for tap in retained["samples"]:
+            tap.update(state="accepted_dark", diffuse_rgb=[0]*3, contribution_rgb=[0]*3)
+
+        def active(shot):
+            shot["direct_lighting"]["sky_frame"]["eligible_payload_sha256"] = sha
+            di = shot["taa"]["restir_inputs"]
+            di["final_list"]["eligible_payload_sha256"] = sha
+            di.update(shadow_history=False, clustered_receivers=retained)
+            lamp = dict(raw_slot=0, position=[0]*3, kind=0, unshadowed_rgb=[1, 2, 3], centre_visible=True)
+            taps = [dict(half_xy=p, full_xy=[2*x for x in p], state="measured", evaluated_slots=1,
+                         world=[1, 0, 2], normal=[0, 1, 0], sources=[lamp], unshadowed_rgb=[1, 2, 3],
+                         centre_visible_rgb=[1, 2, 3], prefilter_rgba=[1, 2, 3, 1], filtered_rgba=[2, 1, 0, 1])
+                    for p in di["half_xy"]]
+            di["source_probes"] = dict(state="measured", scene_frame=144, roster_slots=1,
+                                       samples=taps, prefilter="shaded_rgb")
+        replace(self.path, active)
+
+    def test_combined_direct_energy_observes_transferred_terms_and_separates_earlier_stages(self):
+        self.install_energy_pair()
+        for left, right in ((self.on, self.off), (self.off, self.on)):
+            result = check.verify(left, right)["poses"][1]["combined_energy"]
+            self.assertEqual((result["state"], result["matched"], result["lit_both"]), ("equal", 4, 4))
+            self.assertEqual(result["ownership"], "single")
+            first = result["samples"][0]
+            self.assertEqual(first["combined_rgb"], [2, 0, 0])
+            self.assertEqual(first["retained_terms"], 1)
+            self.assertFalse(first["overlap"])
+            self.assertEqual(first["projected"]["centre_visible_combined_rgb"], [1, 0, 0])
+            self.assertEqual(first["projected"]["prefilter_minus_clustered_rgb"], [-1, 0, 0])
+            self.assertEqual(first["projected"]["filtered_minus_clustered_rgb"], [0, 0, 0])
+
+    def test_combined_direct_energy_tracks_the_actual_split_path(self):
+        self.install_energy_pair()
+        controls = ["--restir-ordered-proposals", "--restir-final-visibility",
+                    "--restir-split-direct", "--lamp-pick-fresh"]
+        def enable(shot):
+            shot["command_line"][1:1] = controls
+        for root in (self.on, self.off):
+            for pose in ("street", "shop"):
+                replace(root / (pose + ".json"), enable)
+        for i, pose in enumerate(("street", "shop")):
+            binary = self.on / (pose + ".restir.bin")
+            old = binary.read_bytes()
+            new = b"".join(old[n*276:(n+1)*276] + bytes(4) for n in range(72)) + bytes(8*4*32)
+            binary.write_bytes(new)
+            fields = dict(schema="restir-shot-v4", sha256=check.digest(new))
+            replace(self.on / "light-check.json", lambda report: report[i].update(fields))
+
+            def split(shot):
+                shot["direct_lighting"]["routes"].update(path="split_direct", ordered=True, fresh_pick=True,
+                    final_visibility=True, history_validation="fresh_only")
+                shot["taa"]["restir_inputs"].update(**fields, bytes=len(new), ordered_proposals=True,
+                                                    final_visibility=True, split_direct=True)
+            replace(self.on / (pose + ".json"), split)
+        result = check.verify(self.on, self.off)["poses"][1]["combined_energy"]
+        self.assertEqual((result["state"], result["path"]), ("equal", "split_direct"))
+
+    def test_residual_forward_diffuse_is_a_duplicate_even_if_total_matches(self):
+        self.install_energy_pair()
+        for gain in (.5, 0.):
+            def overlap(shot):
+                di = shot["taa"]["restir_inputs"]
+                di["clustered_receivers"]["samples"][1].update(
+                    state="accepted_lit" if gain else "accepted_dark", gain=gain,
+                    diffuse_rgb=[2, 0, 0], contribution_rgb=[2*gain, 0, 0])
+                value = [2-2*gain, 0, 0]
+                di["receiver_contributions"]["samples"][1].update(upsampled_rgb=value, contribution_rgb=value)
+            replace(self.path, overlap)
+            result = check.verify(self.on, self.off)
+            pose = result["poses"][1]["combined_energy"]
+            self.assertEqual(pose["state"], "overlap")
+            self.assertEqual(pose["samples"][1]["combined_minus_clustered_rgb"], [0]*3)
+            self.assertIn("shop: overlap", result["gaps"])
+
+    def test_combined_energy_rejects_cancelling_differences_and_unmeasured_receivers(self):
+        self.install_energy_pair()
+        original = self.path.read_bytes()
+
+        def change(shot):
+            taps = shot["taa"]["restir_inputs"]["receiver_contributions"]["samples"]
+            for i, v in enumerate((0, 4)):
+                taps[i].update(state="accepted_dark" if i == 0 else "accepted_lit",
+                               upsampled_rgb=[v, 0, 0], contribution_rgb=[v, 0, 0])
+            shot["taa"]["restir_inputs"]["receiver_contributions"]["classes"]["opaque"].update(
+                positive=3, accepted_dark=1, sample=dict(pixel=[4, 8], linear_rgb=[4, 0, 0]))
+        replace(self.path, change)
+        result = check.verify(self.on, self.off)["poses"][1]["combined_energy"]
+        self.assertEqual(result["state"], "different")
+        self.assertEqual(result["ownership"], "single")
+        self.assertEqual([t["combined_minus_clustered_rgb"][0] for t in result["samples"]], [-2, 2, 0, 0])
+        for edit in (lambda t: t.update(depth=.1), lambda t: t.update(terms=0, state="no_supported_term"),
+                     lambda t: t.update(terms=2), lambda t: t.update(normal_rgb10=5)):
+            self.path.write_bytes(original)
+            replace(self.path, lambda s: edit(s["taa"]["restir_inputs"]["clustered_receivers"]["samples"][1]))
+            with self.subTest(edit=edit):
+                self.assertEqual(check.verify(self.on, self.off)["poses"][1]["combined_energy"]["state"], "incomplete")
+
+    def test_missing_or_cross_arm_retained_observation_cannot_establish_combined_energy(self):
+        self.install_energy_pair()
+        original = self.path.read_bytes()
+        for edit in (lambda r: r.pop("role"), lambda r: r.update(role="reference"),
+                     lambda r: r.update(scene_frame=71), lambda r: r.update(size=[9, 10])):
+            self.path.write_bytes(original)
+            replace(self.path, lambda s: edit(s["taa"]["restir_inputs"]["clustered_receivers"]))
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                check.verify(self.on, self.off)
+        for key in ("clustered_receivers", "source_probes"):
+            self.path.write_bytes(original)
+            replace(self.path, lambda s: s["taa"]["restir_inputs"].pop(key))
+            pose = check.verify(self.on, self.off)["poses"][1]
+            self.assertEqual(pose["direct_energy"]["state"], "measured")
+            self.assertIn(pose["combined_energy"]["state"], ("unavailable", "incomplete"))
+        self.path.write_bytes(original)
+        replace(self.path, lambda s: s["direct_lighting"]["sky_frame"].update(
+            clustered_eligible=0, unclustered_eligible=1))
+        combined = check.verify(self.on, self.off)["poses"][1]["combined_energy"]
+        self.assertEqual(combined["reason"], "incomplete_cluster_membership")
+        self.path.write_bytes(original)
+        replace(self.path, lambda s: s["direct_lighting"]["local_atlas"].update(active=True, fallback_reason=None))
+        combined = check.verify(self.on, self.off)["poses"][1]["combined_energy"]
+        self.assertEqual(combined["reason"], "different_shadow_route")
+
     def test_direct_pairs_require_the_same_submitted_lamp_payload_and_receiver(self):
         self.install_clustered_pair()
         first = check.verify(self.on, self.off)

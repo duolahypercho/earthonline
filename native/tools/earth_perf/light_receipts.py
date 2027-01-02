@@ -4,6 +4,9 @@ From native run python3 -m tools.earth_perf.light_receipts REPORT [--against REP
 Fixed-light reports require a frozen camera plan and at least two named poses.
 A pair changes only --restir-di, --virtual-shadow-maps or --gi-contact.
 The last requires --devlogs and recorded GI contact corrections.
+A direct pair reports the sampled DI addition and separately checks the sum
+of retained raster and DI against the clustered reference. Missing or unequal
+combined samples keep that pair partial.
 Use --atlas-check to inspect native editor images and optionally compare a
 matching local-shadows-off editor capture via --against.
 Use --clip-check for native keyed --play-look --clip reports and --against
@@ -290,6 +293,7 @@ def source_probes(di, data, base, frame, points):
 
 
 SURFACE = ("depth", "normal_rgb10", "response")
+RECEIVER_BITS = {"opaque": 1, "props": 2, "vehicles": 4, "people": 8}
 
 
 def surface(tap):
@@ -332,11 +336,17 @@ def people_supported(command, reference):
             and (not reference or all(flag(command, k) is not False for k in ("rt-gi", "rt-reflect"))))
 
 
-def clustered_receivers(samples, routes, size, frame, command=()):
-    record = samples.get("clustered_receivers")
+def clustered_receivers(samples, routes, size, frame, command=(), di=None):
+    role = "retained" if routes["active"] else "reference"
+    if routes["active"]:
+        require("clustered_receivers" not in samples, "stale clustered reference on active DI")
+        record = (di or {}).get("clustered_receivers")
+    else:
+        record = samples.get("clustered_receivers")
     if record is None:
-        return dict(state="unavailable", reason="not_recorded" if not routes["active"] else "stochastic")
-    require(not routes["active"] and record["scene_frame"] == frame, "stale clustered reference")
+        return dict(state="unavailable", reason="not_recorded")
+    require(record.get("role", "reference") == role and record["scene_frame"] == frame,
+            "stale clustered reference or retained pass")
     if record["state"] == "unavailable":
         require(record.get("reason") and "samples" not in record, "unavailable reference carries samples")
         return record
@@ -363,8 +373,10 @@ def clustered_receivers(samples, routes, size, frame, command=()):
         identity = surface(tap)
         require(identity is not None and 0 < candidates <= record["capacity"]
                 and tap["class"] in ("opaque", "props", "vehicles", "people")
-                and (tap["class"] != "people" or people_supported(command, True))
-                and routes[tap["class"]]["owner"] == "raster", "clustered diffuse owner or surface mismatch")
+                and (tap["class"] != "people" or people_supported(command, not routes["active"]))
+                and (routes[tap["class"]]["owner"] == "raster"
+                     or routes["active"] and routes[tap["class"]]["owner"] == "megalights"),
+                "clustered diffuse owner or surface mismatch")
         checked_geometry(tap, samples, i)
         terms, gain, rgb, applied = (tap[k] for k in ("terms", "gain", "diffuse_rgb", "contribution_rgb"))
         require(count(terms) and finite(gain) and gain >= 0 and xyz(rgb) and xyz(applied)
@@ -434,6 +446,112 @@ def direct_energy(active, reference, pair):
                 clustered_only=sum(bool(any(t["clustered_rgb"])) and not any(t["direct_rgb"]) for t in taps),
                 scope="Diffuse RGB at the paired surfaces in renderer units, including shadow and filter "
                       "differences. These samples measure deviations. Whole-frame parity remains unverified.")
+
+
+def projected_energy(sources, index, ray, residual, reference):
+    """Apply the saved response at this receiver to earlier irradiance stages."""
+    if sources["state"] != "measured":
+        return dict(state="unavailable", reason="missing_source_probes")
+    tap = sources["samples"][index]
+    require(tap["full_xy"] == ray["full_xy"], "source and composite address mismatch")
+    if tap["state"] != "measured" or tap["evaluated_slots"] != sources["roster_slots"]:
+        return dict(state="unavailable", reason="incomplete_source_probe")
+    if not tap["supported"]:
+        return dict(state="unavailable", reason="no_source_at_receiver")
+    result = dict(state="projected", supported=tap["supported"], centre_visible=tap["centre_visible"],
+                  prefilter=sources["prefilter"])
+    for name, values in (("unshadowed", tap["unshadowed_rgb"]), ("centre_visible", tap["centre_visible_rgb"]),
+                         ("prefilter", tap["prefilter_rgba"]), ("filtered", tap["filtered_rgba"])):
+        rgb = [r + g*v for r, g, v in zip(residual, ray["response_gain"], values)]
+        result[name + "_combined_rgb"] = rgb
+        result[name + "_minus_clustered_rgb"] = [x - y for x, y in zip(rgb, reference)]
+    return result
+
+
+def combined_energy(active, reference, pair, energy):
+    """Observe retained raster and the actual composite addition at one winning fragment."""
+    if energy["state"] != "measured":
+        return dict(state="unavailable", reason=energy["reason"])
+    retained = active["clustered_receivers"]
+    if retained.get("role") != "retained" or retained["state"] != "recorded":
+        return dict(state="unavailable", reason="no_retained_raster",
+                    detail=retained.get("reason", "not_recorded"))
+    if active["unclustered_eligible"] != 0:
+        return dict(state="unavailable", reason="incomplete_cluster_membership")
+    if active["mode"]["gaps"]:
+        return dict(state="unavailable", reason="requested_route_unavailable")
+    if active["source_status"] not in ("sky_frame", "merged_list_requires_restir_inputs") or (
+            reference["source_status"] != "standalone_inactive"):
+        return dict(state="unavailable", reason="unsupported_light_list")
+    if active["local_atlas"] != reference["local_atlas"]:
+        return dict(state="unavailable", reason="different_shadow_route")
+    direct = active["receiver_contributions"]["samples"]
+    ordinary = reference["clustered_receivers"]["samples"]
+    rows = []
+    for i, match in enumerate(pair["samples"]):
+        ray, raster, kept = direct[i], ordinary[i], retained["samples"][i]
+        xy = match["full_xy"]
+        require(kept["full_xy"] == xy, "retained and composite address mismatch")
+        row = dict(full_xy=xy, state="unavailable")
+        rows.append(row)
+        if match["state"] == "matched_glass_exclusion" and kept["state"] == "glass_excluded" and all(
+                kept.get(k) == ray[k] for k in ("depth", "normal_rgb10")):
+            row.update(state="excluded", reason="glass")
+            continue
+        if ray["state"] == raster["state"] == kept["state"] == "no_composite_sample":
+            row.update(state="excluded", reason="no_composite_sample")
+            continue
+        if match["state"] != "matched_surface":
+            row.update(reason=match["state"])
+            continue
+        cls = match["receiver"]
+        require(active["diffuse_classes"]["stochastic"] & RECEIVER_BITS[cls]
+                and reference["diffuse_classes"]["clustered"] & RECEIVER_BITS[cls],
+                "sampled class did not change diffuse owners")
+        if kept["state"] not in ("accepted_lit", "accepted_dark"):
+            row.update(reason="retained_" + kept["state"])
+            continue
+        if kept["class"] != cls or surface(kept) != surface(ray):
+            row.update(reason="different_retained_receiver")
+            continue
+        residual, rgb, baseline = kept["contribution_rgb"], ray["contribution_rgb"], raster["contribution_rgb"]
+        total = [x + y for x, y in zip(residual, rgb)]
+        delta = [x - y for x, y in zip(total, baseline)]
+        # Test the original operand too. A downstream zero gain could hide a second owner.
+        overlap = any(kept["diffuse_rgb"]) or any(residual)
+        projection = projected_energy(active["source_probes"], i, ray, residual, baseline)
+        row.update(receiver=cls, retained_terms=kept["terms"], clustered_terms=raster["terms"],
+                   overlap=overlap, retained_rgb=residual, direct_rgb=rgb, combined_rgb=total,
+                   clustered_rgb=baseline, combined_minus_clustered_rgb=delta, projected=projection)
+        if overlap:
+            row.update(state="overlap")
+        elif kept["terms"] != raster["terms"]:
+            row.update(reason="different_raster_term_count")
+        elif kept["terms"] > active["sky"]["eligible"]:
+            row.update(reason="more_terms_than_eligible_lamps")
+        elif ray["depth"] == 0 or max(ray["response"][:3]) <= 0 or not any(ray["response_gain"]):
+            row.update(reason="missing_receiver_response")
+        elif projection["state"] != "projected":
+            row.update(reason=projection["reason"])
+        else:
+            row.update(state="different" if any(delta) else "equal")
+    measured = [row for row in rows if row["state"] in ("different", "equal")]
+    lit = sum(any(r["combined_rgb"]) and any(r["clustered_rgb"]) for r in measured)
+    complete = bool(lit) and not any(r["state"] == "unavailable" for r in rows)
+    ownership = "single" if complete else "incomplete"
+    if any(r["state"] == "overlap" for r in rows):
+        state = ownership = "overlap"
+    elif any(r["state"] == "different" for r in rows):
+        state = "different"
+    else:
+        state = "equal" if complete else "incomplete"
+    return dict(state=state, ownership=ownership, path=active["path"], matched=len(measured),
+                lit_both=lit, samples=rows,
+                payload_sha256=energy["payload_sha256"],
+                scope="Exact channel comparison of retained eligible diffuse plus the saved DI addition "
+                      "against clustered diffuse at these receivers only. Projected values apply the same "
+                      "response to earlier stages and independent lamp-centre rays. They cannot establish "
+                      "final energy equality, temporal convergence or whole-frame coverage.")
 
 
 def composite_probes(record, points, samples=None):
@@ -628,7 +746,7 @@ def fixed_command(run, shot):
 def direct_route(routes, command, reference):
     """Mirror the guards on the native split and penumbra pipelines."""
     ownership = routes["eligible_diffuse_routes"]
-    bits = {"opaque": 1, "props": 2, "vehicles": 4, "people": 8}
+    bits = RECEIVER_BITS
     a, b, c = [ownership[k] for k in ("clustered", "stochastic", "path_trace")]
     require(all(map(count, (a, b, c))) and ownership["bits"] == bits and all(map(count, ownership["bits"].values()))
             and c == 0
@@ -760,7 +878,7 @@ def lighting(folder, name, shot, frame, size, check, run):
                 unclustered_eligible=sky["unclustered_eligible"] if gathered else None,
                 local_atlas=direct["local_atlas"], receiver_masks=probes_seen,
                 source_probes=dict(state="unavailable", reason=reason) if reference else sources,
-                clustered_receivers=clustered_receivers(shot["light_samples"], routes, size, frame, command),
+                clustered_receivers=clustered_receivers(shot["light_samples"], routes, size, frame, command, di),
                 receiver_contributions=receiver_contributions(di, routes, actual, frame, size, shot["light_samples"]))
 
 
@@ -912,8 +1030,10 @@ def verify(folder, against=None):
                 result["receiver_comparison"] = compare_receivers(on["lights"], off["lights"])
                 energy = direct_energy(on["lights"], off["lights"], result["receiver_comparison"])
                 result["direct_energy"] = energy
-                if energy["state"] != "measured":
-                    gaps.add(f'{a["name"]}: {energy["reason"]}')
+                combined = combined_energy(on["lights"], off["lights"], result["receiver_comparison"], energy)
+                result["combined_energy"] = combined
+                if combined["state"] != "equal":
+                    gaps.add(f'{a["name"]}: {combined.get("reason", combined["state"])}')
             if contrast != "virtual-shadow-maps":
                 require(all(a["vsm"][k] == b["vsm"][k] for k in ("active", "allocated", "layout")),
                         "unmatched VSM route")
