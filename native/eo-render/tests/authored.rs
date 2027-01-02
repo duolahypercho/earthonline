@@ -101,6 +101,7 @@ fn fixture(debug_ids: bool, load_within_m: f32) -> Fixture {
             at,
             &up.objects,
             b.group,
+            &set.materials.gpu,
         );
         objects[at as usize..at as usize + up.objects.len()].copy_from_slice(&up.objects);
         loaded.push(i);

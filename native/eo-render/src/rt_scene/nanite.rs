@@ -120,6 +120,51 @@ pub(crate) struct Model {
 }
 
 impl Model {
+    /// The direct uploader has no worker-validated spans. Reconcile the
+    /// complete ordered cook, including ordinary blended parts, before
+    /// allowing its opaque geometry to replace an authored stand-in.
+    pub(crate) fn direct(
+        objects: &[GpuObject],
+        group: u32,
+        source: crate::rt_gi::lumen::scene::source::Source<'_>,
+        materials: &[crate::authored::GpuMaterial],
+    ) -> Option<Self> {
+        use crate::cluster_geometry::submission::{moves_in_shader, opaque_material};
+        use crate::scene::BLEND_BIT;
+
+        let mut next = source.index_at;
+        for o in objects {
+            let material = materials.get(o.material as usize)?;
+            if o.lod_group != group
+                || o.first_index != next
+                || o.index_count == 0
+                || !o.index_count.is_multiple_of(3)
+                || material.is_blend() != (o.kind & BLEND_BIT != 0)
+            {
+                return None;
+            }
+            next = next.checked_add(o.index_count)?;
+        }
+        if (next - source.index_at) as usize != source.indices.len() {
+            return None;
+        }
+        Self::checked(objects, source.vertex_at, source.index_at, |_, o| {
+            if opaque_material(materials, o.material as usize) != Ok(true) {
+                return None;
+            }
+            let first = (o.first_index - source.index_at) as usize;
+            let mut high = 0;
+            for &index in source.indices.get(first..first + o.index_count as usize)? {
+                let v = source.vertices.get(index as usize)?;
+                if !glam::Vec3::from(v.pos).is_finite() || moves_in_shader(o.kind, v) {
+                    return None;
+                }
+                high = high.max(index);
+            }
+            high.checked_add(1)
+        })
+    }
+
     pub(crate) fn checked(
         objects: &[GpuObject],
         vertex_at: u32,
@@ -298,6 +343,101 @@ mod tests {
         scene::ObjectKind,
     };
     use bytemuck::Zeroable;
+
+    #[test]
+    fn nanite_ray_direct_upload_requires_the_whole_static_model() {
+        use crate::authored::{F_ALPHA_MASK, F_BLEND, GpuMaterial};
+        use crate::rt_gi::lumen::scene::source::Source;
+        use crate::scene::{BLEND_BIT, LOD_NEAR, Vertex};
+
+        let vertices = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]].map(|pos| Vertex {
+            pos,
+            normal: 0,
+            color: 0xffffff,
+        });
+        let src = Source {
+            vertices: &vertices,
+            indices: &[0, 1, 2, 0, 2, 3, 1, 2, 3],
+            vertex_at: 35,
+            index_at: 73,
+        };
+        let mut mats = [GpuMaterial::vertex_colour(); 4];
+        mats[1].flags |= F_BLEND;
+        mats[3].flags |= F_ALPHA_MASK;
+        let parts = [0, 1, 2].map(|i| GpuObject {
+            kind: ObjectKind::Model as u32 | if i == 1 { BLEND_BIT } else { 0 },
+            lod_group: 7,
+            lod_role: LOD_NEAR,
+            material: i,
+            ..GpuObject::new(ObjectKind::Model, [0.; 3], [1.; 3], 73 + 3 * i, 3, 35)
+        });
+        let complete = Model::direct(&parts, 7, src, &mats).unwrap();
+        assert_eq!(complete.group, 7);
+        let spans: Vec<_> = complete
+            .geoms
+            .iter()
+            .map(|g| (g.material, g.first_index, g.base_vertex, g.vertex_count))
+            .collect();
+        assert_eq!(spans, [(0, 73, 35, 3), (2, 79, 35, 4)]);
+
+        // Missing siblings, disjoint groups, broken spans, a masked finish
+        // or a spurious blend bit must leave the footprint in charge.
+        assert!(Model::direct(&parts[..2], 7, src, &mats).is_none());
+        assert!(Model::direct(&parts, 8, src, &mats).is_none());
+        for bad in [
+            GpuObject {
+                lod_group: 8,
+                ..parts[2]
+            },
+            GpuObject {
+                first_index: 76,
+                ..parts[2]
+            },
+            GpuObject {
+                material: 3,
+                ..parts[2]
+            },
+            GpuObject {
+                material: 4,
+                ..parts[2]
+            },
+            GpuObject {
+                kind: parts[1].kind,
+                ..parts[2]
+            },
+        ] {
+            assert!(Model::direct(&[parts[0], parts[1], bad], 7, src, &mats).is_none());
+        }
+        let mut changed = vertices;
+        for (normal, x) in [(26 << 24, 0.), (0, f32::NAN)] {
+            changed[3].normal = normal;
+            changed[3].pos[0] = x;
+            assert!(
+                Model::direct(
+                    &parts,
+                    7,
+                    Source {
+                        vertices: &changed,
+                        ..src
+                    },
+                    &mats
+                )
+                .is_none()
+            );
+        }
+        assert!(
+            Model::direct(
+                &parts,
+                7,
+                Source {
+                    vertices: &vertices[..3],
+                    ..src
+                },
+                &mats
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn nanite_ray_models_use_only_complete_current_building_groups() {

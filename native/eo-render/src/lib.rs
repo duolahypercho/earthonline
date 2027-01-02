@@ -4081,8 +4081,9 @@ impl Renderer {
 
     /// Write a streamed model into its reserved range (vertices at
     /// `vertex_at`, indices at `index_at`, objects at `object_at`, all
-    /// absolute) and mark its LOD group resident. Runs once per model arrival,
-    /// never per frame.
+    /// absolute) and mark its LOD group resident. Supply the complete cooked
+    /// part list and the same material table used to initialize this renderer.
+    /// Runs once per model arrival, never per frame.
     pub fn upload_model(
         &self,
         queue: &wgpu::Queue,
@@ -4093,6 +4094,7 @@ impl Renderer {
         object_at: u32,
         objects: &[GpuObject],
         group: u32,
+        materials: &[GpuMaterial],
     ) {
         if self.look.options.pbr.has(brdf::PbrFeatures::LIGHTING) {
             self.look.pbr_sources.lock().unwrap().ingest(objects, vertices, indices, vertex_at, index_at);
@@ -4125,14 +4127,16 @@ impl Renderer {
             }
         }
         if let Some(s) = &self.rt_scene {
-            // (`--rt-gi`) the model is traced from the next frame.
-            let (g, mn, mx) = rt_scene::model_geoms(objects, index_at, indices);
-            let key = rt_scene::RtKey::Model(object_at);
-            let plan = s.prepare_cards(key, &g, mn, mx, rt_gi::lumen::scene::source::Source {
-                vertices, indices, vertex_at, index_at,
-            });
-            // Streamed models lack the authored motion reverse index.
-            s.add_prepared(key, g, mn, mx, plan);
+            let source = rt_gi::lumen::scene::source::Source { vertices, indices, vertex_at, index_at };
+            if let Some(model) = rt_scene::nanite::Model::direct(objects, group, source, materials)
+                .and_then(|model| model.stage(s, object_at, source))
+            {
+                model.publish(s, object_at);
+            } else {
+                // The upload overwrote these ranges even if it cannot replace
+                // the footprint. Retire only this base's previous ray entry.
+                s.remove(rt_scene::RtKey::Model(object_at));
+            }
         }
         self.set_group_ready(queue, group, true);
     }
