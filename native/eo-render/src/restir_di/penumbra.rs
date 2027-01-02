@@ -230,7 +230,7 @@ impl Penumbra {
         let module = |mode: Mode| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("restir_di/penumbra.wgsl"),
-                source: wgpu::ShaderSource::Wgsl(super::sky_window(source(mode), sky).into()),
+                source: wgpu::ShaderSource::Wgsl(super::with_edge_samples(super::sky_window(source(mode), sky)).into()),
             })
         };
         let pipe = |module: &wgpu::ShaderModule, entry_point: &str, stage: &wgpu::BindGroupLayout| {

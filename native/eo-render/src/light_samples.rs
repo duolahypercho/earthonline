@@ -402,7 +402,14 @@ impl Samples {
         assert!(layer < MAX_LAYERS || (f.gold && layer < MAX_LAYERS + GOLD_LAYERS));
         // gi::Capture reads the original contiguous prefix directly.
         assert!(layer < MAX_LAYERS || !gi::NAMES.contains(&name));
-        let size = [tex.width(), tex.height()];
+        let allocation = [tex.width(), tex.height()];
+        // Existing receiver probes address the half-rate anchor region,
+        // never the packed edge cells in the rest of the final texture.
+        let size = if name == "restir_diffuse" {
+            allocation.map(|n| (n / 2).max(1))
+        } else {
+            allocation
+        };
         let full = f.layers.first().map_or(size, |raster| raster.size);
         let side = patch_side(full, size).min(PITCH / bytes_per_pixel(tex.format()).unwrap() as u32);
         let info = Layer { name, format: tex.format(), size, side };
@@ -616,6 +623,7 @@ mod tests {
             let layers = result["layers"].as_object().unwrap();
             assert_eq!(layers.contains_key("restir_diffuse"), scene && current);
             if scene && current {
+                assert_eq!(layers["restir_diffuse"]["size"], json!([1, 1]));
                 let patch = &layers["restir_diffuse"]["patches"][0];
                 assert_eq!(patch["rgba"], json!([2.0, 1.0, 0.5, 1.0]));
                 assert!(patch.get("wall_grid").is_none());

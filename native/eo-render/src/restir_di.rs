@@ -297,7 +297,18 @@ impl crate::Renderer {
 pub fn shader_source() -> String {
     let visible = final_visibility();
     let ordered = ordered_proposals();
-    identity_source(visible, ordered, split_enabled(visible, ordered), true, "")
+    with_edge_samples(identity_source(visible, ordered, split_enabled(visible, ordered), true, ""))
+}
+
+// The native final passes already bind the full G-buffer and ray scene.
+// Keep the isolated half-resolution kernels usable without a scene.
+pub(super) fn with_edge_samples(src: String) -> String {
+    const CALL: &str = "// rdi:edge rdi_edge_samples(hp);";
+    assert_eq!(src.matches(CALL).count(), 1 + usize::from(src.contains("fn restir_history_resolve(")));
+    let mut src = src.replace(CALL, "rdi_edge_samples(hp);");
+    src.push('\n');
+    src.push_str(&crate::wgsl!("restir_di/edge.wgsl"));
+    src
 }
 
 #[cfg(test)]
@@ -560,7 +571,9 @@ impl RestirDi {
             &[e(3, tex), e(6, tex), e(7, store(Self::FORMAT))],
         );
 
-        let mut src = sky_window(identity_source(final_visibility, ordered, split_direct, validate, ""), sky.is_some());
+        let mut src = with_edge_samples(sky_window(
+            identity_source(final_visibility, ordered, split_direct, validate, ""), sky.is_some(),
+        ));
         if evidence::enabled() {
             src.push_str(evidence::source::shader());
         }
@@ -678,7 +691,10 @@ impl RestirDi {
             make_tex(device, "restir-di-surf1", half_size, SURF_FORMAT),
         ];
         let rad_raw = make_tex(device, "restir-di-rad-raw", half_size, Self::FORMAT);
-        let rad_out = make_tex(device, "restir-di-rad-out", half_size, Self::FORMAT);
+        // Keep the original half-grid in the upper left. The other parity
+        // regions hold only current-frame coverage and edge irradiance.
+        // Splitting by the active extent keeps DRS and odd edges addressable.
+        let rad_out = make_tex(device, "restir-di-rad-out", full_size, Self::FORMAT);
 
         use wgpu::BindingResource::TextureView as T;
         let be = |binding, resource| wgpu::BindGroupEntry { binding, resource };
@@ -729,7 +745,7 @@ impl RestirDi {
 
         let res_bytes = (px + 2 * kept) * std::mem::size_of::<DiReservoir>() as u64;
         let surf_bytes = 2 * px * 16;
-        let rad_bytes = 2 * px * 8;
+        let rad_bytes = (px + u64::from(full_size.0) * u64::from(full_size.1)) * 8;
         let bytes = res_bytes + surf_bytes + rad_bytes;
 
         Targets {
@@ -769,7 +785,8 @@ impl RestirDi {
         self.has_history = false;
     }
 
-    /// Half-resolution shadowed local-light diffuse irradiance output (`Rgba16Float`, `a = confidence`).
+    /// Packed irradiance. Half-resolution anchors keep their original coordinates.
+    /// Remaining texels carry edge irradiance with alpha one for a resolved receiver.
     pub fn view(&self) -> &wgpu::TextureView {
         &self.targets.rad_out
     }
@@ -1069,6 +1086,8 @@ pub fn cpu_temporal_merge(
     out
 }
 
+#[cfg(test)]
+mod edge;
 #[cfg(test)]
 mod ordered;
 #[cfg(test)]

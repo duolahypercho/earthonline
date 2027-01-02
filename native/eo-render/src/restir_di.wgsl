@@ -1170,6 +1170,7 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let hp = vec2<i32>(gid.xy);
+    // rdi:edge rdi_edge_samples(hp);
     var c0 = textureLoad(rdi_rad_in, hp, 0);
     let g0 = textureLoad(rdi_surf_cur, hp, 0);
     if (g0.w < 0.0) {

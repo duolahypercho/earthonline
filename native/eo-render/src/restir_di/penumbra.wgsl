@@ -410,6 +410,7 @@ fn restir_history_blend(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn restir_history_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= rdi.size.x || gid.y >= rdi.size.y) { return; }
     let hp = vec2<i32>(gid.xy);
+    // rdi:edge rdi_edge_samples(hp);
     let g0 = textureLoad(rdi_surf_cur, hp, 0);
     if (g0.w < 0.0) {
         textureStore(rdi_rad_out, hp, vec4<f32>(0.0));
