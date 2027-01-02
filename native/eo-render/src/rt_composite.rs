@@ -303,10 +303,22 @@ pub(crate) fn receiver_source_with_lamps(src: &str, input: &str, shade: &str, cl
     if f.restir_di && !f.pt_restir_di && f.rt_shadows && crate::restir_di::evidence::enabled() {
         src = receiver_counts::tag_receiver(src, clustered);
     }
-    if crate::light_samples::clustered::supported_view() && (clustered || input == "AgOut") {
-        src = crate::light_samples::clustered::instrument(src, if clustered { 2 } else { 3 });
+    if crate::light_samples::clustered::supported_view() {
+        src = clustered_receiver_source(src, input, clustered);
     }
     finish_receiver(src)
+}
+
+fn clustered_receiver_source(src: String, input: &str, clustered: bool) -> String {
+    // Car wear adds primitive and barycentric builtins after the AgOut
+    // parameter. They select the surface without changing its receiver class.
+    if clustered {
+        crate::light_samples::clustered::instrument(src, 2)
+    } else if input.split(',').next() == Some("AgOut") {
+        crate::light_samples::clustered::instrument(src, 3)
+    } else {
+        src
+    }
 }
 
 fn receiver_lobes(f: crate::look::ShaderFeatures) -> (bool, bool) {
@@ -1466,6 +1478,45 @@ fn kept_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassColorAttachment<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clustered_vehicle_probe_covers_the_wear_mask_entry() {
+        use crate::{agents, car_wear, look};
+        use wgpu::naga::{self, Statement};
+        for restir_di in [false, true] {
+            let features = look::ShaderFeatures {
+                rt_gi: true, rt_reflect: true, rt_shadows: true, restir_di,
+                car_materials: true, physical_materials: true,
+                ..look::ShaderFeatures::NONE
+            };
+            for wear in [false, true] {
+                let previous = car_wear::SCOPED_ON.replace(Some(wear));
+                let src = look::with_shader_features(features, || {
+                    let raw = agents::physical_materials_test_source()
+                        .replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1);
+                    let cars = car_wear::module(raw);
+                    let (input, shade) = car_wear::receiver_entry();
+                    let receiver = agents::opaque_receiver_source(&cars, input, shade);
+                    clustered_receiver_source(receiver, input, false)
+                });
+                car_wear::SCOPED_ON.set(previous);
+                let module = naga::front::wgsl::parse_str(&src).unwrap();
+                let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module).unwrap();
+                let (index, entry) = module.entry_points.iter().enumerate().find(|(_, e)| e.name == "fs_rtg").unwrap();
+                let calls: Vec<_> = entry.function.body.iter().filter_map(|s| match s {
+                    Statement::Call { function, .. } => module.functions[*function].name.as_deref(),
+                    _ => None,
+                }).collect();
+                let at = |name: &str| calls.iter().position(|&f| f == name).unwrap();
+                assert!(at("cl_start") < at(if wear { "ag_wear_shade" } else { "ag_shade" }));
+                let (probe, _) = module.global_variables.iter().find(|(_, g)| g.binding.is_some_and(|b|
+                    b.group == 1 && b.binding == crate::light_samples::lamp_receivers::DRAW_BINDING
+                )).unwrap();
+                assert!(info.get_entry_point(index)[probe].intersects(naga::valid::GlobalUse::WRITE | naga::valid::GlobalUse::ATOMIC));
+            }
+        }
+    }
 
     #[test]
     fn the_hook_is_spliced_only_with_an_option() {
