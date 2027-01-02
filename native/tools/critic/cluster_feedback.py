@@ -6,6 +6,7 @@ python3 -B tools/critic/cluster_feedback.py --editor-check ON_DIR OFF_DIR
 Editor proof reports activity only. Zero or unavailable measures are partial.
 Use --cache DIR for relocated cooks, --require-mixed for within-object detail.
 --require-shade-winners requires observed tiny and retained material returns.
+--require-bin-owners requires current opaque city bin IDs and exactly matched calls.
 Exit 0 for checked camera samples, 1 for contradictions, 2 for partial evidence.
 The projection uses the saved output height unless --render-height is given.
 Only open trusted local captures, as their cache path can select a local folder.
@@ -707,6 +708,107 @@ def camera_winners(c, shade_totals=None):
     return counts
 
 
+def camera_bin_owners(frame, *, validated=None):
+    """Join opaque faces to original calls. The later city depth is a separate observation."""
+    c = frame.get("cluster_geometry") or {}
+    runtime = (c.get("nanite_pages") or {}).get("runtime") or {}
+    w = runtime.get("winner_comparison") or {}
+    owners = w.get("bin_owners")
+    totals = Counter()
+    route = frame.get("city_bin_draw")
+    if route:
+        if route.get("active") is False:
+            totals["fallback"] = 1
+        elif route.get("active") is True and route.get("ownership_binding") is False:
+            totals["unbound"] = 1
+        elif (route.get("active") is True and route.get("ownership_binding") is True
+              and "fallback" in route and route["fallback"] is None):
+            totals["bound"] = 1
+    if owners is None:
+        return totals
+    winners, kit = validated if validated is not None else (camera_winners(c), camera_material(c))
+    audit = w.get("non_kit_material")
+    source = runtime.get("city_bins") or {}
+    check(totals["bound"] and source == route and source.get("active") is True
+          and source.get("ownership_binding") is True and winners and audit
+          and type(c.get("submitted_serial")) is int and c["submitted_serial"] > 0,
+          "bin owners without matching bound camera draw")
+    depths = ("equal", "nearer", "behind")
+    n = w["hybrid_covered"]
+    for key in ("invalid", "unstamped", "unowned_entries", "masked", "masked_selected"):
+        count = owners[key]
+        check(type(count) is int and 0 <= count <= (math.prod(w["extent"]) if key == "invalid" else n),
+              f"invalid bin owner count {key}")
+        totals[key] = count
+    check(totals["masked_selected"] <= totals["masked"]
+          and totals["unstamped"] <= sum(audit["unstamped"][z] for z in depths),
+          "unbalanced masked or unstamped bin owners")
+    for kind in ("kit", "retained_hardware", "tiny"):
+        row = owners[kind]
+        stamps = audit["kit_stamped"] if kind == "kit" else audit[kind]["stamped"]
+        calls = w["kit_completed"] if kind == "kit" else audit[kind]["returned"]
+        for z in depths:
+            chosen, done = row["selected"][z], row["returned"][z]
+            check(type(chosen) is int and type(done) is int and 0 <= done <= chosen <= stamps[z]
+                  and 0 <= calls[z] - done <= stamps[z] - chosen,
+                  f"unbalanced {kind} bin owners at {z} depth")
+            totals[f"{kind}_selected_{z}"] = chosen
+            totals[f"{kind}_returned_{z}"] = done
+            totals["selected"] += chosen
+            totals["returned"] += done
+            totals[f"returned_{z}"] += done
+            totals["unmatched_returns"] += calls[z] - done
+        activity = kit if kind == "kit" else audit[kind]
+        if activity is None:
+            totals["missing_kit_audit"] += int(any(stamps[z] for z in depths))
+            continue
+        before, after = activity["replaced_before_entry"], activity["replaced_after_entry"]
+        if kind == "kit":
+            check(sum(stamps[z] for z in depths) + before + after == kit["visible"]
+                  and sum(calls[z] for z in depths) + after == kit["completed"],
+                  "unbalanced kit bin calls or replacements")
+        totals["replaced_before_entry"] += before
+        totals["replaced_after_entry"] += after
+    # A different, ordinary object can legitimately own a depth tie. Count
+    # every stale return, but do not demand a call for the losing camera face.
+    check(totals["selected"] + totals["masked"] <= n
+          and totals["unmatched_returns"] <= totals["unowned_entries"] + totals["masked_selected"],
+          "unbalanced opaque bin coverage or unowned calls")
+    totals["measured"] = 1
+    totals["empty"] = int(totals["returned_equal"] == 0)
+    totals["missing_returns"] = totals["selected"] - totals["returned"]
+    totals["unstamped_at_depth"] = audit["unstamped"]["equal"]
+    return totals
+
+
+def bin_gaps(totals, frame_count):
+    """Strict opaque ownership only. Never infer full compute shading or final RGB."""
+    gaps = set()
+    if not frame_count or totals["measured"] != frame_count:
+        gaps.add("opaque bin owners unavailable")
+    if totals["bound"] != frame_count:
+        gaps.add("missing active bin ownership binding")
+    if totals["empty"] or not totals["returned_equal"]:
+        gaps.add("no owned opaque return at camera depth")
+    for key, reason in (
+        ("invalid", "invalid bin face mapping"),
+        ("unstamped", "unstamped selected bin faces"),
+        ("unstamped_at_depth", "untracked camera winners"),
+        ("unowned_entries", "material entries outside selected bins"),
+        ("unmatched_returns", "material returns outside selected bins"),
+        ("masked", "masked winners outside opaque proof"),
+        ("masked_selected", "masked faces in opaque bins"),
+        ("missing_returns", "selected bin faces without material returns"),
+        ("missing_kit_audit", "kit call counters unavailable"),
+        ("replaced_after_entry", "material entered before replacement"),
+        ("returned_nearer", "nearer post-city depth after material return"),
+        ("returned_behind", "farther post-city depth after material return"),
+    ):
+        if totals[key]:
+            gaps.add(reason)
+    return gaps
+
+
 def camera_unculled(c, winners):
     """Only owner/depth differences still visible at the city depth affect this verdict."""
     runtime = (c.get("nanite_pages") or {}).get("runtime") or {}
@@ -1086,6 +1188,7 @@ def validate(path, args):
     reasons = Counter()
     parent_totals = Counter()
     shade_totals = Counter()
+    bin_totals = Counter()
     static_checked = 0
     last_serial = last_missed = 0
     env = doc.get("switches", {}).get("environment", {})
@@ -1130,6 +1233,7 @@ def validate(path, args):
             if reference is not None:
                 unculled.update(reference)
             material = camera_material(c)
+            bin_totals.update(camera_bin_owners(frame, validated=(winners, material)))
             if material is not None:
                 materials.update(material)
                 material_frames += int(material["compute_compared"] > 0)
@@ -1164,6 +1268,8 @@ def validate(path, args):
         unsupported.add("camera reprojection")
     if getattr(args, "require_shade_winners", False):
         unsupported.update(shade_gaps(shade_totals, len(frames)))
+    if getattr(args, "require_bin_owners", False):
+        unsupported.update(bin_gaps(bin_totals, len(frames)))
     if args.require_mixed:
         check(mixed, "no object with both fine and actual coarse detail")
     complete = checked == len(frames) and checked > 0 and not unsupported
@@ -1179,6 +1285,8 @@ def validate(path, args):
         print(f"  compute_compared_frames={material_frames}/{len(frames)} material={dict(materials)}")
     if shade_totals:
         print(f"  non_kit_material={dict(shade_totals)}")
+    if bin_totals:
+        print(f"  bin_owners={dict(bin_totals)}")
     if partitions:
         print(f"  camera_partition={partitions}/{len(frames)} rejections={dict(reasons)}")
     if parent_totals:
@@ -1201,6 +1309,8 @@ def main():
     p.add_argument("--render-height", type=int, help="internal render height in pixels")
     p.add_argument("--require-shade-winners", action="store_true",
                    help="require complete non-kit stamps and both paths at camera depth in each file")
+    p.add_argument("--require-bin-owners", action="store_true",
+                   help="require current opaque bin IDs and matching material calls in every frame")
     pair = p.add_mutually_exclusive_group()
     pair.add_argument("--editor-check", action="store_true", help="compare editor-play proof directories")
     pair.add_argument("--walk-check", action="store_true", help="compare ON ORDINARY [ALL_CASTERS] player clips")
@@ -1209,7 +1319,7 @@ def main():
         mode = "walk-check" if args.walk_check else "editor-check"
         choices = (2, 3) if args.walk_check else (2,)
         if (len(args.captures) not in choices or args.cache or args.require_mixed or
-                args.require_shade_winners or args.render_height is not None):
+                args.require_shade_winners or args.require_bin_owners or args.render_height is not None):
             order = "ON_DIR ORDINARY_DIR [ALL_CASTERS_DIR]" if args.walk_check else "ON_DIR OFF_DIR"
             p.error(f"use --{mode} {order} without capture replay options")
         import nanite_play

@@ -85,6 +85,103 @@ class Feedback(unittest.TestCase):
         c = dict(submitted_serial=2, consumed_serial=2, nanite_pages=dict(runtime=runtime))
         return c, runtime, a
 
+    def bin_camera(self):
+        c, runtime, audit = self.material_camera()
+        w = runtime["winner_comparison"]
+        # A late replacement before any call is harmless. A different owner
+        # can also win a tie without overwriting the camera's stamped face.
+        audit["retained_hardware"].update(visible=23, entered=21, completed=21, replaced_after_entry=0)
+        kit = dict(entered=2, completed=2, duplicate_entries=0, duplicate_returns=0,
+                   replaced_before_entry=0, replaced_after_entry=0, never_entered=0,
+                   no_return=0, returned_without_paint=0, compute_compared=1,
+                   paint_bit_mismatches=0, wrong_owner=0)
+        route = dict(active=True, ownership_binding=True, fallback=None)
+        runtime.update(city_bins=route, kit_paint_samples=dict(
+            material=kit, visible=2, compute_reads=1, fragment_decodes=1))
+        owners = dict(invalid=0, unstamped=0, unowned_entries=0, masked=0, masked_selected=0)
+        for kind in ("kit", "tiny", "retained_hardware"):
+            row = w["kit_completed"] if kind == "kit" else audit[kind]["returned"]
+            owners[kind] = dict(selected=row.copy(), returned=row.copy())
+        w["bin_owners"] = owners
+        return dict(city_bin_draw=route.copy(), cluster_geometry=c), runtime, owners
+
+    def test_opaque_bin_owners_distinguish_winner_lifetimes_and_ties(self):
+        frame, runtime, owners = self.bin_camera()
+        totals = replay.camera_bin_owners(frame)
+        self.assertEqual((totals["selected"], totals["returned_equal"]), (37, 37))
+        self.assertEqual(totals["replaced_before_entry"], 1)
+        self.assertFalse(replay.bin_gaps(totals, 1))
+        self.assertIn("opaque bin owners unavailable", replay.bin_gaps(totals, 2))
+        row = runtime["winner_comparison"]["non_kit_material"]["retained_hardware"]
+        row.update(visible=24, entered=22, completed=22, replaced_after_entry=1)
+        gaps = replay.bin_gaps(replay.camera_bin_owners(frame), 1)
+        self.assertIn("material entered before replacement", gaps)
+        row.update(entered=21, completed=21, replaced_after_entry=0, visible=23)
+        owners["retained_hardware"]["selected"]["equal"] -= 1
+        owners["retained_hardware"]["returned"]["equal"] -= 1
+        with self.assertRaisesRegex(ValueError, "unowned calls"):
+            replay.camera_bin_owners(frame)
+        owners["unowned_entries"] = 1
+        self.assertIn("material returns outside selected bins", replay.bin_gaps(replay.camera_bin_owners(frame), 1))
+        row.update(entered=20, completed=20)
+        row["returned"]["equal"] -= 1
+        owners["unowned_entries"] = 0
+        self.assertFalse(replay.bin_gaps(replay.camera_bin_owners(frame), 1))
+
+    def test_bin_owners_refuse_unmatched_receipts_and_malformed_counts(self):
+        for key, value in (("active", False), ("ownership_binding", False), ("fallback", "VT")):
+            frame, runtime, owners = self.bin_camera()
+            frame["city_bin_draw"][key] = value
+            with self.assertRaisesRegex(ValueError, "bound camera"):
+                replay.camera_bin_owners(frame)
+        frame, runtime, owners = self.bin_camera()
+        runtime["city_bins"]["active"] = False
+        with self.assertRaisesRegex(ValueError, "bound camera"):
+            replay.camera_bin_owners(frame)
+        runtime["city_bins"]["active"] = True
+        runtime["feedback"]["source_serial"] -= 1
+        with self.assertRaisesRegex(ValueError, "stale camera"):
+            replay.camera_bin_owners(frame)
+        for key, value in (("invalid", True), ("unstamped", 1), ("masked_selected", 1), ("masked", -1)):
+            frame, runtime, owners = self.bin_camera()
+            owners[key] = value
+            with self.assertRaises(ValueError):
+                replay.camera_bin_owners(frame)
+        for key in ("selected", "returned"):
+            frame, runtime, owners = self.bin_camera()
+            owners["kit"][key]["equal"] += 1
+            with self.assertRaisesRegex(ValueError, "unbalanced kit"):
+                replay.camera_bin_owners(frame)
+        frame, runtime, owners = self.bin_camera()
+        m = runtime["kit_paint_samples"]
+        m["visible"] += 1
+        m["material"]["never_entered"] += 1
+        with self.assertRaisesRegex(ValueError, "kit bin calls"):
+            replay.camera_bin_owners(frame)
+
+    def test_masked_hidden_or_missing_bin_calls_and_unavailable_controls_remain_partial(self):
+        frame, runtime, owners = self.bin_camera()
+        def gaps():
+            return replay.bin_gaps(replay.camera_bin_owners(frame), 1)
+        a = runtime["winner_comparison"]["non_kit_material"]
+        row = a["tiny"]
+        owners["tiny"]["selected"]["nearer"] = 1
+        self.assertIn("selected bin faces without material returns", gaps())
+        owners["tiny"]["returned"]["nearer"] = row["returned"]["nearer"] = 1
+        row.update(entered=15, completed=15)
+        self.assertIn("nearer post-city depth after material return", gaps())
+        a["retained_hardware"]["stamped"]["nearer"] -= 1
+        a["retained_hardware"]["visible"] -= 1
+        a["unstamped"]["nearer"] = 1
+        owners["masked"] = 1
+        self.assertIn("masked winners outside opaque proof", gaps())
+        del runtime["winner_comparison"]["bin_owners"]
+        self.assertIn("opaque bin owners unavailable", gaps())
+        frame["city_bin_draw"].update(active=False, ownership_binding=False, fallback="VT")
+        self.assertEqual(replay.camera_bin_owners(frame)["fallback"], 1)
+        del frame["city_bin_draw"]
+        self.assertIn("missing active bin ownership binding", gaps())
+
     def test_tiny_coverage_attempts_are_not_material_calls(self):
         c, runtime, audit = self.material_camera()
         for passes in (2, 1):

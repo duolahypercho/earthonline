@@ -6692,7 +6692,8 @@ impl Renderer {
         bin_draw.record();
         if city_view && let Some(c) = &self.cluster_draw {
             if shading_active && scene_light::enabled() && devlog::enabled() {
-                c.audit_camera(enc, &draw_bg, self, active_depth, active_size);
+                let opaque = bins.as_ref().map(|(_, _, frame)| frame.opaque_ids());
+                c.audit_camera(enc, &draw_bg, self, active_depth, active_size, opaque);
             }
             c.camera_feedback(enc, origin, shading_active, Some(bin_draw));
         }

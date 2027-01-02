@@ -296,6 +296,11 @@ struct Old {
 }
 
 impl Frame {
+    /// The camera's opaque winners before cutouts and other receivers.
+    pub(crate) fn opaque_ids(&self) -> &TextureView {
+        &self.targets.ids
+    }
+
     /// Step 1's pipeline for a list. `cuts`: its own shader can drop fragments.
     pub(crate) fn faces(&self, cuts: bool) -> &RenderPipeline {
         &self.faces[usize::from(cuts)]

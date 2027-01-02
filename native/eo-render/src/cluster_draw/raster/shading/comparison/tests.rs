@@ -4,17 +4,28 @@ use wgpu::util::DeviceExt;
 
 #[test]
 fn nanite_winner_comparison_shader_validates() {
-    let code = source(17);
-    let m = wgpu::naga::front::wgsl::parse_str(&code)
-        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
-    use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
-    Validator::new(ValidationFlags::all(), Capabilities::all())
-        .validate(&m)
-        .unwrap();
+    for binned in [false, true] {
+        let code = source(17, binned);
+        let m = wgpu::naga::front::wgsl::parse_str(&code)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&m)
+            .unwrap();
+    }
 }
 
 #[test]
 fn nanite_winner_comparison_distinguishes_coverage_depth_material_and_camera_gpu() {
+    comparison_fixture(false);
+}
+
+#[test]
+fn nanite_winner_comparison_bin_owners_gpu() {
+    comparison_fixture(true);
+}
+
+fn comparison_fixture(binned: bool) {
     let opts = GpuOptions::default();
     let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
         Ok(ctx) => ctx,
@@ -25,11 +36,11 @@ fn nanite_winner_comparison_distinguishes_coverage_depth_material_and_camera_gpu
         Err(e) => panic!("{e}"),
     };
     let d = &ctx.device;
-    if d.limits().max_storage_buffers_per_shader_stage < 9 {
+    if d.limits().max_storage_buffers_per_shader_stage < 9 + u32::from(binned) {
         eprintln!("SKIP Nanite comparison bindings");
         return;
     }
-    let active = pipeline(d, 2);
+    let active = pipeline(d, 2, binned);
     let buffer = |words: &[u32]| {
         d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
@@ -68,6 +79,14 @@ fn nanite_winner_comparison_distinguishes_coverage_depth_material_and_camera_gpu
     let ids = target(crate::IDS_FORMAT, wgpu::TextureUsages::COPY_DST);
     let view = depth.create_view(&Default::default());
     let exported = ids.create_view(&Default::default());
+    let bins = target(crate::city_bins::IDS, wgpu::TextureUsages::COPY_DST);
+    let bin_view = bins.create_view(&Default::default());
+    // Six rows. Only object five publishes a first-triangle address.
+    let mut words = [0; 10 + 4 + 257];
+    words[..10].copy_from_slice(&[6, 12, 0, 0, 0, 0, 0, 8, 256, 257]);
+    words[10] = 256; // A paint mask that would look like a valid face key.
+    *words.last_mut().unwrap() = 0x80000001;
+    let owners = buffer(&words);
     let z = 0.5f32.to_bits();
     let a = [256, z];
     let b = [257, z];
@@ -130,6 +149,24 @@ fn nanite_winner_comparison_distinguishes_coverage_depth_material_and_camera_gpu
             },
             size,
         );
+        if binned {
+            let mut faces = full.map(|v| [6u32, v[0] & 1]);
+            if stale {
+                faces[4] = [1, 0]; // An ordinary object at equal depth.
+                faces[5] = [6, 0]; // Right object, wrong triangle.
+                faces[6] = [6, 2]; // Corrupt rank into the paint table.
+            }
+            ctx.queue.write_texture(
+                bins.as_image_copy(),
+                bytemuck::cast_slice(&faces),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(12 * 8),
+                    rows_per_image: Some(1),
+                },
+                size,
+            );
+        }
         let mut enc = d.create_command_encoder(&Default::default());
         drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -151,7 +188,7 @@ fn nanite_winner_comparison_distinguishes_coverage_depth_material_and_camera_gpu
                 &buffer(bytemuck::cast_slice(&reference)),
                 &buffer(&[99, 88, 6, 1, 72, 0, 0]),
                 &buffer(&[3, 1, 72, 0, 0]),
-                &buffer(&[5, 77, 0, 0]),
+                &buffer(&[5, 77, 0, if binned && stale { 1 << 31 } else { 0 }]),
                 &buffer(&table),
                 &buffer(&stamps),
                 &buffer(&[u32::from(inject)]),
@@ -160,6 +197,7 @@ fn nanite_winner_comparison_distinguishes_coverage_depth_material_and_camera_gpu
             &exported,
             &view,
             (12, 1),
+            binned.then_some((&bin_view, &owners)),
         );
         enc.copy_buffer_to_buffer(&results, 0, &stage, 0, BYTES);
         ctx.queue.submit([enc.finish()]);
@@ -185,9 +223,23 @@ fn nanite_winner_comparison_distinguishes_coverage_depth_material_and_camera_gpu
             let lost = u32::from(stale);
             assert_eq!(&w[40..48], &[4 - lost, 0, 0, 2 - lost, 0, 0, lost, 1]);
             assert_eq!(&w[56..64], &[2 - lost, 0, 0, 1 - lost, 0, 0, lost, 0]);
-            assert_eq!(&w[64..], &[1, 2, 0, 0, 2, 1, 1, 1]);
+            assert_eq!(&w[64..72], &[1, 2, 0, 0, 2, 1, 1, 1]);
         } else {
-            assert_eq!(&w[32..], &[0; 40]);
+            assert_eq!(&w[32..72], &[0; 40]);
+        }
+        if !binned || !extended {
+            assert_eq!(&w[72..], &[0; 24]);
+        } else if stale {
+            assert_eq!(&w[72..76], &[1, 2, 2, 3]);
+            // Even matching faces get no opaque credit on a cutout.
+            assert_eq!(&w[76..94], &[0; 18]);
+            assert_eq!(&w[94..], &[12, 9]);
+        } else {
+            assert_eq!(&w[72..76], &[1, 0, 2, 0]);
+            assert_eq!(&w[76..82], &[2, 1, 1, 1, 1, 1]);
+            assert_eq!(&w[82..88], &[4, 0, 0, 2, 0, 0]);
+            assert_eq!(&w[88..94], &[2, 0, 0, 1, 0, 0]);
+            assert_eq!(&w[94..], &[0, 0]);
         }
     }
 }

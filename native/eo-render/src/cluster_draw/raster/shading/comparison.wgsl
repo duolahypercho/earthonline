@@ -27,6 +27,12 @@ fn eligible(hit: vec3u) -> bool {
 
 @compute @workgroup_size(8, 8)
 fn compare(@builtin(global_invocation_id) id: vec3u) {
+    compare_pixel(id, false, vec2u(0u));
+}
+
+// bin = (object + 1, visibility key) from the actual opaque face selection.
+// Zero means this pixel does not belong to a routed camera face.
+fn compare_pixel(id: vec3u, binned: bool, bin: vec2u) {
     let extent = textureDimensions(ids);
     if (any(id.xy >= extent)) { return; }
     let at = id.y * extent.x + id.x;
@@ -37,6 +43,7 @@ fn compare(@builtin(global_invocation_id) id: vec3u) {
         atomicStore(&result[1], extent.y);
         atomicStore(&result[2], masks[arrayLength(&masks) - 1u]);
         if (extended) {
+            if (binned) { atomicStore(&result[72], 1u); }
             // No extra dispatch or readback. The first eight words of
             // each group describe all calls across the camera lists.
             atomicStore(&result[64], 1u);
@@ -50,6 +57,7 @@ fn compare(@builtin(global_invocation_id) id: vec3u) {
     let b = reference[at];
     let have = a.x != 0u;
     let want = b.x != 0u;
+    if (extended && bin.x != 0u && !have) { atomicAdd(&result[73], 1u); }
     if (!have && !want) { return; }
 
     let live = nanite_unpack_visibility(a);
@@ -96,6 +104,28 @@ fn compare(@builtin(global_invocation_id) id: vec3u) {
     let relation = select(select(2u, 1u, z > a.y), 0u, z == a.y);
     atomicAdd(&result[select(16u, 13u, tiny) + relation], 1u);
     let stamp = stamps[16u + at];
+    if (binned && extended) {
+        // Cutouts have no opaque bin ID. Their depth can replace the
+        // selected face later, just as a moving receiver's depth can.
+        let mask = (records[live.x].w & 0x80000000u) != 0u;
+        if (mask) { atomicAdd(&result[94], 1u); }
+        let owned = bin.x == expected.x + 1u && bin.y == a.x;
+        if (bin.x != 0u && !owned) { atomicAdd(&result[73], 1u); }
+        if (owned) {
+            if (mask) { atomicAdd(&result[95], 1u); }
+            if (stamp == 0u) { atomicAdd(&result[74], 1u); }
+        } else if ((stamp & 128u) != 0u) {
+            // Even a matching depth can belong to another object or face.
+            atomicAdd(&result[75], 1u);
+        }
+        if (owned && !mask && stamp != 0u && (stamp & 0x1fffff7fu) == a.x) {
+            let base_bin = select(76u, select(82u, 88u, tiny), (stamp & 0x40000000u) != 0u);
+            atomicAdd(&result[base_bin + relation], 1u);
+            if ((stamp & 0x80000080u) == 0x80000080u) {
+                atomicAdd(&result[base_bin + 3u + relation], 1u);
+            }
+        }
+    }
     if (extended && (stamp & 0x40000000u) != 0u) {
         // Classify independently from the hardware command, never from
         // the tag alone. These bins count the final winner after replay.
@@ -125,4 +155,41 @@ fn compare(@builtin(global_invocation_id) id: vec3u) {
         atomicAdd(&result[65u + relation], 1u);
         if (tiny) { atomicAdd(&result[71], 1u); }
     }
+}
+
+// BEGIN CITY BINS
+@group(0) @binding(11) var bin_ids: texture_2d<u32>;
+@group(0) @binding(12) var<storage, read> owners: array<u32>;
+
+@compute @workgroup_size(8, 8)
+fn compare_bins(@builtin(global_invocation_id) id: vec3u) {
+    let extent = textureDimensions(ids);
+    if (any(id.xy >= extent)) { return; }
+    let count = arrayLength(&owners);
+    // Ownership::new appends the per-slot paint masks, 256 channels,
+    // and the active material audit sentinel after the face ranks.
+    let suffix = 257u + 4u * arrayLength(&records);
+    if (any(textureDimensions(bin_ids) != extent) || count <= suffix + 2u ||
+        owners[1] != extent.x || owners[0] == 0u || owners[0] > count - suffix - 2u ||
+        owners[count - 1u] != 0x80000001u) {
+        compare_pixel(id, false, vec2u(0u));
+        return;
+    }
+    // Join the same two addresses as bin_owns and nanite_owns_fragment.
+    // An ordinary object has a zero pointer even when it wins a depth tie.
+    let face = textureLoad(bin_ids, vec2i(id.xy), 0).xy;
+    var bin = vec2u(0u);
+    // Non-streamed scenes can have ordinary objects above the last routed row.
+    if (face.x != 0u && face.x <= owners[0]) {
+        let first = owners[1u + face.x];
+        if (first != 0u) {
+            let end = count - suffix;
+            if (first < 2u + owners[0] || first >= end || face.y >= end - first) {
+                atomicAdd(&result[73], 1u);
+            } else {
+                bin = vec2u(face.x, owners[first + face.y]);
+            }
+        }
+    }
+    compare_pixel(id, true, bin);
 }

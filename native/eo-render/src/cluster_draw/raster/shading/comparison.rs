@@ -8,8 +8,9 @@ use wgpu::{Buffer, BufferUsages as Usage, CommandEncoder, Device};
 mod unculled;
 
 // Original visibility bins, 16 material words per non-kit path, and
-// the coverage partition. The optional unculled replay always follows.
-pub(in crate::cluster_draw) const ORIGINAL: usize = 72;
+// the coverage partition, then 24 words for exact opaque bin attribution.
+// The optional unculled replay always follows.
+pub(in crate::cluster_draw) const ORIGINAL: usize = 96;
 pub(in crate::cluster_draw) const WORDS: usize = ORIGINAL + unculled::WORDS;
 const BYTES: u64 = (ORIGINAL * 4) as u64;
 
@@ -17,23 +18,28 @@ pub(super) struct Capture {
     pub(super) ready: bool,
     device: Device,
     reference: Frame,
-    compare: wgpu::ComputePipeline,
+    compare: [std::sync::OnceLock<wgpu::ComputePipeline>; 2],
     counts: Buffer,
     replay: Option<unculled::Replay>,
     replay_ready: bool,
 }
 
-fn source(draw_start: u64) -> String {
+fn source(draw_start: u64, binned: bool) -> String {
+    let shader = crate::wgsl!("comparison.wgsl");
+    let main = shader
+        .split_once("// BEGIN CITY BINS")
+        .expect("bin comparison")
+        .0;
     format!(
         "const DRAW_START: u32 = {draw_start}u;\n{}\n{}\n{}",
         crate::wgsl!("../../../cluster_geometry/nanite_pages/visibility.wgsl"),
         material_source(),
-        crate::wgsl!("comparison.wgsl")
+        if binned { shader } else { main }
     )
 }
 
-fn pipeline(device: &Device, draw_start: u64) -> wgpu::ComputePipeline {
-    let code = source(draw_start);
+fn pipeline(device: &Device, draw_start: u64, binned: bool) -> wgpu::ComputePipeline {
+    let code = source(draw_start, binned);
     let label = Some("Nanite full hardware winner comparison");
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label,
@@ -43,7 +49,7 @@ fn pipeline(device: &Device, draw_start: u64) -> wgpu::ComputePipeline {
         label,
         layout: None,
         module: &module,
-        entry_point: Some("compare"),
+        entry_point: Some(if binned { "compare_bins" } else { "compare" }),
         compilation_options: Default::default(),
         cache: None,
     })
@@ -57,6 +63,7 @@ fn compare(
     ids: &wgpu::TextureView,
     depth: &wgpu::TextureView,
     size: (u32, u32),
+    bins: Option<(&wgpu::TextureView, &Buffer)>,
 ) {
     let mut entries: Vec<_> = buffers
         .into_iter()
@@ -70,6 +77,16 @@ fn compare(
         entries.push(wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
+        });
+    }
+    if let Some((view, owners)) = bins {
+        entries.push(wgpu::BindGroupEntry {
+            binding: 11,
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 12,
+            resource: owners.as_entire_binding(),
         });
     }
     let label = Some("Nanite measured visibility and camera depth");
@@ -136,14 +153,14 @@ impl CameraProof<'_> {
 }
 
 impl Capture {
-    fn new(device: &Device, r: &Raster, reference: Frame) -> Self {
+    fn new(device: &Device, reference: Frame) -> Self {
         Self {
             ready: false,
             replay: None,
             replay_ready: false,
             device: device.clone(),
             reference,
-            compare: pipeline(device, r.first / 4),
+            compare: Default::default(),
             counts: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Nanite proof counters"),
                 size: BYTES,
@@ -165,6 +182,7 @@ impl ClusterDraw {
         renderer: &crate::Renderer,
         depth: &wgpu::TextureView,
         size: (u32, u32),
+        opaque: Option<&wgpu::TextureView>,
     ) {
         let reference = self
             .reference_requested
@@ -209,7 +227,7 @@ impl ClusterDraw {
             };
             let _ = s
                 .comparison
-                .set(std::sync::Mutex::new(Capture::new(d, r, frame)));
+                .set(std::sync::Mutex::new(Capture::new(d, frame)));
         }
         let mut state = s.comparison.get().unwrap().lock().unwrap();
         if (state.reference.view.width, state.reference.view.height) != size {
@@ -218,6 +236,18 @@ impl ClusterDraw {
             };
             state.reference = frame;
         }
+        // The baseline shader remains available at nine storage bindings.
+        // Never substitute a previous camera's bin texture or guess a tie.
+        let bins = opaque
+            .filter(|v| {
+                let t = v.texture();
+                (t.width(), t.height()) == size
+                    && t.format() == crate::city_bins::IDS
+                    && d.limits().max_storage_buffers_per_shader_stage >= 10
+            })
+            .map(|v| (v, &s.ownership.data));
+        let pipe = state.compare[usize::from(bins.is_some())]
+            .get_or_init(|| pipeline(d, r.first / 4, bins.is_some()));
         let full = &state.reference;
         let proof = CameraProof {
             c: self,
@@ -231,7 +261,7 @@ impl ClusterDraw {
         compare(
             d,
             enc,
-            &state.compare,
+            pipe,
             [
                 &live.view.pixels,
                 &full.view.pixels,
@@ -246,6 +276,7 @@ impl ClusterDraw {
             &live.ids,
             depth,
             size,
+            bins,
         );
         // The first comparison has consumed the hardware target. Its
         // counters remain independent when the scratch target is reused.
