@@ -210,6 +210,38 @@ class VirtualSun(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "camera phase"):
                 check.check_capture_lock(["--capture-lock"], changed)
 
+    def test_camera_phase_requires_ordinary_control_and_continuity_on_non_depth_ticks(self):
+        ordinary = self.controls()
+        roots = (self.on, self.off, ordinary)
+        docs = [locked_with_poses(root) for root in roots]
+        for root, doc in zip(roots, docs):
+            for row in doc["frames"]:
+                tick = row["sim_frame"]
+                row["camera_phase"] = dict(period=16384, frame=65 + tick,
+                                           jitter_ndc=[0.001, -0.00001 * tick])
+            save(root / "cross.json", doc)
+
+        report = check.verify(self.on, self.off, ordinary=ordinary)
+        self.assertEqual(report["capture_locks"]["cross"]["camera_phase"],
+                         dict(period=16384, initial_phase=65, matched_draws=3))
+        self.assertEqual(report["overflow_fallback"]["state"], "observed")
+        self.assertEqual([row["sim_frame"] for row in docs[0]["frames"] if row.get("secondary_layers")], [6])
+
+        for index, mutate in ((0, lambda row: row.pop("camera_phase")),
+                              (2, lambda row: row["camera_phase"].update(jitter_ndc=[0.0, 0.0]))):
+            changed = deepcopy(docs[2])
+            mutate(changed["frames"][index])
+            save(ordinary / "cross.json", changed)
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, "camera phase"):
+                check.verify(self.on, self.off, ordinary=ordinary)
+
+        # An extra update on every arm preserves pairwise equality but breaks the clip clock.
+        for root, doc in zip(roots, docs):
+            doc["frames"][-1]["camera_phase"]["frame"] += 1
+            save(root / "cross.json", doc)
+        with self.assertRaisesRegex(ValueError, "camera phase"):
+            check.verify(self.on, self.off, ordinary=ordinary)
+
     def test_every_saved_agent_pose_matches_across_virtual_and_ordinary_controls(self):
         ordinary = self.controls()
         for root in (self.on, self.off, ordinary):
