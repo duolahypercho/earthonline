@@ -90,6 +90,8 @@ class ContactPixels(unittest.TestCase):
         report = self.compare()
         self.assertEqual(report, lumen.verify(self.off, self.on)["comparison"][0]["contact_pixels"])
         self.assertEqual(report["state"], "observed")
+        self.assertEqual(report["composite_ownership"], "unmeasured")
+        self.assertIsNone(report["matched_composite_taps"])
         self.assertEqual([report[k] for k in ("sampled", "darker", "unchanged", "lighter")], [3, 1, 1, 1])
         first, same, edge = report["samples"]
         self.assertEqual(first["pixel"], [6, 2])
@@ -182,6 +184,8 @@ class ContactPixels(unittest.TestCase):
             for row in doc["frames"]:
                 light = row["light_samples"]
                 light["uv"] = uv
+                light["contact_composite"] = dict(state="recorded", scene_frame=light["frame"], size=[12, 8],
+                    taps=[dict(pixel=[6, 2], adds=1, ao=1., fade=.75, support=1.)])
                 for k, layer in light["layers"].items():
                     tap = layer["patches"][0]
                     tap["pixel"] = [3, 1] if k.startswith("gi_") else [6, 2]
@@ -205,7 +209,10 @@ class ContactPixels(unittest.TestCase):
         self.assertEqual(report["state"], "observed")
         self.assertEqual(report["matched_receiver_taps"], 2)
         self.assertEqual(report["samples"][2]["gather_receiver"]["gap"], "outside_pinned_grid")
-        self.assertEqual(report["composite_ownership"], "unmeasured")
+        self.assertEqual(report["composite_ownership"], "observed")
+        self.assertEqual(report["matched_composite_taps"], 2)
+        self.assertEqual(report["samples"][0]["gather_receiver"]["composite"]["enabled"],
+                         self.doc["frames"][0]["light_samples"]["contact_composite"]["taps"][0])
         with redirect_stdout(io.StringIO()):
             self.assertEqual(lumen.main([str(self.off), "--against", str(self.on), "--require", "P-L15"]), 0)
         for field in ("depth", "donor", "ownership", "normal"):
@@ -230,6 +237,46 @@ class ContactPixels(unittest.TestCase):
                 self.assertEqual(result["matched_receiver_taps"], 0)
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(lumen.main([str(self.on), "--against", str(self.off), "--require", "P-L15"]), 1)
+
+    def test_matched_composite_needs_one_real_neutral_add_on_each_side(self):
+        self.pin_receiver()
+        for root, original in ((self.on, self.doc), (self.off, self.control)):
+            for failure in ("missing_traced_add", "repeated_traced_add", "non_neutral_traced_ao",
+                            "missing_contact_composite", "no_current_additive_composite"):
+                changed = deepcopy(original)
+                light = changed["frames"][0]["light_samples"]
+                packet = light["contact_composite"]
+                if failure == "missing_traced_add":
+                    packet["taps"] = [dict(pixel=[6, 2], adds=0)]
+                elif failure == "repeated_traced_add":
+                    packet["taps"][0]["adds"] = 2
+                elif failure == "non_neutral_traced_ao":
+                    packet["taps"][0]["ao"] = .99
+                elif failure == "missing_contact_composite":
+                    del light["contact_composite"]
+                else:
+                    light["contact_composite"] = dict(state="unavailable", scene_frame=light["frame"], reason=failure)
+                save(root / "road.json", changed)
+                with self.subTest(side=root.name, failure=failure):
+                    report = self.compare()
+                    self.assertEqual(report["matched_composite_taps"], 1)
+                    self.assertEqual(report["composite_ownership"], "partial")
+                    self.assertIn(failure, report["gaps"])
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(lumen.main([str(self.on), "--against", str(self.off), "--require", "P-L15"]), 1)
+            save(root / "road.json", original)
+
+    def test_contact_composite_refuses_stale_or_relabelled_evidence(self):
+        self.pin_receiver()
+        for key, value in (("scene_frame", 5), ("size", [8, 8]), ("pixel", [2, 4]),
+                           ("ao", True), ("fade", 0), ("support", 0), ("adds", 0)):
+            changed = deepcopy(self.doc)
+            packet = changed["frames"][0]["light_samples"]["contact_composite"]
+            target = packet if key in packet else packet["taps"][0]
+            target[key] = value
+            save(self.on / "road.json", changed)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.compare()
 
     def test_pinned_grid_checks_the_source_and_actual_trace_pixel(self):
         self.pin_receiver()

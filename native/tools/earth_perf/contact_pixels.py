@@ -11,7 +11,7 @@ import math
 from statistics import fmean
 
 from . import sun_reuse
-from .light_receipts import address, count, digest, flag, require
+from .light_receipts import address, count, digest, finite, flag, require
 from .radiosity_receipts import luma
 
 
@@ -136,13 +136,35 @@ def attach(out, row, requested, sha):
 
 
 def bind_taps(out, samples, source):
-    """Join validated gather support to the full-rate receiver, before the composite."""
+    """Bind the gather and the actual traced additions to the same draw and grid."""
     size = out["view"]["size"]
     require(size == source["size"], "Contact clip extent differs from the pinned grid")
+    saved = samples.get("contact_composite")
+    if saved is None:
+        out["contact_display"]["gap"] = "missing_contact_composite"
+        return
+    require(count(saved["scene_frame"]) and saved["scene_frame"] == out["scene_frame"],
+            "Stale contact composite")
+    if saved["state"] == "unavailable":
+        require(isinstance(saved["reason"], str) and saved["reason"].strip(), "Missing composite reason")
+        out["contact_display"]["gap"] = saved["reason"]
+        return
+    require(saved["state"] == "recorded" and saved["size"] == size
+            and len(saved["taps"]) == len(out["taps"]), "Wrong contact composite extent")
     for i, tap in enumerate(out["taps"]):
         patch = samples["gi_route"]["patches"][i]
         require(tap["pixel"] == address(samples["uv"][i], size) == patch["trace_pixel"]
                 and trace_pixel(tap["pixel"], size), "Contact tap misses its trace pixel")
+        actual = saved["taps"][i]
+        require(actual["pixel"] == tap["pixel"] and all(map(count, actual["pixel"]))
+                and count(actual["adds"]), "Wrong contact composite receiver")
+        if actual["adds"]:
+            require(set(actual) == {"pixel", "adds", "ao", "fade", "support"}
+                    and all(finite(actual[k]) for k in ("ao", "fade", "support"))
+                    and actual["fade"] > 0 and actual["support"] > 0, "Invalid traced addition")
+        else:
+            require(set(actual) == {"pixel", "adds"}, "Stale traced addition")
+        tap["traced_add"] = actual
         if tap.get("probe_owned"):
             tap["donor_key"] = patch["donor_key"]
 
@@ -162,8 +184,17 @@ def receiver(a, b, sample):
         require(length > 0 and x["normal"][3] >= .25 and all(
             abs(v/length - n) <= .5/127 + 1e-6 for v, n in zip(normal, sample["normal"])),
             "Corner disagrees with its tapped normal")
+        on, off = x["traced_add"], y["traced_add"]
+        gap = None
+        if any(tap["adds"] > 1 for tap in (on, off)):
+            gap = "repeated_traced_add"
+        elif not (on["adds"] and off["adds"]):
+            gap = "missing_traced_add"
+        elif on["ao"] != 1 or off["ao"] != 1:
+            gap = "non_neutral_traced_ao"
         return dict(gap=None, depth=x["depth"], donor_key=x["donor_key"], roughness=x["roughness"],
-                    filtered_luma_on=x["gi"], filtered_luma_off=y["gi"])
+                    filtered_luma_on=x["gi"], filtered_luma_off=y["gi"],
+                    composite=dict(gap=gap, enabled=on, disabled=off))
     return dict(gap="outside_pinned_grid")
 
 
@@ -262,20 +293,28 @@ def compare(on, off, series, reference, source=None):
                          delta_local_contrast8=u-v if u is not None and v is not None else None))
         if source:
             rows[-1]["gather_receiver"] = receiver(a, b, sample)
-    matched = sum(r["gather_receiver"]["gap"] is None for r in rows) if source else None
     if not rows:
         gaps["no_matched_corner"] += 1
-    if source and not matched:
-        gaps["no_matching_receiver_tap"] += 1
+    matched = accepted = None
+    ownership = "unmeasured"
+    if source:
+        composites = [r["gather_receiver"]["composite"] for r in rows if r["gather_receiver"]["gap"] is None]
+        matched = len(composites)
+        accepted = sum(c["gap"] is None for c in composites)
+        gaps.update(c["gap"] for c in composites if c["gap"])
+        if not matched:
+            gaps["no_matching_receiver_tap"] += 1
+        ownership = "observed" if accepted and not gaps else "partial"
     return dict(state="partial" if gaps else "observed", gaps=dict(gaps), frames=len(series),
                 measured_frames=sum(a["tasks"]["P-L15"]["state"] == "measured" for a in series),
-                contact_source=source, matched_receiver_taps=matched, composite_ownership="unmeasured",
+                contact_source=source, matched_receiver_taps=matched, matched_composite_taps=accepted,
+                composite_ownership=ownership,
                 no_selected_corner=no_corner, sampled=len(rows),
                 darker=sum(r["delta_luma8"] < 0 for r in rows),
                 lighter=sum(r["delta_luma8"] > 0 for r in rows),
                 unchanged=sum(r["delta_luma8"] == 0 for r in rows), samples=rows,
                 scope="Sampled two-wall corrections precede filtering. Display differences are enabled minus "
                       "disabled at its full-resolution coordinate. Local contrast is adjacent mean minus "
-                      "center in PNG luma codes. Neither arm made a room factor. Matched taps establish "
-                      "half-rate probe support before upsampling. Composite acceptance, final surface "
-                      "identity and the number of AO applications remain unmeasured.")
+                      "center in PNG luma codes. Matched composite taps have one recorded traced "
+                      "diffuse addition with AO equal to one on each side. This measurement covers "
+                      "the additive branch before blending. Final display pixels can mix other light.")
