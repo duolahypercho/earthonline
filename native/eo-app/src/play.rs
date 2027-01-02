@@ -47,8 +47,8 @@ const PLAYER_HITCH_BUDGET_MS: f64 = 2.0;
 
 /// Ordinary offscreen play keeps one submission in flight. Waiting for
 /// the survey itself also completes the previous submission on this queue.
-fn offscreen_wait_target<T>(previous: &mut Option<T>, submitted: T, survey: bool) -> Option<T> {
-    if survey {
+fn offscreen_wait_target<T>(previous: &mut Option<T>, submitted: T, city_survey: bool, region_requested: bool) -> Option<T> {
+    if city_survey || region_requested {
         *previous = None;
         Some(submitted)
     } else {
@@ -60,12 +60,24 @@ fn offscreen_wait_target<T>(previous: &mut Option<T>, submitted: T, survey: bool
 #[test]
 fn nanite_survey_waits_for_this_submission_and_resumes_normal_offscreen_queuing() {
     let mut pending = None;
-    assert_eq!(offscreen_wait_target(&mut pending, 1, false), None);
-    assert_eq!(offscreen_wait_target(&mut pending, 2, false), Some(1));
-    assert_eq!(offscreen_wait_target(&mut pending, 3, true), Some(3));
-    assert_eq!(offscreen_wait_target(&mut pending, 4, true), Some(4));
-    assert_eq!(offscreen_wait_target(&mut pending, 5, false), None);
-    assert_eq!(offscreen_wait_target(&mut pending, 6, false), Some(5));
+    assert_eq!(offscreen_wait_target(&mut pending, 1, false, false), None);
+    assert_eq!(offscreen_wait_target(&mut pending, 2, false, false), Some(1));
+    assert_eq!(offscreen_wait_target(&mut pending, 3, true, false), Some(3));
+    assert_eq!(offscreen_wait_target(&mut pending, 4, true, false), Some(4));
+    assert_eq!(offscreen_wait_target(&mut pending, 5, false, false), None);
+    assert_eq!(offscreen_wait_target(&mut pending, 6, false, false), Some(5));
+}
+
+#[cfg(test)]
+#[test]
+fn regional_live_readback_drains_the_current_submission_without_a_city_survey() {
+    let mut pending = None;
+    // A regional request can be the first submission or follow an ordinary queued draw.
+    for current in [10, 20] {
+        assert_eq!(offscreen_wait_target(&mut pending, current, false, true), Some(current));
+        assert_eq!(offscreen_wait_target(&mut pending, current + 1, false, false), None);
+        assert_eq!(offscreen_wait_target(&mut pending, current + 2, false, false), Some(current + 1));
+    }
 }
 
 /// (game_lane.rs test) The game lane's switches as the `--play` line's parser reads them.
@@ -7537,14 +7549,15 @@ mod window {
                 g.ctx.queue.present(surface);
             } else {
                 // Bound the queue and service map callbacks with the same wait.
-                // Only a private, paired Nanite survey needs this frame's copy.
+                // Both private camera surveys and regional command copies
+                // are consumed by presented() before another submission.
                 detail!("offscreen_gpu_wait");
                 #[cfg(unix)]
                 let survey = self.live.as_ref().is_some_and(|s|
                     s.nanite_survey_requested(&g.renderer, self.counters.presented_frames));
                 #[cfg(not(unix))]
                 let survey = false;
-                let target = offscreen_wait_target(&mut self.offscreen_sent, submitted, survey);
+                let target = offscreen_wait_target(&mut self.offscreen_sent, submitted, survey, region_requested);
                 if let Some(index) = target && let Err(e) = g.ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None }) {
                     eprintln!("offscreen GPU submission failed: {e}");
                     el.exit();
