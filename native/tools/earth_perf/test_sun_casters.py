@@ -107,6 +107,135 @@ class CasterCheck(unittest.TestCase):
         self.assertTrue({"no_over_cap_slots", "no_cutout", "no_bounded_skinned", "no_lod_far"}
                         .issubset(report["gaps"]))
 
+    def test_physical_slots_and_window_origin_can_differ_for_the_same_world_cells(self):
+        def remap(v):
+            row = v["caster_feedback"]
+            src = row["source_classes"]
+            src["origin"][0][0] -= 1
+            cells = [c + 1 for c in src["slot_cells"]]
+            cells[0], cells[1] = cells[1], cells[0]
+            src["slot_cells"] = cells
+            row["redraw_commands"][:2] = [512, 513]
+            v["overflow_receipt"]["mask"] = row["cascade_fallback"] = 2
+            row["terrain_accepted"] = 1
+            for group in src["static"].values():
+                for key, value in group.items():
+                    group[key] = (value & 1) << 1 | (value & 2) >> 1
+        for i in (1, 2):
+            self.edit(remap, i, self.full)
+        data = check.verify(self.on, self.full, ordinary=self.off)
+        clip = data["clips"][0]
+        self.assertEqual(clip["paired_draws"], [6, 12])
+        self.assertEqual(clip["unmatched_draws"], [])
+        for kind in (*check.REQUIRED, "over_cap_slots"):
+            self.assertEqual(data["paired_slot_counts"][kind], 2, kind)
+
+    def test_different_control_cells_static_classes_or_counts_do_not_earn_credit(self):
+        original = (self.full / "fixed.json").read_bytes()
+        for field, change in (
+                ("missing_full", lambda r, src: src["origin"][0].__setitem__(0, 8)),
+                ("missing_full", lambda r, src: src["slot_cells"].__setitem__(0, 68)),
+                ("redraw", lambda r, src: src.update(static_redraw_mask=7)),
+                ("commands", lambda r, src: r["redraw_commands"].__setitem__(1, 511)),
+                ("static", lambda r, src: src["static"]["lod_far"].update(candidates=0, accepted=0)),
+                ("overflow", None)):
+            with self.subTest(field=field, change=change):
+                (self.full / "fixed.json").write_bytes(original)
+
+                def substitute(v):
+                    if change is None:
+                        receipt(v, False, over=False)
+                    else:
+                        row = v["caster_feedback"]
+                        change(row, row["source_classes"])
+                for i in (1, 2):
+                    self.edit(substitute, i, self.full)
+                data = check.verify(self.on, self.full)
+                self.assertIn("fixed:unmatched_caster_cells", data["gaps"])
+                self.assertEqual(data["clips"][0]["paired_draws"], [])
+                self.assertEqual(sum(data["paired_slot_counts"].values()), 0)
+                self.assertEqual([m["sim_frame"] for m in data["clips"][0]["unmatched_draws"]], [6, 12])
+                for mismatch in data["clips"][0]["unmatched_draws"]:
+                    self.assertTrue(any(field in c["differences"] for c in mismatch["cells"]))
+
+    def test_good_receipt_cannot_hide_a_static_mismatch_on_another_tick(self):
+        self.edit(lambda v: v["caster_feedback"]["redraw_commands"].__setitem__(0, 514), 1, self.full)
+        data = check.verify(self.on, self.full)
+        self.assertEqual(data["state"], "partial")
+        self.assertEqual(data["clips"][0]["paired_draws"], [12])
+        self.assertIn("fixed:unmatched_caster_cells", data["gaps"])
+        for kind in (*check.REQUIRED, "over_cap_slots"):
+            self.assertEqual(data["paired_slot_counts"][kind], 1, kind)
+
+    def test_unknown_static_classes_cannot_match_a_known_command(self):
+        self.edit(lambda v: v["caster_feedback"]["source_classes"]["static"].update(
+            unknown=dict(candidates=2, accepted=2, rejected=0)), 1, self.full)
+        with self.assertRaisesRegex(ValueError, "unknown or missing static"):
+            check.verify(self.on, self.full)
+
+    def test_shared_overflow_only_draws_confirm_fallback_without_successful_casters(self):
+        def all_rejected(v):
+            v["last_overflow_pages"] = 8
+            v["overflow_receipt"]["mask"] = 255
+            row = v["caster_feedback"]
+            row.update(cascade_fallback=255, redraw_commands=[513]*8, terrain_candidates=255, terrain_accepted=0)
+            src = row["source_classes"]
+            src["static_redraw_mask"] = 255
+            src["static"]["terrain"]["candidates"] = 255
+            for name in ("static", "indexed_props", "agents"):
+                for group in (src[name] or {}).values():
+                    if isinstance(group, dict):
+                        group.update(accepted=0, rejected=group["candidates"])
+        for folder in (self.on, self.full):
+            for i in (1, 2):
+                self.edit(all_rejected, i, folder)
+        data = check.verify(self.on, self.full, ordinary=self.off)
+        self.assertEqual(data["state"], "partial")
+        self.assertEqual(data["clips"][0]["overflow_only_draws"], [6, 12])
+        self.assertEqual(data["clips"][0]["paired_draws"], [])
+        self.assertEqual(data["paired_slot_counts"]["over_cap_slots"], 16)
+        for name in check.REQUIRED:
+            self.assertIn("no_" + name, data["gaps"])
+        # A second, successful route can cover commands alongside this fallback.
+        a, b = self.root / "a", self.root / "b"
+        pair(a, "culled", name="route")
+        pair(b, "full", name="route")
+        data = check.verify(self.on, self.full, also=[(a, b)])
+        self.assertEqual(data["gaps"], [] if data["clips"][0]["comparisons"]["full"]
+                         ["mean_abs_rgb8"] is not None else ["pixel_comparison_needs_pillow"])
+        self.assertEqual(data["paired_slot_counts"]["terrain"], 2)
+        self.assertEqual(data["paired_slot_counts"]["over_cap_slots"], 18)
+
+    def test_effective_capture_lock_in_native_defaults_requires_evidence(self):
+        for folder in (self.on, self.full):
+            replace(folder / "fixed.json", lambda d: d["command_line"].insert(1, "--capture-lock"))
+        with self.assertRaisesRegex(ValueError, "capture lock started"):
+            check.verify(self.on, self.full)
+
+    def test_lock_matches_packs_streaming_and_submitted_agents_including_ordinary(self):
+        from tools.tests.test_virtual_depth import locked_with_poses
+
+        a, b, off = [self.root / ("locked-" + role) for role in ("culled", "full", "ordinary")]
+        for folder, role in zip((a, b, off), ("culled", "full", "ordinary")):
+            pair(folder, role, name="cross")
+            locked_with_poses(folder)
+        data = check.verify(a, b, ordinary=off)
+        lock = data["clips"][0]["capture_lock"]
+        self.assertEqual(lock["arms"], 3)
+        self.assertEqual(lock["agent_poses"]["matched_draws"], 3)
+        for root, error, change in (
+                (off, "different capture lock", lambda d: d["settle_at_start"]["lock"].update(pack_digest="a"*16)),
+                (a, "did not hold", lambda d: d["settle_at_start"]["lock"].update(flushed=False)),
+                (b, "lost streaming stability", lambda d: d["frames"][1].update(uploads_pending=1)),
+                (off, "stale submitted", lambda d: d["frames"][1]["agent_pose"].update(feed_current=False))):
+            with self.subTest(error=error):
+                path = root / "cross.json"
+                original = path.read_bytes()
+                replace(path, change)
+                with self.assertRaisesRegex(ValueError, error):
+                    check.verify(a, b, ordinary=off)
+                path.write_bytes(original)
+
     def test_tampered_command_or_fallback_is_invalid(self):
         for change in (
                 lambda r: r["redraw_commands"].__setitem__(0, 512),

@@ -95,11 +95,29 @@ def classify(receipt, layout, posed, table):
                 rejected_commands=rejected, c0_inputs=inputs, classes=classes)
 
 
+def source_cells(src, counts):
+    """Use sun.page_keys addressing with the delayed ticket's origin and slots."""
+    require(set(src["static"]) == set(STATIC), "unknown or missing static caster classes")
+    cells = []
+    for slot, cell in enumerate(counts["slot_cells"]):
+        if cell is None:
+            continue
+        level, local = divmod(cell, 64)
+        x, y = src["origin"][level]
+        bit = 1 << slot
+        cells.append(dict(world_cell=[level, x + local % 8, y + local // 8], slot=slot,
+                          redraw=bool(src["static_redraw_mask"] & bit), commands=counts["commands_by_slot"][slot],
+                          overflow=bool(counts["fallback_mask"] & bit),
+                          static=[k for k in STATIC if src["static"][k]["candidates"] & bit]))
+    return cells
+
+
 class Receipts:
     """Join an async result by owner/serial, once, to a saved source view when available."""
 
-    def __init__(self, posed):
+    def __init__(self, posed, *, include_cells=False):
         self.posed = posed
+        self.include_cells = include_cells
         self.tables = {}
         self.last = None
 
@@ -130,9 +148,11 @@ class Receipts:
         self.last = serial
         source_tick, source = self.tables.get(serial, (None, None))
         src = receipt["source_classes"]
+        counts = classify(receipt, vsm["layout"], self.posed, source)
+        if self.include_cells:
+            counts["source_cells"] = source_cells(src, counts)
         return dict(state="recorded", source_sim_frame=source_tick, source_eye=src["eye"],
-                    source_axes=src["axes"], **identity,
-                    **classify(receipt, vsm["layout"], self.posed, source))
+                    source_axes=src["axes"], **identity, **counts)
 
 
 def inputs(folder, role):
@@ -144,6 +164,36 @@ def inputs(folder, role):
             f"wrong {role} shadow route")
     specs, plan, (commit, common, settings) = sun.inputs(folder, modes[0])
     return specs, modes[0], (commit, plan, [k for k in common if k not in POSED], settings)
+
+
+def cell_differences(culled, full):
+    """The full C0 posed lists have no per-cell masks. Static work must agree."""
+    on, off = ({tuple(c["world_cell"]): c for c in r["source_cells"]} for r in (culled, full))
+    issues = []
+    for key in sorted(on.keys() | off.keys()):
+        if key not in on or key not in off:
+            changed = ["missing_culled" if key not in on else "missing_full"]
+        else:
+            changed = [k for k in ("redraw", "commands", "overflow", "static") if on[key][k] != off[key][k]]
+        if changed:
+            issues.append(dict(world_cell=key, differences=changed))
+    return issues
+
+
+def capture_lock(args, folders, name):
+    if "--capture-lock" not in args:
+        return None
+    # virtual_depth uses this module's receipt decoder as well.
+    from .virtual_depth import check_capture_lock
+
+    def snapshot(folder):
+        # Keep only the lock inputs between arms of large route captures.
+        doc = json.loads((folder / (name + ".json")).read_bytes())
+        keys = ("sim_frame", "uploads_pending", "streaming_settled", "camera_phase", "agent_pose", "sun_sim_time_s")
+        return dict(agents=doc.get("agents"), settle_at_start=doc.get("settle_at_start"),
+                    frames=[{k: row[k] for k in keys if k in row} for row in doc["frames"]])
+
+    return check_capture_lock(args, [snapshot(folder) for folder in folders.values()])
 
 
 def verify(culled, full, *, ordinary=None, also=()):
@@ -177,7 +227,7 @@ def verify(culled, full, *, ordinary=None, also=()):
                 try:
                     runs[role] = sun.inspect(folder, spec, revision, "ordinary" if role == "ordinary" else layout,
                                              release, walking="player" in spec,
-                                             caster_check=Receipts(role == "culled"))
+                                             caster_check=Receipts(role == "culled", include_cells=True))
                 except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
                     raise ValueError(f"{role}/{name}: {exc}") from exc
                 run = runs[role]
@@ -189,11 +239,12 @@ def verify(culled, full, *, ordinary=None, also=()):
                 if "no_completed_feedback" in run["signals"]:
                     gaps.add(f"{name}:{role}:missing_feedback")
 
+            lock = capture_lock(release["defaults"] + profile[2], folders, name)
             comparisons = {key: sun.compare(folders["culled"], runs["culled"], folders[key], run)
                            for key, run in runs.items() if key != "culled"}
             if any(c["mean_abs_rgb8"] is None for c in comparisons.values()):
                 gaps.add("pixel_comparison_needs_pillow")
-            paired = []
+            paired, overflow_only, mismatches = [], [], []
             for view, control in zip(runs["culled"]["frames"], runs["full"]["frames"]):
                 r, reference = view["casters"], control["casters"]
                 if r["state"] != "recorded" or reference["state"] != "recorded":
@@ -201,22 +252,33 @@ def verify(culled, full, *, ordinary=None, also=()):
                 # An async read can describe warm-up or a different point on the
                 # route. Preserve its diagnostics without counting a comparison.
                 source = ("age", "source_sim_frame", "source_eye", "source_axes")
-                if (not r["mapped_slots"] or not reference["mapped_slots"] or r["age"] > view["sim_frame"]
-                        or any(r[k] != reference[k] for k in source)):
+                if (not (r["mapped_slots"] or reference["mapped_slots"])
+                        or r["age"] > view["sim_frame"] or any(r[k] != reference[k] for k in source)):
                     continue
-                paired.append(view["sim_frame"])
+                tick = view["sim_frame"]
+                differences = cell_differences(r, reference)
+                if differences:
+                    # A different static baseline cannot establish a posed-only change.
+                    mismatches.append(dict(sim_frame=tick, cells=differences))
+                    gaps.add(f"{name}:unmatched_caster_cells")
+                    continue
+                if r["over_cap_slots"] == r["mapped_slots"]:
+                    overflow_only.append(tick)
+                else:
+                    paired.append(tick)
                 totals["over_cap_slots"] += r["over_cap_slots"]
                 for kind, values in r["classes"].items():
                     totals[kind] += values["accepted"]
-            if not paired:
+            if not paired and not overflow_only:
                 gaps.add(f"{name}:no_paired_caster_receipts")
-            evidence.append(dict(name=name, mode=layout, paired_draws=paired, runs=runs,
-                                 comparisons=comparisons))
+            evidence.append(dict(name=name, mode=layout, paired_draws=paired, runs=runs, capture_lock=lock,
+                                 overflow_only_draws=overflow_only, unmatched_draws=mismatches, comparisons=comparisons))
 
     gaps.update("no_" + key for key in (*REQUIRED, "over_cap_slots") if not totals[key])
     return dict(state="partial" if gaps else "observed", commit=revision, exe_sha256=release["exe_sha256"], gaps=sorted(gaps),
                 clips=evidence, paired_slot_counts=totals, depth_and_alpha="unmeasured",
-                scope="Counts are slots on distinct completed submissions returned at matched saved draws. "
+                scope="Counts are world cells with matching static classes, redraw, command counts and overflow. "
+                      "Overflow-only draws count only toward fallback. "
                       "Warm-up, repeated and mismatched source views or ages are excluded. "
                       "Null source frame means an unsaved submission. "
                       "FULL retains the C0 posed lists. Ordinary cascades can have different terrain inputs. "
