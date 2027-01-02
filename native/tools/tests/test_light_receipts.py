@@ -297,6 +297,90 @@ class LightingReceipts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check.composite_probes(dict(record, samples=bad), [[2, 4]])
 
+    def install_clustered_pair(self):
+        points = ([4, 4], [4, 8], [2, 8], [8, 8])
+        taps = [dict(full_xy=xy, state="accepted_lit", depth=.25, normal_rgb10=1023, response=[1, 0, 0, .5],
+                     **{"class": "opaque"}) for xy in points]
+        raster = [dict(t, candidates=1, terms=2, diffuse_rgb=[3, 0, 0], gain=.5,
+                       contribution_rgb=[1.5, 0, 0]) for t in taps]
+        ray = [dict(t, response_gain=[1, 0, 0], upsampled_rgb=[2, 1, 0],
+                    contribution_rgb=[2, 0, 0]) for t in taps]
+        empty = dict(state="no_pixels", pixels=0, no_response=0, dark_footprint=0, rejected_taps=0,
+                     accepted_dark=0, positive=0, nearest_accepted=0, sample=None)
+        classes = dict(opaque=dict(empty, state="positive", pixels=4, positive=4,
+                                   sample=dict(pixel=points[0], linear_rgb=[2, 0, 0])),
+                       props=empty, vehicles=empty, people=empty)
+        active = dict(state="measured", scene_frame=144, size=[10, 10], tagged=True, classes=classes,
+                      vehicle_slots=1, eligible_lights=1, glass_excluded=0, no_primary=96, samples=ray)
+        off = dict(state="recorded", scene_frame=144, size=[10, 10], capacity=16, samples=raster)
+        replace(self.path, lambda s: s["taa"]["restir_inputs"].update(receiver_contributions=active))
+        replace(self.off / "shop.json", lambda s: s["light_samples"].update(clustered_receivers=off))
+
+    def test_receiver_pair_matches_only_same_class_depth_normal_and_response(self):
+        self.install_clustered_pair()
+        old, current = check.verify(self.off, self.on)["poses"]
+        self.assertEqual(old["receiver_comparison"]["state"], "unavailable")
+        result = current["receiver_comparison"]
+        self.assertEqual(result["matched"], 4)
+        self.assertEqual(result["samples"][0]["direct_minus_clustered_rgb"], [.5, 0, 0])
+
+        def change(shot):
+            rows = shot["light_samples"]["clustered_receivers"]["samples"]
+            rows[0].update(depth=.5)
+            rows[1].update(normal_rgb10=1022)
+            rows[2].update(response=[1, 0, 0, .25])
+            rows[3]["class"] = "props"
+
+        replace(self.off / "shop.json", change)
+        result = check.verify(self.on, self.off)["poses"][1]["receiver_comparison"]
+        self.assertEqual(result["matched"], 0)
+        for tap in result["samples"]:
+            self.assertEqual(tap["state"], "different_receiver")
+            self.assertNotIn("direct_minus_clustered_rgb", tap)
+
+    def test_clustered_rejects_stale_or_inconsistent_light(self):
+        self.install_clustered_pair()
+        path = self.off / "shop.json"
+        data = path.read_bytes()
+        for edit in (lambda r: r.update(scene_frame=143), lambda r: r.update(size=[9, 10]),
+                     lambda r: r["samples"].pop(),
+                     lambda r: r["samples"][0].update(full_xy=[5, 5]),
+                     lambda r: r["samples"][0].update(candidates=17),
+                     lambda r: r["samples"][0].update(state="candidate_overflow", candidates=17),
+                     lambda r: r["samples"][0].update(terms=0),
+                     lambda r: r["samples"][0].update(gain=.4),
+                     lambda r: r["samples"][3].update(normal_rgb10=0),
+                     lambda r: r["samples"][3].update(response=[1, 0, 0, 0])):
+            path.write_bytes(data)
+            replace(path, lambda r: edit(r["light_samples"]["clustered_receivers"]))
+            with self.assertRaises(ValueError):
+                check.verify(self.on, self.off)
+        path.write_bytes(data)
+        stale = json.loads(path.read_text())["light_samples"]["clustered_receivers"]
+        replace(self.path, lambda s: s["light_samples"].update(clustered_receivers=stale))
+        with self.assertRaisesRegex(ValueError, "stale clustered"):
+            check.verify(self.on)
+
+    def test_clustered_fallbacks_and_old_di_do_not_get_zero_energy_credit(self):
+        self.install_clustered_pair()
+        path = self.off / "shop.json"
+
+        def change(shot):
+            rows = shot["light_samples"]["clustered_receivers"]["samples"]
+            for i, state in enumerate(("candidate_overflow", "unsupported_people", "ambiguous_fragment")):
+                rows[i] = dict(full_xy=rows[i]["full_xy"], state=state, candidates=17 if not i else 2)
+
+        def legacy(shot):
+            tap = shot["taa"]["restir_inputs"]["receiver_contributions"]["samples"][3]
+            for k in check.SURFACE:
+                del tap[k]
+
+        replace(path, change)
+        replace(self.path, legacy)
+        result = check.verify(self.on, self.off)["poses"][1]["receiver_comparison"]
+        self.assertEqual(result["state"], "unavailable")
+        self.assertEqual([r["state"] for r in result["samples"]], ["no_pair"]*3 + ["unrecorded_surface"])
+
     def test_checked_receiver_classes_distinguish_lit_dark_missing_and_legacy(self):
         empty = dict(state="no_pixels", pixels=0, no_response=0, dark_footprint=0,
                      rejected_taps=0, accepted_dark=0, positive=0, nearest_accepted=0, sample=None)

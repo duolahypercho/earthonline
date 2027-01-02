@@ -260,6 +260,90 @@ def source_probes(di, data, base, frame, points):
     return dict(probes, samples=samples)
 
 
+SURFACE = ("depth", "normal_rgb10", "response")
+
+
+def surface(tap):
+    if not any(k in tap for k in SURFACE):
+        return None
+    require(all(k in tap for k in SURFACE), "incomplete saved receiver surface")
+    depth, normal, response = (tap[k] for k in SURFACE)
+    require(finite(depth) and 0 <= depth <= 1 and count(normal) and normal < 1 << 30
+            and len(response) == 4 and all(map(finite, response)), "invalid saved receiver surface")
+    return depth, normal, response
+
+
+def clustered_receivers(samples, routes, size, frame):
+    record = samples.get("clustered_receivers")
+    if record is None:
+        return dict(state="unavailable", reason="not_recorded" if not routes["active"] else "stochastic")
+    require(not routes["active"] and record["scene_frame"] == frame, "stale clustered reference")
+    if record["state"] == "unavailable":
+        require(record.get("reason") and "samples" not in record, "unavailable reference carries samples")
+        return record
+    require(record["state"] == "recorded" and record["size"] == size and record["capacity"] == 16
+            and len(record["samples"]) == len(UV), "wrong clustered receipt extent")
+    for i, (tap, uv) in enumerate(zip(record["samples"], UV)):
+        pixel = address(uv, size)
+        full = [2*min(p//2, max(0, d//2-1)) for p, d in zip(pixel, size)]
+        state, candidates = tap["state"], tap["candidates"]
+        require(tap["full_xy"] == full and all(map(count, tap["full_xy"])) and count(candidates),
+                "wrong clustered cell or candidate count")
+        if state in ("no_composite_sample", "unsupported_people", "glass_excluded", "candidate_overflow",
+                     "no_matching_fragment", "ambiguous_fragment"):
+            require(not (set(tap) - {"state", "full_xy", "candidates"})
+                    and (state != "candidate_overflow" or candidates > record["capacity"])
+                    and (state != "ambiguous_fragment" or 2 <= candidates <= record["capacity"]),
+                    "unmatched receiver carries a contribution")
+            continue
+        identity = surface(tap)
+        require(identity is not None and 0 < candidates <= record["capacity"]
+                and tap["class"] in ("opaque", "props", "vehicles")
+                and routes[tap["class"]]["owner"] == "raster", "clustered diffuse owner or surface mismatch")
+        if full == pixel:
+            # The saved full-resolution layers independently address this exact cell.
+            layers = samples["layers"]
+            n = layers["normal"]["patches"][i]["rgba"]
+            packed = sum(round(x*1023) << (10*k) for k, x in enumerate(n[:3]))
+            require(.5 <= n[3] < .85 and packed == identity[1]
+                    and layers["diffuse_factor"]["patches"][i]["rgba"] == identity[2],
+                    "clustered sample and saved surface disagree")
+        terms, gain, rgb, applied = (tap[k] for k in ("terms", "gain", "diffuse_rgb", "contribution_rgb"))
+        require(count(terms) and finite(gain) and gain >= 0 and xyz(rgb) and xyz(applied)
+                and min(rgb+applied) >= 0 and (terms or not any(rgb))
+                and all(math.isclose(gain*x, y, rel_tol=1e-5, abs_tol=1e-8) for x, y in zip(rgb, applied))
+                and state == ("no_supported_term" if not terms else "accepted_lit" if any(applied) else "accepted_dark"),
+                "clustered diffuse contribution mismatch")
+    return record
+
+
+def compare_receivers(active, reference):
+    direct, clustered = active["receiver_contributions"], reference["clustered_receivers"]
+    if direct["state"] != "measured" or "samples" not in direct or clustered["state"] != "recorded":
+        return dict(state="unavailable", direct=direct.get("reason", direct["state"]),
+                    clustered=clustered.get("reason", clustered["state"]))
+    rows = []
+    require(len(direct["samples"]) == len(clustered["samples"]), "missing receiver cells")
+    for ray, raster in zip(direct["samples"], clustered["samples"]):
+        require(ray["full_xy"] == raster["full_xy"], "cross-arm receiver address mismatch")
+        row = dict(full_xy=ray["full_xy"], direct_state=ray["state"], clustered_state=raster["state"])
+        if any(tap["state"] not in ("accepted_lit", "accepted_dark") for tap in (ray, raster)):
+            row.update(state="no_pair")
+        elif surface(ray) is None:
+            row.update(state="unrecorded_surface")
+        elif ray["class"] != raster["class"] or surface(ray) != surface(raster):
+            row.update(state="different_receiver")
+        else:
+            a, b = ray["contribution_rgb"], raster["contribution_rgb"]
+            row.update(state="matched_surface", receiver=ray["class"], direct_rgb=a, clustered_rgb=b,
+                       direct_minus_clustered_rgb=[x-y for x, y in zip(a, b)])
+        rows.append(row)
+    matched = sum(r["state"] == "matched_surface" for r in rows)
+    return dict(state="observed" if matched else "unavailable", matched=matched, samples=rows,
+                scope="Saved diffuse samples at matching class, depth, normal and response. "
+                      "DI proposals may include additional dynamic lights. No lamp identity, frame total or parity claim.")
+
+
 def composite_probes(record, points):
     require(len(record["samples"]) == len(points), "incomplete composite probes")
     for tap, xy in zip(record["samples"], points):
@@ -267,6 +351,7 @@ def composite_probes(record, points):
         if tap["state"] == "no_composite_sample":
             require("contribution_rgb" not in tap, "missing composite sample carries light")
             continue
+        surface(tap)  # May be absent on captures predating surface stamps.
         gain, received, applied = (tap[k] for k in ("response_gain", "upsampled_rgb", "contribution_rgb"))
         require(all(xyz(v) and min(v) >= 0 for v in (gain, received, applied))
                 and all(math.isclose(x*y, z, rel_tol=1e-5, abs_tol=1e-8) for x, y, z in zip(gain, received, applied)),
@@ -525,6 +610,7 @@ def lighting(folder, name, shot, frame, size, check, run):
                 source_status=direct["source_status"], sky=gathered, submitted_di=actual,
                 local_atlas=direct["local_atlas"], receiver_masks=probes_seen,
                 source_probes=dict(state="unavailable", reason=reason) if reference else sources,
+                clustered_receivers=clustered_receivers(shot["light_samples"], routes, size, frame),
                 receiver_contributions=receiver_contributions(di, routes, actual, frame, size))
 
 
@@ -671,6 +757,9 @@ def verify(folder, against=None):
                 require(all(a["lights"][k] == b["lights"][k]
                             for k in ("path", "mode", "diffuse_classes", "source_status")),
                         "unmatched DI ownership or route")
+            else:
+                on, off = (a, b) if a["lights"]["active"] else (b, a)
+                result["receiver_comparison"] = compare_receivers(on["lights"], off["lights"])
             if contrast != "virtual-shadow-maps":
                 require(all(a["vsm"][k] == b["vsm"][k] for k in ("active", "allocated", "layout")),
                         "unmatched VSM route")
