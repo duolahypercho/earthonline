@@ -226,7 +226,7 @@ fn noinline_on() -> bool {
 pub(super) fn noinline(label: Option<&str>, source: String) -> String {
     // These full material variants can lose the compiler even on the last
     // isolated retry. Keep the ordinary fragment and every vertex unchanged.
-    if let Some(name @ ("agent-opaque" | "agent-car-receiver" | "agent-opaque-car-rt" | "draw-opaque-special")) = label {
+    if let Some(name @ ("agent-opaque" | "agent-car-receiver" | "agent-opaque-car-rt" | "draw-opaque-special" | "draw-opaque-rt-special")) = label {
         if for_size() && noinline_on() {
             return keep_out(name, source, &["look_light"]);
         }
@@ -563,7 +563,7 @@ mod tests {
     #[test]
     fn full_material_recovery_is_scoped_to_size_builds_and_exact_labels() {
         let src = "float3 look_light(\n) {\n    return float3(1.);\n}\n";
-        for label in ["agent-opaque", "agent-car-receiver", "agent-opaque-car-rt", "draw-opaque-special"] {
+        for label in ["agent-opaque", "agent-car-receiver", "agent-opaque-car-rt", "draw-opaque-special", "draw-opaque-rt-special"] {
             let build = || noinline(Some(label), src.to_string());
             assert_eq!(build(), src);
             assert_eq!(with(&FRESH, build), src);
