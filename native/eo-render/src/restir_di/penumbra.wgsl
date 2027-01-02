@@ -214,8 +214,27 @@ fn rdi_multiple(r: DiReservoir) -> bool {
         ((r.m & RDI_TOP_MARK) != 0u && (r.m & RDI_NO_RANK) != RDI_NO_RANK);
 }
 
-// The same, stored for the history: the unshadowed light (the draw left it in the reservoir's
-// position words), the share of it that arrives, plus 2 where a moving instance stopped a ray.
+// Keep the full half-float precision of the visible share. Adding a flag
+// to a small share loses the dim lamp when a mover blocks the bright one.
+// Use the sign for moving hits and a distinct code if the share stores
+// as zero, since the sign of a zero need not survive a texture write.
+const RDI_MOVER_DARK: f32 = 2.0;
+
+fn rdi_stored_share(share: f32, moved: bool) -> f32 {
+    if (!moved) { return share; }
+    let dark = (pack2x16float(vec2f(share, 0.)) & 0x7fffu) == 0u;
+    return select(-share, RDI_MOVER_DARK, dark);
+}
+
+fn rdi_share_moved(code: f32) -> bool {
+    return code < 0. || code == RDI_MOVER_DARK;
+}
+
+fn rdi_visible_share(code: f32) -> f32 {
+    return select(abs(code), 0., code == RDI_MOVER_DARK);
+}
+
+// Store unshadowed RGB and the current share for the history.
 @compute @workgroup_size(8, 8)
 fn restir_shade_ratio(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= rdi.size.x || gid.y >= rdi.size.y) { return; }
@@ -231,7 +250,7 @@ fn restir_shade_ratio(@builtin(global_invocation_id) gid: vec3<u32>) {
             let lighting = rdi_shaded(r, surf);
             let got = lighting.visible;
             let share = clamp(lk_luma(got) / max(lk_luma(free), 1e-6), 0.0, 1.0);
-            out = vec4<f32>(rdi_stored_free(free), share + select(0.0, 2.0, rdi_hit_mover));
+            out = vec4<f32>(rdi_stored_free(free), rdi_stored_share(share, rdi_hit_mover));
             // Free RGB remains the support key for the next frame. Preserve
             // the actual visible mixture after carry has consumed the old bank.
             if (rdi_multiple(r)) {
@@ -348,8 +367,7 @@ fn restir_history_blend(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let dims = vec2<i32>(rdi.size.xy);
     let owner = rdi_share_owner(was.w);
-    let now = incident.a;
-    let share = now - select(0.0, 2.0, now >= 1.5);
+    let share = rdi_visible_share(incident.a);
     var moved = false;
     var sum = 0.0;
     var squares = 0.0;
@@ -362,12 +380,12 @@ fn restir_history_blend(@builtin(global_invocation_id) gid: vec3<u32>) {
             let h = textureLoad(rdi_history_in, q, 0);
             let raw = textureLoad(rdi_rad_in, q, 0);
             if (h.w == 0.0 || rdi_share_owner(h.w) != owner || !any(raw.rgb > vec3f(0.0))) { continue; }
-            let c = raw.a;
-            moved = moved || (max(abs(dx), abs(dy)) <= RDI_MOVER_REACH && c >= 1.5);
-            let s = c - select(0.0, 2.0, c >= 1.5);
+            let hit = rdi_share_moved(raw.a);
+            moved = moved || (max(abs(dx), abs(dy)) <= RDI_MOVER_REACH && hit);
+            let s = rdi_visible_share(raw.a);
             // the fast share: about the last four frames
             let fast = select(h.y + (s - h.y) * max(1.0 / (h.z + 1.0), 0.25), s,
-                c >= 1.5 || rdi_share_hold(h.w) > 1.0);
+                hit || rdi_share_hold(h.w) > 1.0);
             sum += fast;
             squares += fast * fast;
             count += 1.0;

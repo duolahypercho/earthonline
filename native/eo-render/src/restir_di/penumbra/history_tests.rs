@@ -146,6 +146,9 @@ fn check_support(with_history: bool, three_lamps: bool) {
     let only_blue = [red, GpuLight { pos: [2., 4., 0.], ..blue }];
     let only_red = [GpuLight { pos: [2., 4., 0.], ..red }, blue];
     let dim_blue = [only_red[0], GpuLight { intensity: 0.01, ..blue }];
+    // The offset lamp remains visible when the red lamp is blocked.
+    // Its share rounds away if the mover flag adds 2 before storage.
+    let dim_visible = [red, GpuLight { intensity: 0.5, ..only_blue[1] }];
     // Top mode traces the three red lamps separately. Both residuals
     // clear the blocker, but only one of them can win the draw.
     let five = [
@@ -180,6 +183,15 @@ fn check_support(with_history: bool, three_lamps: bool) {
         ("blocked pair edge", &overlaps, [0., 3.], 1, [1.; 2]),
         ("top residual", &five, [0.; 2], 1, [1.; 2]),
         ("top residual", &five, [0.; 2], 1, [2.; 2]),
+        // Keep the same rays and change only the blocker classification.
+        // Static history warms, the moving hit resets it, and the hold
+        // prevents the next static frame from inheriting the old age.
+        ("dim blue visible", &dim_visible, [0.; 2], 1, [1.; 2]),
+        ("dim blue visible", &dim_visible, [0.; 2], 1, [2.; 2]),
+        ("dim blue visible", &dim_visible, [0.; 2], 2, [1.; 2]),
+        ("dim blue visible", &dim_visible, [0.; 2], 1, [1.; 2]),
+        ("dark static", &both[..1], [0.; 2], 1, [1.; 2]),
+        ("dark mover", &both[..1], [0.; 2], 2, [1.; 2]),
     ]);
     if !with_history {
         // In the fresh control use the same lamp, surface depth and normals.
@@ -359,6 +371,7 @@ fn check_support(with_history: bool, three_lamps: bool) {
             }
         }
     }
+    let mut dim_reference = None;
     for (i, &(name, list, z, scene, expected)) in rows.iter().enumerate() {
         if three_lamps {
             let at = (pick_start + i as u64 * pick_bytes) as usize;
@@ -407,6 +420,28 @@ fn check_support(with_history: bool, three_lamps: bool) {
                 continue;
             }
             let age = expected[x % 2];
+            if name == "dim blue visible" {
+                let tap = &audit["samples"][x % 2];
+                let visible = &tap["centre_visible_rgb"];
+                let blue = visible[2].as_f64().unwrap();
+                assert!(free[0] > 0. && free[2] > 0. && blue > 0.);
+                assert_eq!(visible[0].as_f64(), Some(0.));
+                let red = tap["unshadowed_rgb"][0].as_f64().unwrap();
+                let expected = 0.0722 * blue / (0.2126 * red + 0.0722 * blue);
+                assert!(expected > 0. && expected < 1. / 1024.);
+                let share = free[3].abs();
+                assert!((f64::from(share) - expected).abs() <= 0.002 * expected,
+                    "{name} scene={scene} expected share {expected} got {free:?}");
+                assert_eq!(free[3] < 0., scene == 2, "{name} mover flag");
+                assert_eq!(tap["current_share"], serde_json::json!(share), "{name} reported share");
+                assert_eq!(&history[..3], &[share, share, age], "{name} scene={scene} x={x}");
+                assert_eq!([resolved[0], resolved[1], resolved[3]], [0., 0., 1.]);
+                assert!((f64::from(resolved[2]) - blue).abs() <= 0.002 * blue,
+                    "{name} scene={scene} x={x} expected {blue} got {resolved:?}");
+                let reference = dim_reference.get_or_insert((share, resolved));
+                assert_eq!(*reference, (share, resolved), "{name} changed with blocker class");
+                continue;
+            }
             if name == "dim blue blocked" {
                 let tap = &audit["samples"][x % 2];
                 assert!(tap["unshadowed_rgb"][2].as_f64().unwrap() > 0.);
@@ -495,7 +530,13 @@ fn check_support(with_history: bool, three_lamps: bool) {
                 assert!(free[..3].iter().sum::<f32>() > 0., "{name} x={x}");
                 let blocked = solid_blocker && z[x % 2] == 0.;
                 let share = if blocked { 0. } else { 1. };
-                assert_eq!(free[3], share + if scene == 2 { 2. } else { 0. }, "{name} x={x}");
+                if scene == 2 {
+                    assert!(blocked, "{name} must exercise a fully blocked moving shadow");
+                    assert_eq!(free[3], 2., "{name} x={x}");
+                } else {
+                    assert_eq!(free[3], share, "{name} x={x}");
+                }
+                assert_eq!(audit["samples"][x % 2]["current_share"].as_f64(), Some(f64::from(share)), "{name}");
                 assert_eq!(&history[..2], &[share, share], "{name} x={x}");
                 for c in 0..3 {
                     assert_eq!(resolved[c], free[c] * share, "{name} x={x} c={c}");
