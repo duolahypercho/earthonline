@@ -884,10 +884,19 @@ impl PeopleStrandsGpu {
             "hero-strands-resolved", &draw_mod, "strand_fringe_fs", Some(wgpu::BlendState::ALPHA_BLENDING),
             false, wgpu::CompareFunction::GreaterEqual, false, true, false));
         let ordered = (measured_scalp && features.strand_depth_order).then(|| {
-            // List overflow uses this same ordered pipeline. The fragment
-            // pays coverage once and COLOR writes preserve focus distance.
+            // The fragment emits covered radiance and remaining transmittance.
+            // The only blend product left is destination times transmittance.
+            // The list overflow draw shares this pipeline and preserves focus.
+            let blend = wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::SrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::REPLACE,
+            };
             let pipe = make_draw_pipe(
-                "hero-strands-ordered", &draw_mod, "strand_ordered_fs", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                "hero-strands-ordered", &draw_mod, "strand_ordered_fs", Some(blend),
                 false, wgpu::CompareFunction::GreaterEqual, false, true, true);
             (order::Order::new(d, &live_verts_buf), pipe)
         });
