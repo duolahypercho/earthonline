@@ -105,10 +105,10 @@ def feedback(vsm, table, last):
     return serial
 
 
-def inspect(folder, spec, commit, mode):
+def inspect(folder, spec, commit, mode, *, walking=False, caster_check=None):
     raw = json.loads((folder / (spec["name"] + ".json")).read_bytes())
     enabled, pyramid, _ = MODES[mode]
-    step = clip.clip_sequence(spec, raw, commit, enabled)
+    step = clip.clip_sequence(spec, raw, commit, enabled, walking=walking)
     planned = json.loads((folder / "inputs.json").read_bytes())["args"]
     require(launch(raw["command_line"]) == launch(planned) and route(raw["command_line"], mode)
             and raw["sun_clock"] in ("fixed", "keyed", "simulation")
@@ -122,7 +122,9 @@ def inspect(folder, spec, commit, mode):
     owner = last_tick = last_table = None
     for n, row in enumerate(raw["frames"]):
         tick = n * step
-        frame = clip.clip_frame(folder, spec, raw, row, n, tick)
+        frame = clip.clip_frame(folder, spec, raw, row, n, tick, walking=walking)
+        if walking:
+            frame["player"] = {k: row["player"][k] for k in ("step", "feet")}
         vsm = row["virtual_shadow_maps"]
         result = clip.clip_pages(vsm, enabled, previous, max(0, tick-step+1), frame, gaps)
         if result["fallback"]:
@@ -195,6 +197,8 @@ def inspect(folder, spec, commit, mode):
             require(not vsm.get("clipmap_table") and not vsm.get("c0_table")
                     and (vsm["allocated"] or not (vsm.get("caster_feedback") or vsm.get("overflow_receipt"))),
                     "stale inactive page data")
+        if caster_check is not None:
+            frame["casters"] = caster_check(row)
         frames.append(frame)
         previous = vsm
     context = {k: raw.get(k) for k in ("width", "height", "look_debug", "weather", "day_of_year", "sky_state_input",
@@ -217,6 +221,7 @@ def compare(base, run, other, control):
     for a, b in zip(run["frames"], control["frames"]):
         require(all(a[k] == b[k] for k in ("file", "sim_frame", "time_of_day", "camera", "lens")),
                 f"unmatched camera or clock at {a['file']}")
+        require(a.get("player") == b.get("player"), f"unmatched player at {a['file']}")
         result["frames"] += 1
         result["changed_pngs"] += int(a["sha256"] != b["sha256"])
         if Image is None:
