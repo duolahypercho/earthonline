@@ -789,7 +789,7 @@ fn settle(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut Mod
 /// pumps once a frame (`SETTLE_IDLE_PERIOD`), as play does, not every millisecond.
 static SETTLE_PACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// A settle's pump period while nothing is left for this thread to write or
-/// evict (60 Hz). Every pump is also a `Renderer::update`, which steps the
+/// evict (60 Hz). Every pump updates the streaming camera, which steps the
 /// world clock a frame (the shots pin it): at a millisecond's pause the clocks
 /// that run ran several times the wall (some 500 pumps a second) for the whole wait.
 const SETTLE_IDLE_PERIOD: std::time::Duration = std::time::Duration::from_micros(16_667);
@@ -830,7 +830,7 @@ fn settle_p_mode(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &
             }
         }
         // Keep the GPU fed so the LOD state follows (and queued writes land).
-        renderer.update(&ctx.queue, cam);
+        renderer.update_streaming(&ctx.queue, cam);
         eo_render::pace::submit_tick(&ctx.device, &ctx.queue); // always counted (an empty submit counts only with queued writes)
         // (`--rt-gi`) the traced scene round the camera built before a frame is drawn (nothing without the pass).
         let rt_ready = !run_rt || renderer.rt_prepare();
@@ -870,7 +870,7 @@ fn settle_rt(ctx: &GpuContext, renderer: &Renderer, cam: &Camera, timeout_s: f64
         return Ok(0.0);
     }
     let t = Instant::now();
-    renderer.update(&ctx.queue, cam);
+    renderer.update_streaming(&ctx.queue, cam);
     loop {
         if renderer.rt_prepare() {
             break;

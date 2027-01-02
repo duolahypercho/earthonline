@@ -212,6 +212,7 @@ needs-gpu  eo-render  test:integration  count_overflow_window::an_overflow_outsi
 needs-gpu  eo-render  test:integration  count_shadow_recovery::a_recovery_bounds_every_cascade_for_its_next_refresh
 needs-gpu  eo-render  test:integration  count_turns::turning_back_to_a_view_seen_seconds_ago_overflows_no_list
 needs-gpu  eo-render  test:integration  culling::bounded_lists_count_their_guards
+needs-gpu  eo-render  test:integration  culling::bounded_streaming_pumps_do_not_claim_a_draw
 needs-gpu  eo-render  test:integration  culling::cold_start_and_camera_cut_bound_both_opaque_lists
 needs-gpu  eo-render  test:integration  culling::planted_offscreen_objects_are_culled_bounded_path
 needs-gpu  eo-render  test:integration  culling::planted_offscreen_objects_are_culled_compacted_path

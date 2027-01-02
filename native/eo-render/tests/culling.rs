@@ -146,6 +146,30 @@ fn bounded_lists_count_their_guards() {
     assert_eq!(fb.city[0], r.object_count, "no sample yet: drawn at capacity");
 }
 
+#[test]
+fn bounded_streaming_pumps_do_not_claim_a_draw() {
+    let ctx = ctx(true, false, true);
+    let cam = Camera::new(Vec3::new(0., 2., 0.), 0., 0., 16. / 9.);
+    let (mut verts, mut objects) = (Vec::new(), Vec::new());
+    cube(Vec3::new(0., 2., -10.), 0, &mut verts, &mut objects);
+    let indices: Vec<u32> = (0..64).map(|i| i % 8).collect();
+    let r = Renderer::from_parts(&ctx, &verts, &indices, &objects, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+    assert!(r.bounded);
+    for (n, pumps) in [1, 7, 0, 3].into_iter().enumerate() {
+        for _ in 0..pumps {
+            r.update_streaming(&ctx.queue, &cam);
+            assert_eq!(r.frame_bounds().unwrap().frame, 0, "no live draw while streaming");
+        }
+        let out = r.cull_readback(&ctx, &cam).unwrap();
+        assert_eq!(out.draw_count(), 1);
+        let planned = r.frame_bounds().unwrap();
+        assert_eq!(planned.frame, n as u64 + 1, "a stream pump consumed a draw stamp");
+        if pumps > 0 {
+            assert_eq!(planned.city[0], r.object_count, "reuse after a residency gap");
+        }
+    }
+}
+
 /// Whole real city at the bench spawn and from the air: the GPU's visible
 /// set and triangle count equal the CPU reference (frustum test plus the
 /// terrain level choice) over the same object table.

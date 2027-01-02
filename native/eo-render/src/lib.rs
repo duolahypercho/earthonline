@@ -993,6 +993,8 @@ pub struct FrameBounds {
     pub hlod: Option<u32>,
 }
 
+enum UpdatePurpose { Draw, Stream, CullReadback }
+
 /// Every bounded list's bound and the read-back ring they learn from.
 struct DrawBounds {
     frame: u64,
@@ -4678,9 +4680,13 @@ impl Renderer {
     /// Upload this frame's camera (two small uniform writes; the only
     /// per-frame CPU data).
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera) {
-        settled_uniforms::frame(self.look.render_size());
-        indirect_calls::frame();
-        self.update_with(queue, cam, self.occlusion_on()); // occlusion
+        self.update_with(queue, cam, UpdatePurpose::Draw);
+    }
+
+    /// Pump the camera, residency and uploads when no draw will be encoded.
+    /// Call update again before drawing. An upload tick owns no bounded lists.
+    pub fn update_streaming(&self, queue: &wgpu::Queue, cam: &Camera) {
+        self.update_with(queue, cam, UpdatePurpose::Stream);
     }
 
     /// turn the two-phase occlusion cull on or off (from the next
@@ -4694,8 +4700,13 @@ impl Renderer {
         self.occlusion_enabled.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn update_with(&self, queue: &wgpu::Queue, cam: &Camera, occlusion: bool) {
+    fn update_with(&self, queue: &wgpu::Queue, cam: &Camera, purpose: UpdatePurpose) {
+        if !matches!(purpose, UpdatePurpose::CullReadback) {
+            settled_uniforms::frame(self.look.render_size());
+            indirect_calls::frame();
+        }
         icb_draws::frame(); // (`--icb-draws`) its lab toggle, for every view's next frame
+        let occlusion = !matches!(purpose, UpdatePurpose::CullReadback) && self.occlusion_on();
         if let Some(vt) = self.cc0.active_vt() { vt.stamp(queue); }
         // (`--dynamic-res`) Publish this frame's quantized active sub-rect before any pass
         // reads `look.render_size()`, jitter, `LookUniform::drs_cur`, `skyu.drs`, or MIP bias.
@@ -5116,7 +5127,14 @@ impl Renderer {
             hp.defer_this_frame();
         }
         if city_view && self.bounded {
-            self.plan_bounds(queue, &cameras, occlusion, ring_margin);
+            if matches!(purpose, UpdatePurpose::Stream) {
+                // Residency may change while no draw can publish new counts.
+                // Retire the prior plan once, including late callbacks. Only
+                // planned draws advance the monotonic feedback stamp.
+                self.draw_bounds.lock().unwrap().park();
+            } else {
+                self.plan_bounds(queue, &cameras, occlusion, ring_margin);
+            }
         }
         if !city_view && let Some(p) = self.props.get() { p.park_grove_trace(); }
         if city_view && let Some(a) = self.agents.get() {
@@ -7433,7 +7451,7 @@ impl Renderer {
         if self.planet.is_some() {
             return Err(anyhow!("city cull is parked during a regional view"));
         }
-        self.update_with(&ctx.queue, cam, false); // the frustum + LOD reference
+        self.update_with(&ctx.queue, cam, UpdatePurpose::CullReadback); // the frustum + LOD reference
         let mut enc = ctx.device.create_command_encoder(&Default::default());
         if let Some(c) = &self.counts {
             c.encode_zero(&mut enc);
