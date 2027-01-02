@@ -30,13 +30,13 @@ def clip():
             for i in range(7)]
 
 
-def capture(root, enabled):
+def capture(root, enabled, *, shared=True):
     """Exercise the native receipt reader, including frozen layers and executable checks."""
     clip_fixture(root)
     meta = lumen.read(root / "inputs.json")
     path = root / "capture/settings-layer.json"
     save(path, dict(schema="eo-scoped-settings/1", at=dict(world={
-        rr.MULTIVIEW: int(enabled), "lighting/cards.shared_lights": 1})))
+        rr.MULTIVIEW: int(enabled), rr.DIRECT: int(shared)})))
     meta["args"].extend(["--devlogs", "--light-samples", "--scene-light-capture", "--lumen-radiosity",
                          "--gi-contact", "--settings-layer", "layer"])
     meta.update(layer=dict(path="capture/settings-layer.json", sha256=hashlib.sha256(path.read_bytes()).hexdigest()),
@@ -55,10 +55,13 @@ def capture(root, enabled):
         cache["lifecycle"]["atlas"] = 1
         cache["frames"] += tick
         e["draw_submissions"]["passes"]["surface_cache"].update(before=30+tick, after=31+tick)
-        cache["capture_settings"] = dict(multiview=enabled, shared_lights=True, fallback=None)
+        cache["capture_settings"] = dict(multiview=enabled, shared_lights=shared, fallback=None)
         cache["lifecycle"]["visibility"].update(recaptured_pages=1, reused_pages=1)
         cache["multiview"]["active"] = enabled and i == 0
         c = cache["counters"]
+        if not shared:
+            c["direct_lighting"].update(binned_tiles=0, unbinned_tiles=8, prepared_words=0,
+                                        shared_word_reads=0, point_word_reads=3)
         m = c["multiview"]
         if not enabled or i:
             c["visibility"]["retraced_texels"] += m["raster_hits"]
@@ -158,6 +161,112 @@ class MultiviewPair(unittest.TestCase):
         self.control["build"]["exe_sha256"] = "b"*64
         save(self.off / "road.json", self.control)
         with self.assertRaisesRegex(ValueError, "executable changed"):
+            lumen.verify(self.on, self.off)
+
+
+class DirectPair(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.on, self.off = (Path(tmp.name) / name for name in ("shared", "point"))
+        self.doc = capture(self.on, True)
+        self.control = capture(self.off, True, shared=False)
+
+    def verify(self, *args, expected=1):
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(lumen.main([*map(str, args), "--require", "P-L09"]), expected)
+        return json.loads(output.getvalue())
+
+    def test_counters_alone_do_not_certify_tile_lighting(self):
+        self.assertIn("P-L09", self.verify(self.on)["observations"][0]["measured"])
+        first = self.on.parent / "first"
+        capture(first, False)
+        self.assertNotIn("card_direct_pair", self.verify(self.on, "--against", first))
+        a = self.verify(self.on, "--against", self.off, expected=0)
+        b = self.verify(self.off, "--against", self.on, expected=0)
+        summary = a["card_direct_pair"]
+        self.assertEqual(summary, b["card_direct_pair"])
+        self.assertEqual(summary["state"], "measured")
+        self.assertEqual((summary["shared_reads"], summary["point_fallback_reads"], summary["reference_reads"]),
+                         (3, 6, 9))
+        self.assertEqual((summary["paired_samples"], summary["different_rgb"], summary["stale_words"]), (3, 0, 0))
+        self.assertIsNone(summary["moving_light_visibility"])
+        self.assertIsNone(summary["offscreen_light_visibility"])
+        self.assertNotIn("multiview_pair", a)
+
+    def test_each_draw_needs_shared_work_and_the_same_number_of_grid_requests(self):
+        tile = self.doc["frames"][1]["lumen_evidence"]["surface_cache"]["counters"]["direct_lighting"]
+        for key, changes in (("no_shared_reads", dict(shared_word_reads=0, point_word_reads=3)),
+                             ("word_requests", dict(shared_word_reads=2, point_word_reads=2))):
+            tile.update(changes)
+            save(self.on / "road.json", self.doc)
+            report = self.verify(self.on, "--against", self.off)["card_direct_pair"]
+            self.assertEqual(report["gap_counts"], {key: 1})
+            self.assertEqual(report["incomplete_frames"], 1)
+        tile.update(stale_words=1)
+        save(self.on / "road.json", self.doc)
+        with self.assertRaisesRegex(ValueError, "Stale or invalid tile words"):
+            lumen.verify(self.on, self.off)
+
+    def test_older_rows_without_coverage_and_projections_remain_incomplete(self):
+        rows = [lumen.verify(root)["observations"][0] for root in (self.on, self.off)]
+        for row in rows:
+            del row["tasks"]["P-L07"]["counters"]["invalid"]
+            del row["card_probes"]["rejected"]
+        report = rr.direct_frame(*rows, enabled=True)
+        self.assertEqual(report["state"], "partial")
+        self.assertIn("invalid", report["gaps"])
+        self.assertIn("incomplete_or_ambiguous_probes", report["gaps"])
+
+    def test_equal_luminance_empty_probes_and_changed_receivers_are_insufficient(self):
+        for gap, edit in (
+            ("direct_rgb", lambda p: p["samples"][0].update(direct=[1.7152, .7874, 1.])),
+            ("surface_changed", lambda p: p["samples"][0].update(material=99)),
+            ("static_coverage", lambda p: p["samples"][0].update(projection=None)),
+            ("incomplete_or_ambiguous_probes", lambda p: p.update(samples=[])),
+            ("rejected_rays", lambda p: p["rejected"][0].update(reason="other_owner")),
+        ):
+            doc = deepcopy(self.control)
+            edit(doc["frames"][1]["lumen_evidence"]["surface_cache"]["radiosity"]["probes"])
+            save(self.off / "road.json", doc)
+            with self.subTest(gap=gap):
+                report = self.verify(self.on, "--against", self.off)["card_direct_pair"]
+                self.assertEqual(report["gap_counts"][gap], 1)
+
+    def test_control_cannot_reuse_a_different_release_or_card_grid(self):
+        for error, edit in (
+            ("executable changed", lambda d: d["build"].update(exe_sha256="b"*64)),
+            ("play defaults", lambda d: d["command_line"].insert(1, "--early-tests")),
+            ("native command", lambda d: d["command_line"].__setitem__(-3, "unfrozen")),
+            ("Wrong card capture control", lambda d: d["frames"][1]["lumen_evidence"][
+                "surface_cache"]["capture_settings"].update(shared_lights=True)),
+        ):
+            doc = deepcopy(self.control)
+            edit(doc)
+            save(self.off / "road.json", doc)
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                lumen.verify(self.on, self.off)
+
+    def test_an_unprojected_tap_cannot_hide_an_rgb_difference(self):
+        for root, doc in ((self.on, self.doc), (self.off, self.control)):
+            probes = doc["frames"][0]["lumen_evidence"]["surface_cache"]["radiosity"]["probes"]
+            probes["rejected"].clear()
+            probes["samples"].append(dict(probe(), page=1, face=0, projection=None,
+                                           direct=[1., 1., int(root == self.on)]))
+            save(root / "road.json", doc)
+        result = self.verify(self.on, "--against", self.off)["card_direct_pair"]
+        self.assertEqual((result["paired_samples"], result["different_rgb"]), (4, 1))
+        self.assertEqual(result["gap_counts"], {"direct_rgb": 1})
+
+    def test_a_duplicated_explicit_switch_breaks_exact_pairing(self):
+        meta = lumen.read(self.off / "inputs.json")
+        # Adding a duplicate to both the request and the recorded command
+        # leaves the effective toggle unchanged but breaks exact pairing.
+        meta["args"].append("--lumen-radiosity")
+        self.control["command_line"].insert(-2, "--lumen-radiosity")
+        save(self.off / "inputs.json", meta)
+        save(self.off / "road.json", self.control)
+        with self.assertRaisesRegex(ValueError, "Different card lighting request"):
             lumen.verify(self.on, self.off)
 
 

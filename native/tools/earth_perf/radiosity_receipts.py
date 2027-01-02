@@ -7,7 +7,8 @@ import statistics
 
 KEY = "lighting/radiosity.filter"
 MULTIVIEW = "lighting/cards.multiview"
-CONTROLS = {"lighting/cards.shared_lights":"shared_lights", MULTIVIEW:"multiview"}
+DIRECT = "lighting/cards.shared_lights"
+CONTROLS = {DIRECT:"shared_lights", MULTIVIEW:"multiview"}
 SETTINGS = (KEY, *CONTROLS)
 
 
@@ -105,7 +106,7 @@ def capture_work(row):
     return dict(pages=x["pages"], reused_pages=reused, recaptured_pages=fresh,
                 reused_texels=v["reused_texels"], updated_texels=v["retraced_texels"] + x["multiview"]["raster_hits"],
                 moving_queries=v["moving_queries"], moving_overlaps=v["moving_overlaps"],
-                valid=x["valid"], invalid=x["invalid"], outside=x["outside"],
+                valid=x["valid"], invalid=x.get("invalid"), outside=x.get("outside"),
                 captured={k: c["captured_texels"] for k, c in coverage.items()})
 
 
@@ -143,10 +144,20 @@ def multiview_frame(a, b, enabled):
     fields = ("raster_hits", "confirmed_hits", "retained_raster_hits", "retained_confirmed_hits")
     require(y["source"]["active"] is False and not any(y["multiview"].get(k) for k in fields)
             and not y["multiview"]["covered_texels"], "Disabled multiview path still owns a page")
-    work = [capture_work(r) for r in (on, off)]
-    gaps = [k for k, value in work[0].items() if value is None or value != work[1][k]]
+    alignment = capture_alignment(on, off)
+    gaps = alignment["gaps"]
     if not all(k in d["multiview"] for k in fields for d in (x, y)):
         gaps.append("missing_provenance")
+    raster = m["raster_hits"] + m.get("retained_raster_hits", 0)
+    confirmed = m["confirmed_hits"] + m.get("retained_confirmed_hits", 0)
+    state = "partial" if gaps else "measured" if raster else "confirmed_only" if confirmed else "fallback"
+    return dict(state=state, raster=raster, confirmed=confirmed, source=x["source"], **alignment)
+
+
+def capture_alignment(on, off, *, direct=False):
+    """Both capture controls need equal budgets and the same projected surfaces."""
+    work = [capture_work(r) for r in (on, off)]
+    gaps = [k for k, value in work[0].items() if value is None or value != work[1][k]]
     probes = [r.get("card_probes", {}) for r in (on, off)]
     if not all(probes):
         gaps.append("missing_probes")
@@ -164,15 +175,29 @@ def multiview_frame(a, b, enabled):
     pairs = [(left[k], right[k]) for k in common if all(left[k][f] == right[k][f] for f in attributes)]
     if len(pairs) != len(common):
         gaps.append("surface_changed")
+    static_count = len(pairs)
+    if direct:
+        # Only the light cursor changes. Check rejected rays and unprojected
+        # receivers too, without treating a slot as a persistent actor ID.
+        def other(taps):
+            return {t["page"]: t for t in taps.get("samples", []) if t.get("projection") is None}
+
+        a, b = map(other, probes)
+        if a.keys() != b.keys():
+            gaps.append("unprojected_coverage")
+        for page in sorted(a.keys() & b.keys()):
+            if all(a[page][k] == b[page][k] for k in (*attributes, "source", "face")):
+                pairs.append((a[page], b[page]))
+            elif "unprojected_surface" not in gaps:
+                gaps.append("unprojected_surface")
+        rejected = [{t["page"]: t for t in p.get("rejected", [])} for p in probes]
+        if rejected[0] != rejected[1]:
+            gaps.append("rejected_rays")
     errors = [max(abs(i-j) for i, j in zip(t["direct"], u["direct"])) for t, u in pairs]
     if any(errors):
         gaps.append("direct_rgb")
-    raster = m["raster_hits"] + m.get("retained_raster_hits", 0)
-    confirmed = m["confirmed_hits"] + m.get("retained_confirmed_hits", 0)
-    state = "partial" if gaps else "measured" if raster else "confirmed_only" if confirmed else "fallback"
-    return dict(state=state, gaps=gaps, raster=raster, confirmed=confirmed,
-                source=x["source"], workload=work, projected_pages=[len(left_rays), len(right_rays)],
-                sampled_static=[len(left), len(right)], paired_static=len(pairs),
+    return dict(gaps=gaps, workload=work, projected_pages=[len(left_rays), len(right_rays)],
+                sampled_static=[len(left), len(right)], paired_static=static_count, paired_samples=len(pairs),
                 different_rgb=sum(bool(e) for e in errors), max_absolute_rgb=max(errors, default=None))
 
 
@@ -194,7 +219,60 @@ def multiview_summary(comparisons):
                       "projections. Hit provenance is aggregate and cannot identify individual taps or pixels.")
 
 
-def compare_capture(series, reference, *, multiview=None):
+def direct_frame(a, b, enabled):
+    """Compare the tile cursor to the point cursor on the same submitted card draw."""
+    on, off = (a, b) if enabled else (b, a)
+    for row, shared in ((on, True), (off, False)):
+        verify_controls(row, {DIRECT: shared})
+    require(on["card_settings"]["multiview"] is off["card_settings"]["multiview"],
+            "Unmatched card capture mode")
+    alignment = capture_alignment(on, off, direct=True)
+    gaps = alignment["gaps"]
+    x, y = (r["tasks"]["P-L07"]["counters"] for r in (on, off))
+    if x["multiview"] != y["multiview"] or x["source"]["active"] != y["source"]["active"]:
+        gaps.append("capture_route")
+    if on["uv"] != off["uv"]:
+        gaps.append("light_coordinates")
+    tile, point = (r["tasks"]["P-L09"]["counters"] for r in (on, off))
+    require(not (tile["stale_words"] or point["stale_words"]
+                 or point["prepared_words"] or point["binned_tiles"] or point["shared_word_reads"]),
+            "Stale or shared control words")
+    shared = tile["shared_word_reads"]
+    fallback, reference = tile["point_word_reads"], point["point_word_reads"]
+    # lc_tile_word counts exactly one route per grid word. Tile preparation,
+    # the diagnostic comparison read and sequential lights are outside both.
+    if shared + fallback != reference:
+        gaps.append("word_requests")
+    if not reference:
+        gaps.append("no_point_reads")
+    if not shared:
+        gaps.append("no_shared_reads")
+    state = "measured" if not gaps else "fallback" if not shared else "partial"
+    return dict(state=state,
+                shared_reads=shared, point_fallback_reads=fallback, reference_reads=reference,
+                unbinned_tiles=tile["unbinned_tiles"], stale_words=tile["stale_words"], **alignment)
+
+
+def direct_summary(comparisons):
+    frames = [row for clip in comparisons for row in clip["card_capture"]["frames"]]
+    recorded = [row["direct"] for row in frames if "direct" in row]
+    reasons = Counter(reason for row in recorded for reason in row["gaps"])
+    if len(recorded) != len(frames) or not recorded:
+        reasons["unavailable"] = max(1, len(frames) - len(recorded))
+    totals = {k: sum(row[k] for row in recorded) for k in (
+        "shared_reads", "point_fallback_reads", "reference_reads", "unbinned_tiles",
+        "stale_words", "paired_samples", "different_rgb")}
+    return dict(paired=True, state="partial" if reasons else "measured", frames=len(frames),
+                fallback_frames=sum(row["state"] == "fallback" for row in recorded),
+                incomplete_frames=sum(row["state"] != "measured" for row in frames),
+                gap_counts=dict(reasons), **totals,
+                moving_light_visibility=None, offscreen_light_visibility=None,
+                scope="Checks direct RGB at matched card taps and aggregate grid word counts. "
+                      "Point fallbacks include bin mismatches. Sequential fixtures consume no mask words. "
+                      "Moving geometry does not establish moving or offscreen lamp visibility.")
+
+
+def compare_capture(series, reference, *, multiview=None, direct=None):
     """Separate a matched page budget from matched surfaces and point irradiance."""
     require(len(series) == len(reference), "Unmatched card frames")
     views = []
@@ -215,6 +293,9 @@ def compare_capture(series, reference, *, multiview=None):
         if multiview is not None:
             gate = multiview_frame(a, b, multiview)
             views[-1].update(state=gate["state"], multiview=gate)
+        if direct is not None:
+            gate = direct_frame(a, b, direct)
+            views[-1].update(state=gate["state"], direct=gate)
     return dict(frames=views, scope="Equal page counts do not establish equal content. "
                 "Direct comparison requires the same captured surface and pose.")
 

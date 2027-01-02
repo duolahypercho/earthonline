@@ -4,6 +4,8 @@ From native run python3 -m tools.earth_perf.lumen_receipts REPORT
 REPORT is a directory or one of its NAME.json / NAME.lumen.json receipts.
 For paired contact pixels use CONTACT_CLIPS --against DISABLED_CLIPS --require P-L15.
 For multiview cards use CARD_MASKS --against CARD_FIRST --require P-L07.
+For shared lights use CARD_MASKS --against CARD_DIRECT --require P-L09.
+This compares sampled RGB and mask reads. Moving and offscreen emitters need separate evidence.
 For ReSTIR use GATHER --against SCREEN_PROBES --require P-L12.
 For native field refinement use FIELD --against LEGACY_CACHE --require P-L13.
 For fixed native path captures use REF --against CONTROL --require P-L21.
@@ -1103,16 +1105,23 @@ def check_grid(uv, grid):
             for pair, expected in zip(uv, grid)), "Incorrect clip lighting coordinates")
 
 
-def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity=None, multiview_identity=None,
+def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity=None, card_identity=None,
                 gi_identity=None):
     from .light_receipts import clip_frame, clip_sequence, flag
     from . import reflection_receipts, radiosity_receipts
     doc = read(folder / (spec["name"] + ".json"))
     step = clip_sequence(spec, doc, commit, vsm)
-    paired_identity = next((x for x in (contact_identity, multiview_identity, gi_identity) if x is not None), None)
+    paired_identity = next((x for x in (contact_identity, card_identity, gi_identity) if x is not None), None)
     if paired_identity is not None:
         from . import contact_pixels, sun_reuse
-        sun_reuse.clip_command(folder, doc, commit, paired_identity)
+        line = sun_reuse.clip_command(folder, doc, commit, paired_identity)
+        if card_identity is not None and card_identity["switch"] == radiosity_receipts.DIRECT:
+            # Only the authenticated settings value varies. Each frozen path
+            # was checked against its own output directory by clip_command.
+            request = line[1 + len(card_identity["defaults"]):-2]
+            for key in ("--clip", "--settings-layer"):
+                request[request.index(key)+1] = "<frozen>"
+            check(request == card_identity.setdefault("request", request), "Different card lighting request")
         context = {k: doc.get(k) for k in ("look_debug", "sky_state_input", "weather", "rail_time_s", "sun_clock")}
         environments = paired_identity.setdefault("environments", {})
         check(context == environments.setdefault(spec["name"], context), "Unmatched clip environment")
@@ -1151,7 +1160,7 @@ def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity
         reflection_receipts.attach(out, row, flags.get("lumen-reflections"))
         radiosity_receipts.attach(out, row, flags.get(radiosity_receipts.KEY))
         radiosity_receipts.verify_controls(out, flags)
-        if multiview_identity is not None and "card_probes" in out:
+        if card_identity is not None and "card_probes" in out:
             taps = out["card_probes"]
             cache = row["lumen_evidence"]["surface_cache"]
             check(count(taps["atlas"]) and taps["atlas"] == cache["lifecycle"]["atlas"]
@@ -1186,7 +1195,7 @@ def clip_report(folder, against):
 
     specs, commit, vsm, flags, common = plan(folder)
     comparisons = []
-    contact_identity = multiview_identity = gi_identity = None
+    contact_identity = card_identity = gi_identity = None
     if against is not None:
         other, base, ref_vsm, control, ref_common = plan(against)
         check((other, base, ref_vsm, ref_common) == (specs, commit, vsm, common), "Unmatched clip inputs")
@@ -1194,8 +1203,8 @@ def clip_report(folder, against):
         check(set(control) == set(flags) and len(changes) == 1, "Change one explicit lighting switch")
         if changes[0] in PAIRED_GI:
             gi_identity = dict(switch=changes[0])
-        if changes == [radiosity_receipts.MULTIVIEW]:
-            multiview_identity = {}
+        if changes[0] in radiosity_receipts.CONTROLS:
+            card_identity = dict(switch=changes[0])
         if changes == ["gi-contact"]:
             from . import contact_pixels
             enabled = flags["gi-contact"]
@@ -1204,7 +1213,7 @@ def clip_report(folder, against):
     observations = []
     scrolling = {}
     grid = common[2]
-    identities = dict(contact_identity=contact_identity, multiview_identity=multiview_identity, gi_identity=gi_identity)
+    identities = dict(contact_identity=contact_identity, card_identity=card_identity, gi_identity=gi_identity)
     for spec in specs:
         series = clip_series(folder, spec, commit, vsm, flags, grid, **identities)
         observations.extend(series)
@@ -1224,9 +1233,11 @@ def clip_report(folder, against):
                     on, off, current, disabled, contact_identity["source"])
             result["reference_scrolls"] = radiance_scroll(reference)
             result["reflection_filter"] = reflection_receipts.compare(series, reference, changes[0])
-            if changes[0] in radiosity_receipts.CONTROLS:
+            if card_identity is not None:
                 result["card_capture"] = radiosity_receipts.compare_capture(
-                    series, reference, multiview=flags[changes[0]] if multiview_identity is not None else None)
+                    series, reference,
+                    multiview=flags[changes[0]] if changes[0] == radiosity_receipts.MULTIVIEW else None,
+                    direct=flags[changes[0]] if changes[0] == radiosity_receipts.DIRECT else None)
             if changes[0] == radiosity_receipts.KEY:
                 result["radiosity"] = radiosity_receipts.compare(series, reference)
             comparisons.append(dict(name=spec["name"], switch=changes[0], enabled=flags[changes[0]], **result))
@@ -1235,8 +1246,11 @@ def clip_report(folder, against):
     if gi_identity is not None:
         switch = gi_identity["switch"]
         report["gather_pair" if switch == GATHER else "radiance_pair"] = gi_summary(comparisons, switch)
-    if multiview_identity is not None:
-        report["multiview_pair"] = radiosity_receipts.multiview_summary(comparisons)
+    if card_identity is not None:
+        if card_identity["switch"] == radiosity_receipts.MULTIVIEW:
+            report["multiview_pair"] = radiosity_receipts.multiview_summary(comparisons)
+        else:
+            report["card_direct_pair"] = radiosity_receipts.direct_summary(comparisons)
     return report
 
 
@@ -1454,7 +1468,7 @@ def main(argv=None):
     parser.add_argument("--earlier", type=Path, nargs=2, metavar=("LOW", "MID"),
                         help="Earlier fixed reference windows for the same path, with --against")
     parser.add_argument("--require", choices=TASKS, action="append", default=[],
-                        help="Require each draw. P-L07, P-L12, P-L13 and P-L15 need their matched clip pair, P-L18 paired closed slabs "
+                        help="Require each draw. P-L07, P-L09, P-L12, P-L13 and P-L15 need their matched clip pair, P-L18 paired closed slabs "
                              "and P-L08 class coverage across paired poses")
     args = parser.parse_args(argv)
     try:
@@ -1478,7 +1492,7 @@ def main(argv=None):
             required.remove("P-L15")
             if not required:
                 return 0
-        for task, field in (("P-L07", "multiview_pair"), ("P-L08", "surface_classes"),
+        for task, field in (("P-L07", "multiview_pair"), ("P-L08", "surface_classes"), ("P-L09", "card_direct_pair"),
                             ("P-L12", "gather_pair"), ("P-L13", "radiance_pair")):
             if task in required:
                 summary = report.get(field, {})
