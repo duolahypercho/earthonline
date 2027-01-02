@@ -85,8 +85,11 @@ pub fn one_answer_on() -> bool {
 /// `LEVELS` levels, a page `interior` texels across (look_light.wgsl `lk_clip_shadow`).
 /// None past the last level: the cascade answers.
 pub fn clip_level(distance_m: f32, rad_per_px: f32, interior: u32) -> Option<u32> {
-    let t = (distance_m * rad_per_px * interior as f32 / 1.5).max(1e-6).log2().max(0.0);
-    (t < 5.999).then(|| t.ceil() as u32)
+    let span = distance_m * rad_per_px * interior as f32;
+    crate::virtual_shadow::CLIP_SPANS
+        .iter()
+        .position(|&width| span <= width)
+        .map(|level| level as u32)
 }
 
 /// The penumbra's width in pixels: the sun's disc from a blocker `blocker_m` off, seen at
@@ -236,6 +239,22 @@ mod choice_tests {
         assert!(clip_level(20.0, rad(15.0, 1080.0), 1016).unwrap() < wide);
         assert!(clip_level(20.0, rad(60.0, 2160.0), 1016).unwrap() < wide);
         assert_eq!(clip_level(2000.0, rad(60.0, 1080.0), 1016), None);
+    }
+
+    #[test]
+    fn the_level_stays_inside_the_resident_sun_table() {
+        // At this lens and page size, distance in metres equals the requested page span.
+        let level = |t: f32| clip_level(1.5 * t.exp2(), 1. / 1024., 1024);
+        for t in [-1., -0.25, -0.125, 0.] {
+            assert_eq!(level(t), Some(0));
+        }
+        for index in 0..6 {
+            let t = index as f32;
+            assert_eq!(level(t), Some(index));
+            assert_eq!(level(t + 0.1), (index < 5).then_some(index + 1));
+        }
+        assert_eq!(clip_level(48.001, 1. / 1024., 1024), None);
+        assert_eq!(level(6.), None);
     }
 
     /// The city shader reads the clipmap's levels only with the switch, and both forms validate.

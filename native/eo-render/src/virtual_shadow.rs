@@ -29,6 +29,7 @@ const REQUEST_BYTES: u64 = REQUEST_WORDS as u64 * 4;
 pub(crate) const VIEW_COUNT: u64 = SLOTS as u64;
 pub(crate) const TABLE_ROWS: usize = residency::ROWS;
 pub(crate) const CLIP_ROWS: usize = residency::CLIP_ROWS;
+pub(crate) const CLIP_SPANS: &[f32] = &residency::CLIP_SPANS;
 const TABLE_OFFSET: u64 = (look::LOOK_LX_OFFSET + 16 * look::LX_VSM) as u64;
 
 /// The top half holds static depth and the bottom half holds poses.
@@ -1522,7 +1523,18 @@ mod tests {
         let light = include_str!("look_light.wgsl");
         let start = light.find("fn lk_clip_from(").unwrap();
         let (search, _) = light[start..].split_once("// sf:end").unwrap();
-        let shader = [r#"
+        // Log footprint, first level and expected weight on the next answer.
+        // Sample both sides of -0.25 to avoid exp2 and log2 rounding at the edge.
+        let cases: &[(f32, usize, f32)] = &[
+            (-1., 0, 0.), (-0.251, 0, 0.), (-0.1875, 0, 0.15625),
+            (-0.125, 0, 0.5), (0., 0, 1.),
+            (0.875, 1, 0.5), (1.875, 2, 0.5), (2.875, 3, 0.5),
+            (3.875, 4, 0.5), (4.875, 5, 0.5), (5., 5, 1.), (5.1, 6, 0.),
+        ];
+        let groups = cases.len() as u32;
+        let spans = cases.iter().map(|(t, _, _)| format!("{:?}", 1.5 * t.exp2())).collect::<Vec<_>>();
+        let inputs = format!("const spans = array<f32, {groups}>({});", spans.join(", "));
+        let shader = [inputs.as_str(), r#"
             struct Look {
                 cam_pos: vec4f,
                 ao_params: vec4f,
@@ -1548,8 +1560,7 @@ mod tests {
                 resident = id.x % 64u;
                 look.ao_params.y = 1.;
                 look.lx[59].x = 9.;
-                let t = max(f32(id.x / 64u) - 0.125, 0.);
-                let p = vec3f(1.5 * exp2(t), 0., 0.);
+                let p = vec3f(spans[id.x / 64u], 0., 0.);
                 let v = lk_clip_shadow(p, vec3f(0., 1., 0.), true, 1.);
                 output[id.x] = vec4f(v, f32(filters), f32(attempts), f32(countOneBits(visited)));
             }
@@ -1564,7 +1575,7 @@ mod tests {
             compilation_options: Default::default(), cache: None,
         });
         let make = |usage| d.create_buffer(&wgpu::BufferDescriptor {
-            label: None, size: 6 * 64 * 16, usage, mapped_at_creation: false,
+            label: None, size: u64::from(groups) * 64 * 16, usage, mapped_at_creation: false,
         });
         let results = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let read = make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
@@ -1577,22 +1588,24 @@ mod tests {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(&pipe);
             pass.set_bind_group(0, &bg, &[]);
-            pass.dispatch_workgroups(6, 1, 1);
+            pass.dispatch_workgroups(groups, 1, 1);
         }
         enc.copy_buffer_to_buffer(&results, 0, &read, 0, read.size());
         ctx.queue.submit([enc.finish()]);
         let bytes = crate::read_mapped(&ctx, &read).unwrap();
+        assert_eq!(bytes.len(), cases.len() * 64 * 16);
         let mut lookups = 0;
         let mut filters = 0;
         for (i, row) in bytes.chunks_exact(16).enumerate() {
             let [v, hits, attempts, distinct] = bytemuck::pod_read_unaligned::<[f32; 4]>(row);
-            let (level, mask) = (i / 64, i % 64);
+            let (t, level, blend) = cases[i / 64];
+            let mask = i % 64;
             let first = |l: usize| (l..6).find(|&k| mask & (1 << k) != 0);
             let value = |l: Option<usize>| l.map_or(1., |k| (k + 1) as f32 / 8.);
-            let (a, b) = (first(level), first(level + 1));
-            let blend = if level == 0 { 1. } else { 0.5 };
+            let a = first(level);
+            let b = if blend > 0. { first(level + 1) } else { a };
             let expected = value(a) * (1. - blend) + value(b) * blend;
-            assert!((v - expected).abs() < 1e-4, "level={level} mask={mask}: {v} vs {expected}");
+            assert!((v - expected).abs() < 1e-4, "t={t} level={level} mask={mask}: {v} vs {expected}");
             assert_eq!(hits, (usize::from(a.is_some()) + usize::from(a != b && b.is_some())) as f32);
             // In the blend band the first hit at or after the next
             // level ends both searches. A total miss visits the tail once.
@@ -1601,7 +1614,7 @@ mod tests {
             lookups += attempts as usize;
             filters += hits as usize;
         }
-        eprintln!("clipmap 384 handoffs, {lookups} probes, {filters} filters, zero repeated levels");
+        eprintln!("clipmap {} handoffs, {lookups} probes, {filters} filters, zero repeated levels", groups * 64);
     }
 
     #[test]
@@ -1926,9 +1939,22 @@ mod tests {
             strength: 1., split: 9., clip_x: 0., texel: 3.,
             clip: Some(ClipProbe { t, resident, overflow, outside }),
         };
+        // Probe, requested levels (bit mask), depth coverage and address reads.
+        // A missing or overflowing level zero can use the next page even before the fade.
+        let boundaries = [
+            (probe(-1., 3, 0, 0), 1u32, Some(13usize), 1u32),
+            (probe(-1., 2, 0, 0), 1, Some(14), 2),
+            (probe(-1., 3, 1, 0), 1, Some(30), 2),
+            (probe(-0.251, 1, 0, 0), 1, Some(13), 1),
+            (probe(-0.249, 3, 0, 0), 3, Some(15), 2),
+            (probe(-0.125, 3, 0, 0), 3, Some(15), 2),
+            (probe(0., 3, 0, 0), 3, Some(15), 2),
+            (probe(5., 32, 0, 0), 32, Some(13), 1),
+            (probe(5.1, 63, 0, 0), 0, None, 0),
+        ];
         // The fractional footprint requests level one. A blend also wants
         // level two. Missing addresses can resolve at any coarser level.
-        let results = receiver_feedback(&[
+        let mut probes = vec![
             probe(0.9, 6, 0, 0), // both
             probe(0.9, 4, 0, 2), // fine window outside: one coarser vote
             probe(0.9, 4, 0, 0), // fine unmapped
@@ -1938,7 +1964,27 @@ mod tests {
             probe(0.4, 4, 0, 0), // single request, fallback hit
             DepthProbe { texel: 0.125, ..probe(0.9, 6, 0, 0) }, // C0 as good
             probe(0.9, 32, 0, 0), // last level
-        ]);
+        ];
+        let start = probes.len();
+        probes.extend(boundaries.map(|(p, ..)| p));
+        let all = receiver_feedback(&probes);
+        assert_eq!(all.len(), probes.len());
+        let (results, edges) = all.split_at(start);
+        for (words, (p, levels, mask, reads)) in edges.iter().zip(boundaries) {
+            let t = p.clip.unwrap().t;
+            assert_eq!(words.len(), REQUEST_WORDS);
+            let mut expected = [0u32; REQUEST_WORDS];
+            for level in 0..residency::LEVELS {
+                expected[level * 64 + 36] = (levels >> level) & 1;
+            }
+            if let Some(mask) = mask {
+                expected[ALL_CELLS + mask] = 1;
+            }
+            expected[CLIP_COUNTS] = reads;
+            for (i, (&got, want)) in words.iter().zip(expected).enumerate() {
+                assert_eq!(got, want, "clipmap t={t} word={i}");
+            }
+        }
         let mut state = State::default();
         let frame = Frame { clip: true, ..view() };
         let expected = [
@@ -1967,7 +2013,7 @@ mod tests {
         assert_eq!(samples["overflow"], 1);
         assert_eq!(samples["clipmap_address_reads"], 20);
         assert_eq!(samples["clipmap_repeated_reads"], 0);
-        eprintln!("clipmap feedback over nine probes: {samples}");
+        eprintln!("clipmap feedback over nine probes: {samples}, {} boundary cases verified", edges.len());
     }
 
     #[test]

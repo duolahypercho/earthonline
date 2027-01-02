@@ -1025,9 +1025,10 @@ fn lk_clip_from(world: vec3f, ng: vec3f, soft: bool, level: u32) -> vec2f {
 // last quarter of a level blended into the next.
 fn lk_clip_shadow(world: vec3f, ng: vec3f, soft: bool, fallback: f32) -> f32 {
     let px = distance(world, look.cam_pos.xyz) * look.ao_params.y;
-    let t = max(log2(max(px * (look.lx[59].x - 8.) / 1.5, 1e-6)), 0.);
-    if (t >= 5.999) { return fallback; }
-    let level = u32(ceil(t));
+    // Clamp only the index. Negative log footprints control the fade out of level zero.
+    let t = log2(max(px * (look.lx[59].x - 8.) / 1.5, 1e-6));
+    let level = u32(ceil(max(t, 0.)));
+    if (level >= 6u) { return fallback; }
     let fine = lk_clip_from(world, ng, soft, level);
     var v = select(fallback, fine.x, fine.x >= 0.);
     let blend = lk_smooth(-0.25, 0., t - f32(level));

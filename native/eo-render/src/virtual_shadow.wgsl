@@ -98,9 +98,9 @@ fn request_pages(@builtin(global_invocation_id) tid: vec3u) {
     var sample_mask = 0u;
     if (clip_on) {
         // the level one pixel asks for, and the next in the blend band (look_light.wgsl `lk_clip_shadow`)
-        let t = max(log2(max(dist * receiver.ao_params.y * interior / 1.5, 1e-6)), 0.);
-        if (t >= 5.999) { return; }
-        let level = u32(ceil(t));
+        let t = log2(max(dist * receiver.ao_params.y * interior / 1.5, 1e-6));
+        let level = u32(ceil(max(t, 0.)));
+        if (level >= 6u) { return; }
         let coverage = clip_feedback(xy, level, t - f32(level) > -0.25);
         atomicAdd(&requests.samples[coverage], 1u);
         return;
