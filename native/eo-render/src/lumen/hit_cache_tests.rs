@@ -419,7 +419,12 @@ fn lumen_world_cache_cold_warm_and_cut_gpu() {
         let counts = |frame: &Frame| frame.lit.map(|n| n.unwrap()[0]);
         let total = |hits: [u32; 2]| hits[0] + hits[1];
         let run = |gi: &RtGi, frame| p.frame(gi, Surface::Axes, frame);
+        let grid = |frame| cells.hit_cells().unwrap().for_grid(Some((frame, true))).is_some();
+        assert!(!grid(1));
         let first = run(&cells, 1);
+        assert!(grid(1));
+        // This fixture submits the wave kernels directly, without a full GI gather.
+        assert!(lumen::hit_cache::grid_lookup(&cells).is_none());
         let reads = |gi: &RtGi| gi.hit_cells().unwrap().reads().into_iter().flatten().collect::<Vec<_>>();
         let cold = counts(&first);
         let first_reads = reads(&cells);
@@ -440,7 +445,9 @@ fn lumen_world_cache_cold_warm_and_cut_gpu() {
             }
         }
         assert!(total(cold) > 0 && full > 0 && warm * 2 < full);
+        assert!(grid(24) && !grid(1));
         let reset = run(&cells, 1);
+        assert!(grid(1) && !grid(24));
         assert!(prior > 0, "no ray consumed earlier light");
         assert!(reads(&reference).is_empty(), "all-in-full has no cell reads");
         assert!(reads(&cells).iter().all(|r| r[3] == 0));

@@ -90,18 +90,23 @@ fn card_bits_of(bits: u32, bounce_mode: u32) -> u32 {
 pub(crate) struct Choice {
     /// The probes, cards and radiosity are not updated.
     pub idle: bool,
-    /// The water may read the probes: not while they are stopped, nor before they have
-    /// filled again.
-    pub water_reads: bool,
+    /// Water and the light field can read probes once they fill after a stop.
+    pub probes_ready: bool,
+}
+
+/// A sky feed can fall back to the ordinary probes only while those are ready.
+/// Grids filled for haze alone never replace the ordinary feed.
+pub(crate) fn feed_available(bits: u32, probes_ready: bool, grid_ready: bool) -> bool {
+    if bits & FEED == 0 { probes_ready } else { bits & SKY != 0 && (grid_ready || probes_ready) }
 }
 
 /// `sea`: the water's irradiance may be needed soon (water/irradiance.rs `wants_probes`),
 /// the one reader left. `awake`: frames the probes have run since they last stopped, and
 /// what it is after this frame.
-fn choose(moved: bool, sea: bool, awake: u32) -> (Choice, u32) {
+fn choose(moved: bool, sea: bool, awake: u32, update: bool) -> (Choice, u32) {
     let idle = moved && !sea;
-    let choice = Choice { idle, water_reads: !idle && awake >= WARM_FRAMES };
-    (choice, if idle { 0 } else { awake.saturating_add(1) })
+    let choice = Choice { idle, probes_ready: !idle && update && awake >= WARM_FRAMES };
+    (choice, if idle { 0 } else { awake.saturating_add(u32::from(update)) })
 }
 
 static AWAKE: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -109,8 +114,8 @@ static IDLE: AtomicBool = AtomicBool::new(false);
 static IDLE_FRAMES: AtomicU64 = AtomicU64::new(0);
 
 /// Once a frame, before the probes' update.
-pub(crate) fn frame_choice(sea: bool) -> Choice {
-    let (choice, awake) = choose(moved(bits(), crate::bounce_by_ray::mode()), sea, AWAKE.load(Ordering::Relaxed));
+pub(crate) fn frame_choice(sea: bool, update: bool) -> Choice {
+    let (choice, awake) = choose(moved(bits(), crate::bounce_by_ray::mode()), sea, AWAKE.load(Ordering::Relaxed), update);
     AWAKE.store(awake, Ordering::Relaxed);
     IDLE.store(choice.idle, Ordering::Relaxed);
     if choice.idle {
@@ -153,18 +158,39 @@ mod tests {
     /// water without them until they have filled.
     #[test]
     fn one_light_cache_a_cut_to_the_shore_waits_for_the_probes() {
-        let (inland, mut awake) = choose(true, false, u32::MAX);
-        assert_eq!(inland, Choice { idle: true, water_reads: false });
+        let (inland, mut awake) = choose(true, false, u32::MAX, true);
+        assert_eq!(inland, Choice { idle: true, probes_ready: false });
         for frame in 0..WARM_FRAMES + 2 {
-            let (now, next) = choose(true, true, awake);
+            let (now, next) = choose(true, true, awake, true);
             assert!(!now.idle, "frame {frame}");
-            assert_eq!(now.water_reads, frame >= WARM_FRAMES, "frame {frame}");
+            assert_eq!(now.probes_ready, frame >= WARM_FRAMES, "frame {frame}");
             awake = next;
         }
         // the land's source is the same inland and at the shore
         assert_ne!(card_bits_of(ALL, 1) & STOP, 0);
         // nothing moved: as before from the first frame
-        assert_eq!(choose(false, false, u32::MAX).0, Choice { idle: false, water_reads: true });
+        assert_eq!(choose(false, false, u32::MAX, true).0, Choice { idle: false, probes_ready: true });
+    }
+
+    #[test]
+    fn one_light_cache_grid_fallback_requires_ready_probes() {
+        let (stopped, awake) = choose(true, false, u32::MAX, true);
+        let warming = choose(true, true, awake, true).0;
+        for state in [stopped, warming] {
+            assert!(!feed_available(ALL, state.probes_ready, false));
+            assert!(feed_available(ALL, state.probes_ready, true));
+            assert!(!feed_available(DEFAULT, state.probes_ready, true));
+        }
+        // Skipped probe updates cannot complete the warm-up.
+        let (skipped, next) = choose(true, true, WARM_FRAMES - 1, false);
+        assert!(!skipped.probes_ready);
+        assert!(!choose(true, true, next, true).0.probes_ready);
+        assert!(!choose(true, true, WARM_FRAMES, false).0.probes_ready);
+        let ready = choose(true, true, WARM_FRAMES, true).0.probes_ready;
+        assert!(feed_available(ALL, ready, false));
+        assert!(feed_available(DEFAULT, ready, false));
+        assert!(feed_available(0, ready, false));
+        assert!(!feed_available(ALL & !SKY, ready, true));
     }
 
     #[test]

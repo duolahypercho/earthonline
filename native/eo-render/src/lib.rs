@@ -6667,6 +6667,8 @@ impl Renderer {
             m.capture(enc, "raster", &hdr);
         }
         let mut glass_reproject: Option<(wgpu::TextureView, wgpu::TextureView)> = None;
+        let mut probes_ready = false;
+        let mut grid_cells = None;
         if let Some((scene, comp, _)) = &rt {
             // The hero bounce can read hit cells before GI begins. Revoke
             // obsolete light here for all consumers. Split DI owns primary
@@ -6684,10 +6686,13 @@ impl Renderer {
             if let (Some(rc), Some((_, eye, _, _))) = (&self.radiance_cache, self.look.current_camera()) {
                 let frame_idx = self.rc_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 // Lite and ReSTIR can still sample the native field and surface atlas.
+                let update_probes = !lab::leaves_out(lab::part::RADIANCE_CACHE);
                 let choice = one_light_cache::frame_choice(
                     self.rt_gi.as_ref().is_some_and(|g| g.lumen_lite_active() || g.lumen_restir_gather_active())
                         || (!ug.below_street && water.is_some_and(|w| w.wants_probes(eye))),
+                    update_probes,
                 );
+                probes_ready = choice.probes_ready;
                 let idle = choice.idle;
                 if idle || lab::leaves_out(lab::part::SURFACE_CACHE) {
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_CARDS, "Lumen surface cache (left out)");
@@ -6695,7 +6700,7 @@ impl Renderer {
                 } else if rc.lumen_radiance_cache_active() {
                     scene.refresh_lumen_surface_cache(enc, probe_ts);
                 }
-                if idle || lab::leaves_out(lab::part::RADIANCE_CACHE) {
+                if idle || !update_probes {
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_RADIANCE, "radiance cache (left out)");
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_REVALIDATE, "radiance cache check (left out)");
                 } else {
@@ -6703,7 +6708,7 @@ impl Renderer {
                 }
                 if let Some(w) = water {
                     // (`--one-light-cache`) probes that have not filled since a stop are not read
-                    if choice.water_reads {
+                    if probes_ready {
                         w.resolve_water_gi(enc, scene, rc, eye, frame_idx);
                     } else {
                         w.invalidate_water_gi();
@@ -6820,6 +6825,10 @@ impl Renderer {
                     None
                 }
             };
+            // A skipped gather can leave last view's submission in the GI state.
+            if gi.is_some() && (sky_visibility::active() || lumen_haze::wanted()) {
+                grid_cells = self.rt_gi.as_ref().and_then(rt_gi::lumen::hit_cache::grid_lookup);
+            }
             let refl = match reflection_inputs {
                 Some((r, n, c, d)) => r.encode_with_screen(enc, scene, &self.look, active_depth, n, c, &d, lts, probe_ts, lumen_screen.as_ref()),
                 None if pt_spec_ran => {
@@ -7093,10 +7102,11 @@ impl Renderer {
         };
         let ao_layers = samples.and_then(|m| m.begin_ao(enc, self, ao_source?));
         // (`--one-light-cache` bit 64) no feed: the occlusion target keeps the screen's own
-        let no_feed = lab::leaves_out(lab::part::LIGHT_FIELD) || (one_light_cache::bits() & one_light_cache::FEED != 0 && !sky_visibility::active());
+        let no_feed = lab::leaves_out(lab::part::LIGHT_FIELD)
+            || !one_light_cache::feed_available(one_light_cache::bits(), probes_ready, grid_cells.is_some());
         let mut filled_grids = None;
         if let (Some(f), Some(rc), Some((scene, _, _)), false) = (&self.light_field, &self.radiance_cache, &rt, no_feed) {
-            filled_grids = f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, &hdr, drs_active_size, lts, self.rt_gi.as_ref().and_then(|g| g.hit_cells()).map(|c| c.lookup())); // (`--light-field`) the cache into the occlusion target
+            filled_grids = f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, &hdr, drs_active_size, lts, grid_cells); // (`--light-field`) the cache into the occlusion target
         } else {
             if let Some(f) = &self.light_field {
                 f.skip_evidence();

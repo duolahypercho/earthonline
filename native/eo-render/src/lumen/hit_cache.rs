@@ -528,11 +528,26 @@ impl World {
         Some([hits, misses])
     }
 
+    fn available(&self, enabled: bool, probes: Option<(u32, bool)>, last: u32) -> bool {
+        enabled && self.written && self.current.frame == last && probes == Some((last, true))
+    }
+
     fn submitted(&mut self) {
         if self.written { return; }
         self.written = true;
         if self.reset.is_some() { self.cold += 1; } else { self.warm += 1; }
     }
+}
+
+/// Late sky and haze readers need a completed gather for this view. The
+/// reflection pass owns the single-use begin flag independently.
+pub(crate) fn grid_lookup(gi: &super::super::RtGi) -> Option<(&wgpu::Buffer, &wgpu::Buffer)> {
+    let cells = gi.hit_cells()?;
+    let probes = {
+        let st = gi.state.lock().unwrap();
+        st.last_probes.map(|p| (st.frame, p.waves))
+    };
+    cells.for_grid(probes)
 }
 
 /// Table continuity and actual probe kernel dispatch, separate from a
@@ -547,9 +562,9 @@ pub fn lumen_world_cache_status(gi: Option<&super::super::RtGi>, current_view: b
     });
     let state = cells.map(|c| c.world.lock().unwrap());
     let written = cells.zip(state.as_ref()).is_some_and(|(c, w)| {
-        w.written && record.is_some_and(|(frame, _, _)| frame == c.last.load(Ordering::Relaxed))
+        w.available(requested, record.map(|(frame, waves, _)| (frame, waves)), c.last.load(Ordering::Relaxed))
     });
-    let reason = if !requested && !written { Some("not requested") }
+    let reason = if !requested { Some("not requested") }
         else if gi.is_some_and(|g| g.lumen_lite_active()) { Some("Lumen Lite owns diffuse GI") }
         else if !gi.is_some_and(|g| g.lumen_screen_probes_active()) { Some("screen probes unavailable") }
         else if cells.is_none() { Some("requires the radiance cache, light field and storable ray waves") }
@@ -628,6 +643,12 @@ impl Cells {
     }
 
     pub(crate) fn active(&self) -> bool { self.experiment.active() }
+
+    pub(super) fn for_grid(&self, probes: Option<(u32, bool)>) -> Option<(&wgpu::Buffer, &wgpu::Buffer)> {
+        let enabled = self.active();
+        let world = self.world.lock().unwrap();
+        world.available(enabled, probes, self.last.load(Ordering::Relaxed)).then(|| self.lookup())
+    }
 
     /// The cells and their tags, for who reads them outside the gather.
     pub(crate) fn lookup(&self) -> (&wgpu::Buffer, &wgpu::Buffer) { (&self.cells, &self.tags) }
@@ -1135,6 +1156,27 @@ fn lumen_world_cache_absent_pass_has_no_observation_clock() {
     for key in ["observation_epoch", "observation_frame", "cell_answers"] {
         assert_eq!(report.get(key), Some(&serde_json::Value::Null));
     }
+}
+
+#[test]
+fn lumen_world_cache_grid_requires_a_current_probe_submission() {
+    let mut world = World::default();
+    let probes = Some((1, true));
+    world.begin(0, 1, Some(10));
+    assert!(!world.available(true, probes, 1));
+    world.submitted();
+    assert!(world.available(true, probes, 1));
+    assert!(!world.available(false, probes, 1));
+    assert!(!world.available(true, None, 1));
+    assert!(!world.available(true, Some((1, false)), 1));
+    assert!(!world.available(true, Some((2, true)), 1));
+    assert!(!world.available(true, Some((2, true)), 2));
+    // A cut can repeat frame one. The old dispatch cannot serve the new view.
+    world.begin(1, 1, Some(10));
+    assert!(!world.available(true, probes, 1));
+    world.submitted();
+    assert!(world.change_lights(LocalSources { room: 3, ..Default::default() }));
+    assert!(!world.available(true, probes, 1));
 }
 
 #[test]
