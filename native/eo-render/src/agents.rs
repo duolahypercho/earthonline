@@ -70,6 +70,33 @@ impl<'a> AgentUpload<'a> {
     }
 }
 
+// The clip driver and uploads share one render thread. Observe only saved
+// ticks, with no staging copy or second traversal on ordinary frames.
+#[derive(Default)]
+struct PrimaryCapture {
+    armed: AtomicBool,
+    latest: Mutex<Option<(usize, String)>>,
+}
+
+impl PrimaryCapture {
+    fn begin(&self) {
+        *self.latest.lock().unwrap() = None;
+        self.armed.store(true, Ordering::Relaxed);
+    }
+
+    fn observe(&self, rows: &[GpuAgent]) {
+        if self.armed.load(Ordering::Relaxed) {
+            let digest = eo_assets::glb::sha256_hex(bytemuck::cast_slice(rows));
+            *self.latest.lock().unwrap() = Some((rows.len(), digest));
+        }
+    }
+
+    fn finish(&self) -> Option<(usize, String)> {
+        self.armed.store(false, Ordering::Relaxed);
+        self.latest.lock().unwrap().take()
+    }
+}
+
 /// Agents the buffers hold.
 pub const AGENT_CAPACITY: u32 = 32_768;
 /// Views: the camera and three cascades.
@@ -2343,6 +2370,7 @@ pub struct AgentsGpu {
     ibuf: wgpu::Buffer,
     agents: wgpu::Buffer,
     pub(crate) reference_pose: crate::rt_scene::fixed_reference::PoseInputs,
+    primary_capture: PrimaryCapture,
     bones: wgpu::Buffer,
     hero_palette_offset: Option<u64>,
     hero_palette_bytes: u64,
@@ -4472,6 +4500,7 @@ impl AgentsGpu {
             clip_frames: lib.meta.clip_frames.map(|frames| frames.max(1)),
             clip_base: lib.meta.clip_base,
             reference_pose: Default::default(),
+            primary_capture: Default::default(),
             lamps: ([tail.0, tail.1, brake.0, brake.1], [head.0, head.1, ind.0, ind.1], js.hero_lamp_day_running_floor as f32),
             vbuf,
             ibuf,
@@ -4932,6 +4961,18 @@ impl AgentsGpu {
         })
     }
 
+    /// Arm one locked clip draw. The primary buffer is independent of
+    /// hero palettes, previous-frame velocities and per-view culling.
+    pub fn begin_primary_capture(&self) {
+        self.primary_capture.begin();
+    }
+
+    /// Count and SHA-256 of the last submitted primary span since arming.
+    /// A published empty span is distinct from an upload that never ran.
+    pub fn finish_primary_capture(&self) -> Option<(usize, String)> {
+        self.primary_capture.finish()
+    }
+
     /// This frame's agents (at most `AGENT_CAPACITY`; the rest are dropped).
     pub fn upload(&self, queue: &wgpu::Queue, agents: &[GpuAgent]) -> usize {
         self.upload_identified(queue, agents, &[])
@@ -4953,8 +4994,9 @@ impl AgentsGpu {
         // them (never enabled) the bit is taken off, so agent-opaque draws them as before.
         let bored = agents[..n].iter().any(|a| a.flags & eo_agents::AGENT_IN_BORE != 0);
         if n > 0 {
-            if bored && self.bore.get().is_none() {
-                let plain: Vec<GpuAgent> = agents[..n].iter().map(|a| {
+            let plain: Vec<GpuAgent>;
+            let rows = if bored && self.bore.get().is_none() {
+                plain = agents[..n].iter().map(|a| {
                     if self.rt_lamp_models.get(a.model as usize).is_some_and(|m| m.0) {
                         let mut car = *a;
                         eo_agents::feed::vehicle_bore(&mut car, None);
@@ -4967,14 +5009,16 @@ impl AgentsGpu {
                     };
                     GpuAgent { flags, ..*a }
                 }).collect();
-                self.parked_casters.upload(&plain);
-                let _write = self.reference_pose.changing();
-                queue.write_buffer(&self.agents, 0, bytemuck::cast_slice(&plain));
+                plain.as_slice()
             } else {
-                self.parked_casters.upload(&agents[..n]);
-                let _write = self.reference_pose.changing();
-                queue.write_buffer(&self.agents, 0, bytemuck::cast_slice(&agents[..n]));
-            }
+                &agents[..n]
+            };
+            self.primary_capture.observe(rows);
+            self.parked_casters.upload(rows);
+            let _write = self.reference_pose.changing();
+            queue.write_buffer(&self.agents, 0, bytemuck::cast_slice(rows));
+        } else {
+            self.primary_capture.observe(&[]);
         }
         self.count.store(n as u32, Ordering::Relaxed);
         if let Some(m) = self.car_rt_init.as_ref().and_then(|i| i.maps.as_ref()) {
@@ -6143,6 +6187,31 @@ mod enclosed_agent_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn primary_capture_uses_final_claims_and_cannot_reuse_an_old_draw() {
+        let capture = super::PrimaryCapture::default();
+        let rows = [eo_agents::GpuAgent::default()];
+        capture.observe(&rows);
+        assert_eq!(capture.finish(), None);
+        capture.begin();
+        capture.observe(&rows);
+        let claimed = super::AgentUpload::new(&rows, &[0], &[]);
+        capture.observe(&claimed.agents);
+        let (count, hash) = capture.finish().unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(hash, eo_assets::glb::sha256_hex(bytemuck::cast_slice(&claimed.agents)));
+        assert_ne!(hash, eo_assets::glb::sha256_hex(bytemuck::cast_slice(&rows)));
+        capture.begin();
+        assert_eq!(capture.finish(), None);
+        capture.begin();
+        capture.observe(&[]);
+        assert_eq!(capture.finish(), Some((0, eo_assets::glb::sha256_hex(&[]))));
+        capture.begin();
+        capture.observe(&rows);
+        capture.begin();
+        assert_eq!(capture.finish(), None);
+    }
+
     #[test]
     fn card_actor_upload_keeps_original_rows_across_claims_and_capacity() {
         use super::{AGENT_CAPACITY, AgentUpload, CardActor};
