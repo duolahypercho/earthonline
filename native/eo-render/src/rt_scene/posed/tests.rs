@@ -6,6 +6,7 @@ use glam::Vec3;
 
 fn instance() -> RtPropInstance {
     RtPropInstance {
+        orientation: Default::default(),
         model: 14,
         pos: [3., -1., 2.],
         yaw: 0.77,

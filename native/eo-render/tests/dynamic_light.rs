@@ -946,6 +946,7 @@ fn source_canopy_sun_gpu() {
             let mut have_second = false;
             for (j, &z) in zs.iter().enumerate() {
                 let p = RtPropInstance {
+                    orientation: Default::default(),
                     pos: [(i as f32 - 6.) * 1.5, 2.5, z], yaw: 0., scale: [1.; 3], color: [1.; 3],
                     model: if i == 12 { 43 } else { 41 + (i + j + 1) as u32 % 2 }, variant: 0,
                 };
@@ -1067,6 +1068,24 @@ fn read_sun(@builtin(global_invocation_id) id: vec3u) {
         r.rt_remove(PANEL);
         assert_eq!(load(&all), canopy, "stale blocker after TLAS rebuild");
         assert_eq!(load(&[]), [[1., 6., 0., 1.]; N], "stale proxy after prop eviction");
+
+        // Ray 12 is 20 cm above the pivot. Pitching the same triangle
+        // in place moves the blocker, then clears the ray completely.
+        let mut piece = *all.last().unwrap();
+        piece.pos[1] -= 0.2;
+        let gap = 2.5 - piece.pos[1];
+        for pitch in [0.0, 0.8, 1.4, -0.8, 0.0] {
+            let word = eo_props::boats::afloat_word(0.0, pitch);
+            piece.orientation = rt_scene::RtPropOrientation::Loose(word);
+            let hit = load(&[piece])[12];
+            if pitch == 1.4 {
+                assert_eq!(hit, canopy[0], "stale yaw-only blocker on the fallen sheet");
+            } else {
+                let z = piece.pos[2] + gap * (pitch as f32).tan();
+                assert!((hit[1] - z).abs() < 1e-5, "pitch={pitch}, expected {z}, got {hit:?}");
+                assert_eq!((hit[0], hit[3]), (0., 0.));
+            }
+        }
     });
     let err = pollster::block_on(scope.pop());
     assert!(err.is_none(), "validation error: {err:?}");

@@ -847,14 +847,24 @@ fn people_changed_with(prev: &[RtPersonInstance], next: &[RtPersonInstance], mov
     false
 }
 
-/// Whether a prop snapshot changed enough (count, model, variant, >15 cm or >~3°) to warrant a TLAS refresh.
+/// Apply the usual motion thresholds to upright proxies. A loose body
+/// publishes all parts at once, including tiny rotations about a fixed pivot.
 pub fn props_changed(prev: &[RtPropInstance], next: &[RtPropInstance]) -> bool {
     if prev.len() != next.len() {
         return true;
     }
     let move2 = DYN_PROP_MOVE_M * DYN_PROP_MOVE_M;
     for (a, b) in prev.iter().zip(next) {
-        if a.model != b.model || a.variant != b.variant || (a.yaw - b.yaw).abs() > DYN_PROP_YAW_RAD {
+        if a.model != b.model || a.variant != b.variant || a.orientation != b.orientation {
+            return true;
+        }
+        if matches!(a.orientation, RtPropOrientation::Loose(_)) {
+            if a.pos != b.pos || a.yaw != b.yaw {
+                return true;
+            }
+            continue;
+        }
+        if (a.yaw - b.yaw).abs() > DYN_PROP_YAW_RAD {
             return true;
         }
         if (Vec3::from(a.pos) - Vec3::from(b.pos)).length_squared() > move2 {
@@ -888,7 +898,10 @@ pub fn prop_transform_3x4(pos: [f32; 3], yaw: f32, scale: [f32; 3]) -> [f32; 12]
 pub fn agent_transform_3x4(pos: [f32; 3], rot: [f32; 4], scale: f32) -> [f32; 12] {
     let q = Quat::from_xyzw(rot[0], rot[1], rot[2], rot[3]);
     let q = if q.length_squared() > 1e-8 { q.normalize() } else { Quat::IDENTITY };
-    let m = Mat3::from_quat(q) * scale;
+    affine_3x4(Mat3::from_quat(q) * scale, pos)
+}
+
+fn affine_3x4(m: Mat3, pos: [f32; 3]) -> [f32; 12] {
     [m.x_axis.x, m.y_axis.x, m.z_axis.x, pos[0], m.x_axis.y, m.y_axis.y, m.z_axis.y, pos[1], m.x_axis.z, m.y_axis.z, m.z_axis.z, pos[2]]
 }
 
@@ -908,9 +921,22 @@ pub struct RtDynLibrary {
     pub models: Vec<RtDynModel>,
 }
 
+/// The source geometry determines which transforms the traced copy can use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RtPropOrientation {
+    /// Independently posed geometry, such as a wind-deformed tree.
+    #[default]
+    YawOnly,
+    /// An attached rigid mesh, still at its authored yaw.
+    Rigid,
+    /// Exactly the roll/pitch word written to the loose prop's raster instance.
+    Loose(u32),
+}
+
 /// One nearby street tree or major street prop instance streamed to `RtScene::sync_props`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RtPropInstance {
+    pub orientation: RtPropOrientation,
     pub pos: [f32; 3],
     pub yaw: f32,
     pub scale: [f32; 3],
@@ -918,6 +944,21 @@ pub struct RtPropInstance {
     pub variant: u32,
     /// Optional linear RGB tint override (`[1.0; 3]` for neutral).
     pub color: [f32; 3],
+}
+
+impl RtPropInstance {
+    /// Match pr_local / pr_afloat_turn / pr_rot. Scale in object space,
+    /// roll about +Z, pitch about +X, then turn by the world yaw.
+    pub fn transform(&self) -> [f32; 12] {
+        let RtPropOrientation::Loose(word) = self.orientation else {
+            return prop_transform_3x4(self.pos, self.yaw, self.scale);
+        };
+        let unit = eo_props::boats::AFLOAT_STEP_RAD as f32;
+        let roll = (word as i16) as f32 * unit;
+        let pitch = (((word << 1) as i32) >> 17) as f32 * unit;
+        let rotation = Mat3::from_euler(glam::EulerRot::YXZ, self.yaw, pitch, roll);
+        affine_3x4(rotation * Mat3::from_diagonal(Vec3::from(self.scale)), self.pos)
+    }
 }
 
 /// One nearby moving or parked vehicle instance streamed to `RtScene::sync_agents`.
@@ -1033,7 +1074,7 @@ impl LeafState {
     fn sphere(&self, p: &RtPropInstance) -> Option<(&crate::rt_leaf::RtLeafPick, Vec3, f32)> {
         let pick = self.picks.get(&p.model)?;
         let [x, y, z] = pick.center;
-        let m = prop_transform_3x4(p.pos, p.yaw, p.scale);
+        let m = p.transform();
         let center = Vec3::from_array([0, 4, 8].map(|i| m[i] * x + m[i + 1] * y + m[i + 2] * z + m[i + 3]));
         let radius = pick.radius * Vec3::from_array(p.scale).abs().max_element();
         Some((pick, center, radius))
@@ -4739,7 +4780,7 @@ impl RtScene {
                     model_key: mk,
                     card_actor: None,
                     dent_requested: false,
-                    transform: prop_transform_3x4(p.pos, p.yaw, p.scale),
+                    transform: p.transform(),
                     color_flags: [p.color[0], p.color[1], p.color[2], 0.0],
                     extra_flags: p.variant,
                     pos: p.pos,
@@ -4998,7 +5039,7 @@ impl RtScene {
                         (&*wind.unwrap().blas[i], local::moved(wind_plan.picks[i].origin))
                     } else {
                         let p = &st.props[source];
-                        (leaf_blas_of(id), prop_transform_3x4(p.pos, p.yaw, p.scale))
+                        (leaf_blas_of(id), p.transform())
                     };
                     tlas[inst.len() + placed.len() + skin_n + fig.groups + grove_n + ti] = Some(wgpu::TlasInstance::new(blas, transform, custom, RT_MASK_LEAF_CARDS as u8));
                 }
@@ -5958,6 +5999,49 @@ const RT_PASS_GI: bool = false;
     }
 
     #[test]
+    fn loose_prop_transform_tracks_the_raster_word_and_nonuniform_scale() {
+        use RtPropOrientation::{Loose, Rigid};
+        let source = RtPropInstance {
+            orientation: Rigid,
+            pos: [-2., 3., 4.],
+            scale: [0.5, 1.7, 0.93],
+            yaw: 1.02,
+            model: 1,
+            variant: 0,
+            color: [1.; 3],
+        };
+        assert_eq!(source.transform(), prop_transform_3x4(source.pos, source.yaw, source.scale));
+        let rotate = |roll, pitch| RtPropInstance {
+            orientation: Loose(eo_props::boats::afloat_word(roll, pitch)),
+            ..source
+        };
+        // Include negative signed words, a near-vertical pose, and a
+        // half-turn. All angles are integral multiples of the packed unit.
+        for (roll, pitch) in [(0., 0.), (-3.1415, 0.42), (2.31, -1.5708), (-0.34, -0.0001)] {
+            let posed = rotate(roll, pitch);
+            let m = posed.transform();
+            for point in [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z] {
+                let p = point * Vec3::from(source.scale);
+                let r = Mat3::from_rotation_z(roll as f32) * p;
+                let t = Mat3::from_rotation_x(pitch as f32) * r;
+                let want = Mat3::from_rotation_y(source.yaw) * t + Vec3::from(source.pos);
+                let got = Vec3::from_array([0, 4, 8].map(|i| {
+                    m[i] * point.x + m[i + 1] * point.y + m[i + 2] * point.z + m[i + 3]
+                }));
+                assert!((want - got).length() < 1e-5, "{roll}, {pitch}: {got:?} vs {want:?}");
+            }
+        }
+        let fallen = rotate(0., 1.2);
+        assert!(props_changed(&[source], &[fallen]));
+        assert!(!props_changed(&[fallen], &[fallen]));
+        assert!(props_changed(&[fallen], &[rotate(-0.0001, 1.2)]));
+        let mut drifting = fallen;
+        drifting.pos[1] += 0.01;
+        assert!(props_changed(&[fallen], &[drifting]));
+        assert!(props_changed(&[fallen], &[source]));
+    }
+
+    #[test]
     fn far_box_cells_buckets_kit_boxes_and_authored_standins() {
         let mut kb = GpuObject::new(ObjectKind::Building, [10.0, 0.0, 10.0], [20.0, 30.0, 20.0], 0, 6, 0);
         kb.lod_role = LOD_KIT_BOX;
@@ -6004,7 +6088,7 @@ const RT_PASS_GI: bool = false;
             model_id: 9, near: 42, far: 17, close: 3, close_m: 1.0, level1_m: 50.0,
             center: [0.0, 4.0, 0.0], radius: 2.0,
         });
-        let prop = RtPropInstance { pos: [3.0, 0.0, 0.0], yaw: 0.0, scale: [2.0; 3], model: 9, variant: 0, color: [1.0; 3] };
+        let prop = RtPropInstance { orientation: Default::default(), pos: [3.0, 0.0, 0.0], yaw: 0.0, scale: [2.0; 3], model: 9, variant: 0, color: [1.0; 3] };
         let choose = |z| leaves.select_mesh(&prop, Vec3::new(3.0, 8.0, z));
         assert_eq!(choose(4.5), Some(3));
         assert_eq!(choose(5.0), Some(42));
@@ -6200,7 +6284,7 @@ const RT_PASS_GI: bool = false;
     /// The instance list takes props in this order, so a full list loses the farthest ones.
     #[test]
     fn props_are_taken_nearest_first_and_the_farthest_are_left_out() {
-        let at = |x: f32| RtPropInstance { pos: [x, 0.0, 0.0], yaw: 0.0, scale: [1.0; 3], model: 0, variant: 0, color: [1.0; 3] };
+        let at = |x: f32| RtPropInstance { orientation: Default::default(), pos: [x, 0.0, 0.0], yaw: 0.0, scale: [1.0; 3], model: 0, variant: 0, color: [1.0; 3] };
         let (few, n) = nearest_props(Vec3::ZERO, &[at(90.0), at(5.0), at(RT_PROP_RADIUS_M + 1.0), at(-40.0)]);
         assert_eq!((few.iter().map(|r| r.1).collect::<Vec<_>>(), n), (vec![1, 3, 0], 3));
         let many: Vec<_> = (0..MAX_RT_PROPS + 200).map(|i| at((i * 389 % (MAX_RT_PROPS + 200)) as f32 * 0.1)).collect();
@@ -6273,7 +6357,7 @@ const RT_PASS_GI: bool = false;
         assert!(agents_changed(&[a0], &[RtAgentInstance { flags: crate::agents::FLAG_HEADLAMPS, ..a0 }]), "headlamp state change must refresh TLAS");
         assert!(agents_changed(&[a0], &[RtAgentInstance { flags: eo_agents::AGENT_IN_BORE, ..a0 }]), "tunnel bore state change must refresh TLAS");
 
-        let p0 = RtPropInstance { pos: [5.0, 0.0, -8.0], yaw: 1.0, scale: [1.0; 3], model: 6, variant: 0, color: [1.0; 3] };
+        let p0 = RtPropInstance { orientation: Default::default(), pos: [5.0, 0.0, -8.0], yaw: 1.0, scale: [1.0; 3], model: 6, variant: 0, color: [1.0; 3] };
         let p_tiny = RtPropInstance { pos: [5.04, 0.0, -8.04], yaw: 1.01, ..p0 };
         let p_moved = RtPropInstance { pos: [5.30, 0.0, -8.0], ..p0 };
         assert!(!props_changed(&[p0], &[p_tiny]));

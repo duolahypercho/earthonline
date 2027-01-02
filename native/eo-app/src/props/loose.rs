@@ -185,9 +185,12 @@ impl MovingSources {
                         tipped += 1;
                         "tilted_excluded"
                     }
-                    Some(_) => {
+                    Some(r) => {
                         traced += 1;
-                        "upright_candidate"
+                        match r.orientation {
+                            eo_render::rt_scene::RtPropOrientation::Loose(_) => "rigid_candidate",
+                            _ => "upright_candidate",
+                        }
                     }
                     None => "no_unique_source",
                 };

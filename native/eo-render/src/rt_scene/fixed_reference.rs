@@ -225,6 +225,7 @@ mod tests {
         );
         assert_eq!(skin.len(), 1);
         let p = RtPropInstance {
+            orientation: Default::default(),
             pos: [2., 0., 3.],
             yaw: 0.,
             scale: [1.; 3],

@@ -30,6 +30,7 @@ fn group() -> [GpuPropInstance; 3] {
 
 fn trace(g: GpuPropInstance) -> RtPropInstance {
     RtPropInstance {
+        orientation: Default::default(),
         pos: g.pos,
         scale: g.scale,
         model: g.model,
@@ -164,6 +165,69 @@ fn breakaway_moving_piece_retains_its_exact_source_across_tile_edges() {
         panic!()
     };
     assert_eq!(rt_props.as_slice(), &group().map(trace));
+}
+
+#[test]
+fn breakaway_moving_piece_uses_registered_rigid_rays_across_tile_edges() {
+    use eo_render::rt_scene::RtPropOrientation;
+    let tree = GpuPropInstance { model: Model::Tree as u32, ..group()[0] };
+    let (trees, _) = super::super::tile_rt_instances(&[tree], HOME, 0, 0, None);
+    assert_eq!(trees[0].orientation, RtPropOrientation::YawOnly);
+    let source = |at| {
+        let mut slot = resident(at);
+        let Slot::Resident { rt_props, .. } = &mut slot else { unreachable!() };
+        *rt_props = super::super::tile_rt_instances(&group(), HOME, 0, at, None).0;
+        assert_eq!(rt_props.len(), 3);
+        assert!(rt_props.iter().all(|r| r.orientation == RtPropOrientation::Rigid));
+        slot
+    };
+    let rows = |slots: &HashMap<Key, Slot>| {
+        let Slot::Resident { rt_props, .. } = &slots[&HOME] else { unreachable!() };
+        rt_props.clone()
+    };
+    let mut slots = HashMap::from([(HOME, source(100))]);
+    let cooked = rows(&slots);
+    let mut owner = LooseProps::default();
+    let mut moving = MovingSources { enabled: true, ..Default::default() };
+    let mut writes = Vec::new();
+    let mut piece = body();
+    moving.begin(piece.at.as_vec3(), 1);
+    for (at, turn) in [
+        (100, piece.turn),
+        (100, DQuat::from_rotation_z(-1.2)),
+        (500, DQuat::from_rotation_z(-1.2)),
+    ] {
+        piece.turn = turn;
+        if at == 500 {
+            owner.forget(HOME);
+            slots.insert(HOME, source(at));
+            assert!(!owner.follow(&mut slots, std::slice::from_ref(&piece), parts, |_| true, &mut writes));
+            assert_eq!(rows(&slots), cooked);
+        }
+        assert!(owner.follow(&mut slots, std::slice::from_ref(&piece), parts, |_| false, &mut writes));
+        let traced = rows(&slots);
+        assert_eq!(traced[0], cooked[0]);
+        assert_eq!(writes.len(), 2);
+        for (index, (address, gpu)) in writes.iter().enumerate() {
+            let row = &traced[index + 1];
+            assert_eq!(*address, at + index as u32 + 1);
+            assert_eq!((row.pos, row.yaw, row.model), (gpu.pos, gpu.yaw, gpu.model));
+            assert_eq!(row.orientation, RtPropOrientation::Loose(gpu.pad));
+            let m = row.transform();
+            let tip = Vec3::from_array([0, 4, 8].map(|i| m[i + 1] + m[i + 3]));
+            let want = Vec3::from(gpu.pos) + (turn * DVec3::Y).as_vec3();
+            assert!(tip.distance(want) < 1e-4, "{tip:?} vs {want:?}");
+        }
+        let report = moving.coverage(true, &owner, &slots);
+        assert_eq!(report["trace_candidates"], 2);
+        assert_eq!(report["tilted_excluded"], 0);
+        assert_eq!(report["sample"][0]["trace"], "rigid_candidate");
+        writes.clear();
+        assert!(!owner.follow(&mut slots, std::slice::from_ref(&piece), parts, |_| false, &mut writes));
+        assert!(writes.is_empty());
+    }
+    assert!(owner.follow(&mut slots, &[], parts, |_| false, &mut writes));
+    assert_eq!(rows(&slots), cooked);
 }
 
 #[test]

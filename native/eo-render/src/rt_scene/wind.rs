@@ -405,7 +405,7 @@ mod tests {
 
     #[test]
     fn rt_wind_leaf_shadows_hold_capacity_and_preserve_sparse_twin_indices() {
-        let p = RtPropInstance { pos: [1., 0., 0.], yaw: 0.1, scale: [1.; 3], model: 6, variant: 4, color: [1.; 3] };
+        let p = RtPropInstance { orientation: Default::default(), pos: [1., 0., 0.], yaw: 0.1, scale: [1.; 3], model: 6, variant: 4, color: [1.; 3] };
         let mut plan = Plan::default();
         plan.admit(0, 2, &p, 0, 4, 0, 6, 1);
         assert!(plan.picks.is_empty(), "no partial allocations");
@@ -428,7 +428,7 @@ mod tests {
         let mut cam = Camera::new(Vec3::ZERO, 0., 0., 1.);
         cam.fov_y_deg = 90.;
         cam.jitter = [0.25, 0.];
-        let tree = RtPropInstance { pos: [0.; 3], yaw: 0., scale: [1.; 3], model: 6, variant: 2, color: [1.; 3] };
+        let tree = RtPropInstance { orientation: Default::default(), pos: [0.; 3], yaw: 0., scale: [1.; 3], model: 6, variant: 2, color: [1.; 3] };
         let mut props = vec![tree; SLOTS + 1];
         for (i, p) in props[..SLOTS - 1].iter_mut().enumerate() {
             p.pos[2] = -(i as f32 + 1.);
@@ -473,7 +473,7 @@ mod tests {
         let cam = crate::camera::Camera::new(Vec3::ZERO, 0., 0., 1.);
         let planes = crate::camera::frustum_planes(cam.view_proj()).map(|p| p.to_array());
         let view = View::new(cam.eye, planes, [-1., 0.2, 0.]).unwrap();
-        let tree = RtPropInstance { pos: [0.; 3], yaw: 0., scale: [1.; 3], model: 6, variant: 2, color: [1.; 3] };
+        let tree = RtPropInstance { orientation: Default::default(), pos: [0.; 3], yaw: 0., scale: [1.; 3], model: 6, variant: 2, color: [1.; 3] };
         let mut props = vec![tree; SLOTS + 2];
         for (i, p) in props[..SLOTS].iter_mut().enumerate() {
             p.pos[2] = 1. + i as f32 * 0.5;
@@ -539,7 +539,7 @@ mod tests {
 
     #[test]
     fn rt_wind_leaf_shadows_only_require_exact_motion_for_owned_cards() {
-        let tree = RtPropInstance { pos: [0.; 3], yaw: 0., scale: [1.; 3], model: 6, variant: 2, color: [1.; 3] };
+        let tree = RtPropInstance { orientation: Default::default(), pos: [0.; 3], yaw: 0., scale: [1.; 3], model: 6, variant: 2, color: [1.; 3] };
         let next = RtPropInstance { pos: [0.0001, 0., 0.], ..tree };
         let slots = [8, u32::MAX];
         assert!(!addressed_motion(&[tree, tree], &[tree, next], &slots));

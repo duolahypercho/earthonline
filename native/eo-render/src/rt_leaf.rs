@@ -556,7 +556,7 @@ mod tests {
                 });
             }
             let eye = glam::Vec3::ZERO;
-            scene.sync_props(eye, &[RtPropInstance { pos: [0.0; 3], yaw: 0.0, scale: [1.0; 3], model: MODEL, variant: 0, color: [1.0; 3] }]);
+            scene.sync_props(eye, &[RtPropInstance { orientation: Default::default(), pos: [0.0; 3], yaw: 0.0, scale: [1.0; 3], model: MODEL, variant: 0, color: [1.0; 3] }]);
             for _ in 0..4 {
                 let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
                 scene.update(&mut enc, eye);

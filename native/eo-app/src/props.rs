@@ -32,6 +32,7 @@ use eo_props::{Live, Model, ParkedCar, PropsWorld, TilePlacement};
 use eo_render::props::{EMPTY, GpuLampLight, GpuPropInstance, GpuWireSeg, INSTANCE_CAPACITY, LAMP_CAPACITY, LIGHT_CAPACITY, WIRE_CAPACITY};
 use eo_render::props_lib::PropLibrary;
 use eo_render::props_lib2 as lib2;
+use eo_render::rt_scene::RtPropOrientation;
 use eo_render::upload::{Data, Job, Target, UploadQueue, Write};
 use eo_render::{GpuContext, Renderer};
 use eo_sim::signals::SignalJunction;
@@ -1218,7 +1219,8 @@ fn tile_rt_sources(
             if !selected && !eo_render::rt_leaf::is_traced_instance(p.model) {
                 return None;
             }
-            let color = if eo_render::props_lib::is_rt_tree_model(p.model) {
+            let tree = eo_render::props_lib::is_rt_tree_model(p.model);
+            let color = if tree {
                 // Subtle per-tree foliage value/hue variance so rows of street trees
                 // read organically in glass reflections.
                 let h = ((p.pos[0] * 12.9898 + p.pos[2] * 78.233).sin() * 43758.5453).fract().abs();
@@ -1227,12 +1229,14 @@ fn tile_rt_sources(
             } else {
                 [1.0, 1.0, 1.0]
             };
-            let instance = eo_render::rt_scene::RtPropInstance { pos: p.pos, yaw: p.yaw, scale: p.scale, model: p.model, variant: p.variant, color };
+            // Tree and surveyed proxies can have independent local deformation.
+            let orientation = if selected || tree { RtPropOrientation::YawOnly } else { RtPropOrientation::Rigid };
+            let instance = eo_render::rt_scene::RtPropInstance { pos: p.pos, yaw: p.yaw, scale: p.scale, model: p.model, variant: p.variant, color, orientation };
             if !selected {
                 if let Some(out) = slots.as_mut() {
                     // Only a card twin can use an arena address. Other props retain
                     // the normal RT motion tolerances even when wind is enabled.
-                    out.push(if eo_render::props_lib::is_rt_tree_model(p.model) { at + i as u32 } else { u32::MAX });
+                    out.push(if tree { at + i as u32 } else { u32::MAX });
                 }
                 return Some(instance);
             }
@@ -1629,8 +1633,8 @@ struct LooseProps(Vec<LooseDrawn>);
 /// `GpuPropInstance::lamp` of a loose prop: its `pad` is then its roll and pitch, packed as a
 /// boat's (props_types.wgsl `pr_loose`). "LOOS"; no lamp channel or tint is this.
 const LOOSE_LAMP: u32 = 0x4c4f_4f53;
-/// The traced scene places a prop by its yaw alone. One tipped further than this (the cosine of
-/// 10 degrees) leaves it. Keep the excluded row out of reach at any playable elevation.
+/// Yaw-only proxies still leave the traced scene beyond 10 degrees of tilt.
+/// Keep the excluded row out of reach at any playable elevation.
 const RT_UPRIGHT: f64 = 0.985;
 const RT_GONE_Y: f32 = f32::MIN;
 
@@ -1647,8 +1651,8 @@ fn loose_instance(g: &GpuPropInstance, l: &LoosePose) -> GpuPropInstance {
 
 impl LooseDrawn {
     /// A turn in place can change the reflection without moving the pivot.
-    /// If any part crosses the renderer's motion threshold, publish the whole
-    /// rigid body together, including parts still close to their previous pose.
+    /// Publish every part of a moved rigid body together. The yaw-only
+    /// fallback keeps its ordinary motion thresholds.
     fn update_trace(
         &self,
         rows: &mut [eo_render::rt_scene::RtPropInstance],
@@ -1658,11 +1662,14 @@ impl LooseDrawn {
         let poses = || {
             self.parts.iter().zip(writes).filter_map(move |(part, (_, now))| {
                 let (index, mut next) = part.traced?;
-                if upright {
+                if next.orientation == RtPropOrientation::YawOnly && !upright {
+                    next.pos[1] = RT_GONE_Y;
+                } else {
                     next.pos = now.pos;
                     next.yaw = now.yaw;
-                } else {
-                    next.pos[1] = RT_GONE_Y;
+                    if next.orientation == RtPropOrientation::Rigid {
+                        next.orientation = RtPropOrientation::Loose(now.pad);
+                    }
                 }
                 Some((index, next))
             })
@@ -2775,6 +2782,7 @@ impl PropsRuntime {
                         .iter()
                         // Preserve the fleet index used by released boats.
                         .map(|p| eo_render::rt_scene::RtPropInstance {
+                            orientation: Default::default(),
                             pos: p.pos,
                             yaw: p.yaw,
                             scale: p.scale,
@@ -2819,6 +2827,7 @@ impl PropsRuntime {
                         .iter()
                         .filter(|p| eo_render::props_lib::is_rt_prop_model(p.model))
                         .map(|p| eo_render::rt_scene::RtPropInstance {
+                            orientation: Default::default(),
                             pos: p.pos,
                             yaw: p.yaw,
                             scale: p.scale,
@@ -5573,7 +5582,7 @@ mod tests {
         use glam::{DQuat, DVec3};
         let at = |model: Model, pos: [f32; 3], yaw: f32| GpuPropInstance { pos, yaw, scale: [1.0; 3], model: model as u32, pad: 7, ..Default::default() };
         let cooked = [at(Model::Bench, [0.0; 3], 0.0), at(Model::SignPost, [10.0, 2.0, 20.0], 0.5), at(Model::SignPlate, [10.0, 4.0, 20.05], 0.5)];
-        let rt: Vec<_> = cooked[1..].iter().map(|g| eo_render::rt_scene::RtPropInstance { pos: g.pos, yaw: g.yaw, scale: g.scale, model: g.model, variant: 0, color: [1.0; 3] }).collect();
+        let rt: Vec<_> = cooked[1..].iter().map(|g| eo_render::rt_scene::RtPropInstance { orientation: Default::default(), pos: g.pos, yaw: g.yaw, scale: g.scale, model: g.model, variant: 0, color: [1.0; 3] }).collect();
         let resident = |at: u32| Slot::Resident { at, n: 3, lamps: vec![], signs: vec![], parked: Arc::new(vec![]), counts: HashMap::new(), wire_at: 0, wire_n: 0, light_at: 0, light_n: 0, extra: HashMap::new(), bounds: eo_render::props::PropRegion::from_instances(&cooked), wire_bounds: None, rt_props: rt.clone(), rt_fig: None, wind: None, fall: Arc::new(vec![]) };
         let mut slots: HashMap<Key, Slot> = HashMap::from([((0, 0), resident(100))]);
         let parts = |key: Key, i: u32| (key == (0, 0) && i == 0).then(|| vec![(1, cooked[1]), (2, cooked[2])]);
@@ -5617,7 +5626,7 @@ mod tests {
                 }
             }
         }
-        // it lies on its side: out of the traced scene, and its tile's box reaches it
+        // This yaw-only proxy leaves the traced scene on its side. The tile box still reaches it.
         assert!(traced(&slots).iter().all(|r| r.pos[1] == RT_GONE_Y));
         let Slot::Resident { bounds: Some(b), .. } = &slots[&(0, 0)] else { unreachable!() };
         assert!(b.max[0] >= 40.0 && b.min[0] <= 0.0);

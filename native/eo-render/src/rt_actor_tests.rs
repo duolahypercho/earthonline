@@ -406,6 +406,7 @@ fn observe_card_receivers(ctx: &GpuContext, opts: LookOptions) {
     scene.sync_props(
         cam.eye,
         &[(3., RT_DYN_PART_OPAQUE), (-3., RT_DYN_PART_FOLIAGE)].map(|(x, model)| RtPropInstance {
+            orientation: Default::default(),
             pos: [x, 1., 0.],
             yaw: 0.,
             scale: [1.; 3],
