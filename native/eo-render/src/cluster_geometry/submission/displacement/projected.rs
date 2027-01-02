@@ -116,6 +116,17 @@ impl Scans {
         {
             return None;
         }
+        let source_material = *m;
+        let result = self.cook(materials, row, chunks);
+        if let Some(sources) = materials.projected_sources.as_mut() {
+            let (selected, output) = result.as_ref()
+                .map_or((row, chunks), |(id, output)| (*id, output.as_slice()));
+            sources.record(row, source_material, chunks, selected, output);
+        }
+        result
+    }
+
+    fn cook(&self, materials: &mut MaterialTable, row: u32, chunks: &[Chunk]) -> Option<(u32, Vec<Chunk>)> {
         let budget = materials.projected_budget()?;
         let mut count = chunks.iter().try_fold(0u32, |total, c| {
             total.checked_add(u32::try_from(c.idx.len() / 3).ok()?)
@@ -162,6 +173,7 @@ mod tests {
 
     fn draw(set: &eo_landmarks::LandmarkSet, budget: u32) -> (Scene, MaterialTable) {
         let mut materials = MaterialTable::new();
+        materials.enable_displacement_evidence();
         if budget > 0 {
             materials.enable_height_charts(budget, 2 * budget);
             materials.enable_projected_height();
@@ -243,7 +255,7 @@ mod tests {
             );
         }
         assert_eq!(set.structures.len(), 2);
-        let (old, _) = draw(&set, 0);
+        let (old, old_materials) = draw(&set, 0);
         let (small, limited) = draw(&set, 1);
         assert_eq!(small.vertices, old.vertices);
         assert_eq!(small.indices, old.indices);
@@ -332,6 +344,24 @@ mod tests {
         };
         let mut mesh = cook();
         assert_eq!(mesh.object_ids.len(), ids.len());
+        let original = old_materials.displacement_evidence(&old, &Cooked::default()).unwrap();
+        let selected = materials.displacement_evidence(&scene, &mesh).unwrap();
+        for report in [&original, &selected] {
+            assert_eq!(report["objects"].as_array().unwrap().len(), scene.objects.len());
+        }
+        for i in 0..scene.objects.len() {
+            let (a, b) = (&original["objects"][i], &selected["objects"][i]);
+            for key in ["source_sha256", "source_material_sha256", "source_name", "source_triangles"] {
+                assert_eq!(a[key], b[key], "{i} {key}");
+            }
+            assert_eq!(a["geometric_height"], false);
+            assert_eq!(a["binding_matches"], true);
+            assert_ne!(a["selected_sha256"], b["selected_sha256"]);
+            for key in ["clustered", "adaptive_candidate", "geometric_height", "binding_matches",
+                        "bounds_cover_source", "border_matches"] {
+                assert_eq!(b[key], true, "{i} {key}");
+            }
+        }
         let mut all = Vec::new();
         let mut rays = crate::rt_scene::nanite::Sources::default();
         let mut seen = Vec::new();

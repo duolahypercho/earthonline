@@ -238,6 +238,7 @@ pub struct MaterialTable {
     pub gltf_materials: bool,
     pub gltf_transmission: bool,
     height_charts: HeightCharts,
+    pub(crate) projected_sources: Option<crate::cluster_geometry::submission::displacement::evidence::Sources>,
     /// Kit materials the JS draws from a map set this port bakes differently
     /// (a borrowed interior bake, or the scanned facade atlas): name -> why.
     pub deviations: Vec<(String, String)>,
@@ -260,6 +261,7 @@ impl MaterialTable {
             gltf_materials: false,
             gltf_transmission: false,
             height_charts: HeightCharts::default(),
+            projected_sources: None,
             deviations: vec![],
         }
     }

@@ -46,6 +46,7 @@ fn height(maps: &BakedMaps, uv: [f32; 2]) -> f32 {
     a + (row(y.ceil() as usize) - a) * y.fract()
 }
 
+pub(crate) mod evidence;
 pub(crate) mod projected;
 
 fn subdivide(indices: &[u32], mut insert: impl FnMut(u32, u32) -> Option<u32>) -> Option<Vec<u32>> {

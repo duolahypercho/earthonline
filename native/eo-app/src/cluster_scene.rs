@@ -66,6 +66,9 @@ pub(crate) fn displacement_requested(args: &Args, raw: &[String]) -> bool {
 pub(crate) fn configure_height_charts(
     args: &Args, raw: &[String], materials: &mut eo_render::authored::MaterialTable,
 ) {
+    if crate::last_switch_in(raw, "cluster-view") == Some(true) {
+        materials.enable_displacement_evidence();
+    }
     if displacement_requested(args, raw) {
         materials.enable_height_charts((MAX_INDICES / MAX_PARENTS / 3) as u32, (MAX_INDICES / 3) as u32);
         if args.park_aaa_assets {
@@ -430,6 +433,9 @@ pub(crate) fn prepare(
     }
     let active = cooked.page_report.nanite_lod && shared;
     if crate::last_switch("cluster-view") == Some(true) {
+        if let Some(audit) = world.authored.materials.displacement_evidence(s, &cooked) {
+            eprintln!("startup: cluster displacement sources {audit}");
+        }
         for pane in world.window_screens.iter() {
             if let Some(row) = pane.row {
                 let admitted = active && city && cooked.object_ids.contains(&(row as u32));
@@ -521,6 +527,7 @@ pub fn stats(r: &eo_render::Renderer) -> Option<Value> {
         "kit_cache_hits":s.kit_cache_hits, "evicted_pages":s.evicted_pages,
     });
     result["nanite_pages"] = pages;
+    result["nanite_pages"]["displacement"]["projected_binding"] = r.projected_height_binding();
     // These agent counters come from a separate, delayed ring. Keep their
     // sample age and pose together, outside the current static camera cut.
     result["posed_page_cull"] = r.posed_page_cull_status();
