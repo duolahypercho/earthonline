@@ -729,7 +729,15 @@ fn clip_shadow_interval(previous: &mut Value, first: &mut usize, draw: usize, mu
     status
 }
 
+// Both the voxel and paired-triangle controls use the same camera receipt.
+fn observe_grove(args: &crate::Args, raw: &[String]) -> bool {
+    crate::last_switch_in(raw, "cluster-view") == Some(true)
+        && crate::last_switch_in(raw, "grove-voxels").is_some()
+        && crate::groves_requested(args, raw)
+}
+
 fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> {
+    let capture_grove = observe_grove(io.args, &std::env::args().collect::<Vec<_>>());
     let aspect = io.aspect();
     let every = (60.0 / c.fps).round().max(1.0) as usize;
     let frames = (c.seconds * 60.0).round() as usize;
@@ -1441,6 +1449,13 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 }
                 record["cluster_geometry"] = c;
             }
+            // Read the existing dispatch and owner counters after the saved
+            // draw. Regional frames do not update the city prop clock.
+            if capture_grove && io.renderer.planet_scene().is_none() {
+                record["nanite_foliage"] = json!({
+                    "props": io.renderer.props.get().and_then(|p| p.foliage_diagnostics()),
+                });
+            }
             if let Some(c) = io.renderer.city_clusters_status() {
                 record["city_clusters"] = c; // (`--city-clusters`) what it drew, not only that it was asked for
             }
@@ -1597,6 +1612,25 @@ mod tests {
     use super::*;
 
     const KEYS: &str = r#""keys": [{"t": 0, "eye": [0, 2, 0], "look_at": [0, 2, -1]}, {"t": 1, "eye": [0, 2, 0], "look_at": [1, 2, -1]}]"#;
+
+    #[test]
+    fn grove_clip_evidence_requires_explicit_matched_controls() {
+        let mut flags = vec!["--play-look", "--nanite-pages", "--nanite-lod",
+            "--nanite-foliage", "--grove-trees", "--nanite-groves", "--cluster-view"];
+        let active = |flags: &[&str]| {
+            let raw: Vec<_> = flags.iter().map(|s| s.to_string()).collect();
+            observe_grove(&crate::parse_args_from(&raw).unwrap(), &raw)
+        };
+        assert!(!active(&flags));
+        flags.push("--no-grove-voxels");
+        assert!(active(&flags));
+        flags.push("--grove-voxels");
+        assert!(active(&flags));
+        flags.push("--no-cluster-view");
+        assert!(!active(&flags));
+        flags.extend(["--cluster-view", "--no-nanite-groves"]);
+        assert!(!active(&flags));
+    }
 
     #[test]
     fn tracked_model_input_is_explicit_unique_and_bounded() {
