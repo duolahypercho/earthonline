@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import struct
 
-from .light_receipts import count, digest, finite, flag, linear, require
+from .light_receipts import count, digest, finite, fixed_command, flag, linear, require
 from .proof import path_trace_plan, renderer_error
 
 
@@ -43,8 +43,15 @@ def plan(path):
         require(not any(map(renderer_error, lines)), "Renderer error in path capture")
     common = [a for a in args if a not in ("--pt-reference", "--no-pt-reference")]
     common[common.index("--shots")+1] = camera["sha256"]
+    captures = {"--shots": camera["path"]}
+    if "--settings-layer" in args:
+        layer = inputs["layer"]
+        require(args.count("--settings-layer") == 1 and layer["path"] == "capture/settings-layer.json"
+                and digest((root / layer["path"]).read_bytes()) == layer["sha256"], "Wrong path settings layer")
+        captures["--settings-layer"] = layer["path"]
+        common[common.index("--settings-layer")+1] = layer["sha256"]
     settings = root / "settings.json"
-    return dict(folder=root, poses=specs, commit=commit, common=common, frames=frames,
+    return dict(folder=root, poses=specs, commit=commit, args=args, captures=captures, common=common, frames=frames,
                 settings=digest(settings.read_bytes()) if settings.exists() else None,
                 reference=pt["reference"])
 
@@ -143,6 +150,58 @@ def history(shot, run, size, frame):
     return h, None
 
 
+def fingerprint(value):
+    return digest(json.dumps(value, allow_nan=False, sort_keys=True, separators=(",", ":")).encode())
+
+
+def capture_identity(run, shot, cam, size):
+    """Extra receipts for a trend. Old unpinned measurements remain readable."""
+    try:
+        line = fixed_command(run, shot)
+        switches, tables = shot["switches"], shot["build"]["tables"]
+        require(shot["mode"] == "shots" and [shot["width"], shot["height"]] == size
+                and switches["play_look"] is True and flag(line, "capture-lock") is True
+                and switches["environment"]["EO_SHOT_FRAMES"] == str(run["frames"]),
+                "Missing locked fixed-frame play capture")
+        require(tables and all(t["path"] and re.fullmatch("[0-9a-f]{64}", t["sha256"]) for t in tables),
+                "Missing runtime data table identities")
+        # Stills record the resolved Rust Quality enum in Args, plus unrelated numeric quality fields.
+        tier, = re.findall(r"\bquality: (Low|Medium|High|Hyper)\b", switches["args"])
+        if "--quality" in line:
+            index = max(i for i, arg in enumerate(line) if arg == "--quality")
+            require(line[index + 1] == tier.lower(), "Requested and resolved quality differ")
+        look = switches["look"]
+        bit = "pt_reference: " + str(run["reference"]).lower()
+        require(look.count(bit) == 1, "Resolved path switch differs from request")
+        di = shot["rt"]["pt_restir_di"]
+        require(type(di["live"]) is bool and di["asked"] is di["live"]
+                and flag(line, "pt-restir-di") in (None, di["live"]), "Unavailable path direct estimator")
+        lock = shot["settle"]["lock"]
+        require(lock["locked"] is True and lock["flushed"] is True and shot["settle"]["uploads_pending"] == 0
+                and re.fullmatch("[0-9a-f]{16}", lock["pack_digest"]), "Unsettled city geometry")
+        agents = shot["agents"]
+        require(type(agents["on"]) is bool and agents["on"] is switches["agents"], "Unverified agent state")
+        if agents["on"]:
+            require(agents["ready"] is True and agents["sync_capture"] is True and agents["feed_late_steps"] == 0
+                    and re.fullmatch("[0-9a-f]{16}", agents["pose_digest"]), "Unsynchronized agent poses")
+        daylight = shot["daylight"]
+        require(all(finite(daylight[k]) for k in ("day_of_year", "sun_altitude_deg", "sun_azimuth_deg", "world_clock_s"))
+                and all(finite(cam[k]) for k in ("near", "far", "aspect"))
+                and 0 < cam["near"] < cam["far"] and cam["aspect"] > 0, "Missing sun or projection")
+        scene = shot["rt"]["scene_stats"]
+        require(all(count(scene[k]) and scene[k] > 0 for k in ("instances", "instance_triangles")),
+                "No measured ray scene")
+        return dict(exe_sha256=run["exe_sha256"], defaults_sha256=fingerprint(run["defaults"]),
+                    tables_sha256=fingerprint(sorted(tables, key=lambda t: t["path"])),
+                    quality=tier.lower(), look_sha256=fingerprint(look.replace(bit, "pt_reference")),
+                    direct=di["live"], daylight_sha256=fingerprint(daylight),
+                    near=cam["near"], far=cam["far"], aspect=cam["aspect"],
+                    pack_digest=lock["pack_digest"], pose_digest=agents["pose_digest"] if agents["on"] else None,
+                    ray_instances=scene["instances"], ray_triangles=scene["instance_triangles"])
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
+        return dict(unavailable=f"Missing or invalid path provenance: {exc}")
+
+
 def pose(run, spec):
     root, name = run["folder"], spec["name"]
     shot = read(root / (name+".json"))
@@ -165,6 +224,7 @@ def pose(run, spec):
     h, reason = history(shot, run, size, frame)
     return dict(name=name, scene_frame=frame, shot_frames=taa["frames"], reference=run["reference"],
                 preparation_frames=taa["path_trace"].get("preparation_frames", 0),
+                measured_inputs=capture_identity(run, shot, cam, size),
                 size=size, camera=camera, weather=shot["weather"], time_of_day=shot["time_of_day"],
                 water_clock=shot["water_clock_s"], cloud_clock=shot["cloud_clock_s"],
                 source=scene["source"], cd_per_unit=scene["cd_per_unit"], linear=stats,
@@ -234,6 +294,29 @@ def comparison(row, control, images):
                 reason=", ".join(reasons) or "Matched reference and real-time path receiver histories and linear images")
 
 
+def convergence(result, rows):
+    """Compare equal-ratio windows without assigning a visual or asymptotic tolerance."""
+    if result["state"] != "measured":
+        return dict(state="unavailable", reason=result["reason"])
+    if "accumulation" not in result:
+        return dict(state="unavailable", reason="Three reference windows required")
+    ref, _, low, mid = rows
+    if low["shot_frames"] * ref["shot_frames"] != mid["shot_frames"] ** 2:
+        return dict(state="unavailable", reason="Reference windows have different frame ratios")
+    baseline = ref["measured_inputs"]
+    for row in rows:
+        identity = row["measured_inputs"]
+        if "unavailable" in identity:
+            return dict(state="unavailable", reason=identity["unavailable"])
+        for key, value in baseline.items():
+            if identity[key] != value:
+                return dict(state="unavailable", reason=f"Different measured {key} across path captures")
+    first, last = (d["mean_absolute"] for d in result["accumulation"]["differences_cd_m2"])
+    trend = "decreasing" if last < first else "growing" if last > first else "unchanged"
+    return dict(state=trend, reason=f"The whole-frame mean absolute luminance change is {trend}",
+                primary="mean_absolute_cd_m2", first=first, last=last, ratio=last/first if first else None)
+
+
 def compare(path, against, earlier=None):
     runs = [plan(p) for p in (path, against) if p is not None]
     if len(runs) == 2:
@@ -265,7 +348,9 @@ def compare(path, against, earlier=None):
             steps = result["accumulation"] = settling(rows[2:] + rows[:1], images[2:] + images[:1])
             if result["state"] == "measured" and steps["state"] != "measured":
                 result.update(state=steps["state"], reason=steps["reason"])
+        result["convergence"] = convergence(result, rows)
         results.append(result)
     return dict(mode="path_trace", commit=runs[0]["commit"], observations=results,
-                scope="Reference minus real-time luminance after temporal resolve. Receiver weights and "
+                scope="Reference minus real-time luminance after temporal resolve. A decrease over two matched "
+                      "steps is finite evidence only. Receiver weights and "
                       "whole-frame differences cannot establish convergence, image quality or isolated path energy.")

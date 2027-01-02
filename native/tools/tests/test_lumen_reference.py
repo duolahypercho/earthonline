@@ -107,6 +107,105 @@ class PathReferenceTests(unittest.TestCase):
         (path / "court.scene.pfm").write_bytes(b"PF\n4 4\n-1.0\n" + struct.pack("<f", value)*48)
         return path
 
+    def locked(self, low=9, mid=4, low_frames=256):
+        fixture(self.ref, True)
+        fixture(self.off, False)
+        a, b = self.earlier(low_frames, low), self.earlier(512, mid)
+        for root in (self.ref, self.off, a, b):
+            plan = json.loads((root / "inputs.json").read_text())
+            plan["args"].extend(["--capture-lock", "--quality", "high"])
+            save(root / "inputs.json", plan)
+            args = plan["args"].copy()
+            args[args.index("--shots") + 1] = str(root / "capture/shots.json")
+            shot = json.loads((root / "court.json").read_text())
+            ref = str(plan["path_trace"]["reference"]).lower()
+            shot.update(mode="shots", width=4, height=4, command_line=["eo-app", "--priority", *args, "--out", str(root)],
+                        build=dict(profile="release", commit="a"*40, checkout_commit="a"*40,
+                                   exe_sha256="e"*64, checkout_changed_tracked_files=0,
+                                   tables=[dict(path="materials.json", sha256="c"*64)]),
+                        switches=dict(play_look=True, agents=True, args="Args { quality: High, quality: 1 }",
+                                      look="Lighting { pt_reference: " + ref + " }",
+                                      environment=dict(EO_SHOT_FRAMES=str(shot["taa"]["frames"]))),
+                        agents=dict(on=True, ready=True, sync_capture=True, feed_late_steps=0, pose_digest="d"*16),
+                        daylight=dict(day_of_year=128, sun_altitude_deg=50, sun_azimuth_deg=155, world_clock_s=0))
+            shot["rt"].update(pt_restir_di=dict(asked=True, live=True),
+                              scene_stats=dict(instances=56, instance_triangles=35000))
+            shot["settle"].update(uploads_pending=0, lock=dict(locked=True, flushed=True, pack_digest="b"*16))
+            shot["resolved"].update(near=0.5, far=20000, aspect=1)
+            save(root / "court.json", shot)
+        return ["--against", str(self.off), "--earlier", str(a), str(b), "--require-convergence"]
+
+    def test_smaller_primary_change_is_evidence_only_for_pinned_series(self):
+        args = self.locked()
+        code, row = self.cli(*args)
+        self.assertEqual(code, 0)
+        self.assertEqual(row["convergence"]["state"], "decreasing")
+        self.assertAlmostEqual(row["convergence"]["ratio"], 0.2)
+        self.assertEqual(row["shot"]["measured_inputs"]["quality"], "high")
+        self.assertNotIn("converged", row)
+        self.assertEqual(self.cli("--against", str(self.off), "--require-convergence")[0], 1)
+        self.assertEqual(self.cli(*self.locked(low_frames=128))[0], 1)
+        a, b = self.earlier(256, 9), self.earlier(512, 4)
+        fixture(self.ref, True)
+        fixture(self.off, False)
+        code, row = self.cli("--against", str(self.off), "--earlier", str(a), str(b), "--require-convergence")
+        self.assertEqual(code, 1)
+        self.assertEqual(row["accumulation"]["state"], "measured")
+        self.assertIn("provenance", row["convergence"]["reason"])
+
+    def test_growing_flat_or_zero_changes_do_not_qualify(self):
+        for low, mid, trend in ((7, 7, "growing"), (9, 8, "growing"), (5, 5, "unchanged")):
+            with self.subTest(low=low, mid=mid):
+                code, row = self.cli(*self.locked(low, mid))
+                self.assertEqual(code, 1)
+                self.assertEqual(row["state"], "measured")
+                self.assertEqual(row["convergence"]["state"], trend)
+                self.assertNotIn("P-L21", row["measured"])
+
+    def test_growth_survives_signed_cancellation(self):
+        args = self.locked(low=7, mid=6)
+        # The last window has zero signed change but four times the absolute residual.
+        p = self.ref / "court.scene.pfm"
+        p.write_bytes(b"PF\n4 4\n-1.0\n" + struct.pack("<f", 2)*24 + struct.pack("<f", 10)*24)
+        shot = json.loads((self.ref / "court.json").read_text())
+        scene = shot["taa"]["scene_light"]
+        scene["luminance_cd_m2"].update(p01=2, p10=2, p50=10, p90=10, p99=10)
+        save(self.ref / "court.scene.json", scene)
+        save(self.ref / "court.json", shot)
+        code, row = self.cli(*args)
+        self.assertEqual(code, 1)
+        self.assertAlmostEqual(row["accumulation"]["differences_cd_m2"][-1]["mean_signed"], 0)
+        self.assertAlmostEqual(row["convergence"]["ratio"], 4)
+
+    def test_provenance_must_match_on_every_arm(self):
+        args = self.locked()
+        for root, mutate in (
+                (self.ref, lambda d: d["build"].update(checkout_changed_tracked_files=1)),
+                (self.off, lambda d: d["build"].update(exe_sha256="b"*64)),
+                (self.off, lambda d: d["rt"]["pt_restir_di"].update(live=False)),
+                (self.ref, lambda d: d["switches"].update(look="Other { pt_reference: true }")),
+                (Path(args[3]), lambda d: d["switches"].update(args="Args { quality: Low }")),
+                (Path(args[3]), lambda d: d["switches"]["environment"].update(EO_SHOT_FRAMES="512")),
+                (Path(args[3]), lambda d: d["build"]["tables"][0].update(sha256="9"*64)),
+                (Path(args[4]), lambda d: d["settle"]["lock"].update(pack_digest="0"*16)),
+                (Path(args[4]), lambda d: d["agents"].update(pose_digest="1"*16)),
+                (Path(args[4]), lambda d: d["agents"].update(feed_late_steps=1)),
+                (Path(args[4]), lambda d: d["resolved"].update(near=0.75)),
+                (Path(args[4]), lambda d: d["rt"]["scene_stats"].update(instance_triangles=321)),
+                (Path(args[4]), lambda d: d["daylight"].update(world_clock_s=2)),
+                (Path(args[4]), lambda d: d["command_line"].insert(1, "--new-default"))):
+            with self.subTest(root=root, mutate=mutate):
+                file = root / "court.json"
+                old = file.read_bytes()
+                shot = json.loads(old)
+                mutate(shot)
+                save(file, shot)
+                code, row = self.cli(*args)
+                self.assertEqual(code, 1)
+                self.assertEqual(row["convergence"]["state"], "unavailable")
+                self.assertEqual(row["state"], "measured")
+                file.write_bytes(old)
+
     def test_three_fixed_windows_compare_linear_images_without_a_convergence_claim(self):
         a, b = self.earlier(256, 9), self.earlier(512, 4)
         code, row = self.cli("--against", str(self.off), "--earlier", str(a), str(b))

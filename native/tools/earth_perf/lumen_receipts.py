@@ -12,6 +12,8 @@ For ReSTIR use GATHER --against SCREEN_PROBES --require P-L12.
 For native field refinement use FIELD --against LEGACY_CACHE --require P-L13.
 For fixed native path captures use REF --against CONTROL --require P-L21.
 Add --earlier LOW MID to compare three increasing reference accumulations.
+For P-L21 acceptance add --require-convergence for shrinking matched changes.
+Without it P-L21 denotes only a measured reference and real-time comparison.
 For matched surface registration use CARDS --against DIRECT --require P-L08.
 For two closed panes use GLASS --against NO_REPROJECTION --require P-L18.
 For reflection history use FILTERED --against NATIVE --require P-L19.
@@ -1392,11 +1394,12 @@ def fixed_light(run, index, frames):
     return data, light(data, spec, entry, frames)
 
 
-def verify(path, against=None, earlier=None, *, probe_arms=None, require_lite=False):
+def verify(path, against=None, earlier=None, *, probe_arms=None, require_lite=False, require_convergence=False):
     path = Path(path)
     folder = path if path.is_dir() else path.parent
     info = read(folder / "inputs.json")
     check(not earlier or "path_trace" in info, "Earlier references require a fixed path capture")
+    check(not require_convergence or "path_trace" in info, "Convergence requires a fixed path capture")
     check(not probe_arms or ("--clip" in info.get("args", []) and against and not require_lite),
           "Probe arms require adaptive and fixed clip folders")
     if info.get("region_crossing") is True:
@@ -1413,8 +1416,10 @@ def verify(path, against=None, earlier=None, *, probe_arms=None, require_lite=Fa
         report = compare(path, against, earlier)
         for row in report["observations"]:
             row["tasks"] = empty("No GI survey in a fixed native path comparison")
+            observed = row["convergence"] if require_convergence else row
             row["tasks"]["P-L21"] = evidence(
-                row["state"] == "measured", row["reason"], row["shot"]["history"],
+                observed["state"] == ("decreasing" if require_convergence else "measured"),
+                observed["reason"], row["shot"]["history"],
                 row["state"] == "fallback")
         return report
     if info.get("editor_check") is True:
@@ -1487,6 +1492,9 @@ def main(argv=None):
     parser.add_argument("--against", type=Path, help="Matched clip, real-time path, or fixed-light control without cards or glass reprojection")
     parser.add_argument("--earlier", type=Path, nargs=2, metavar=("LOW", "MID"),
                         help="Earlier fixed reference windows for the same path, with --against")
+    parser.add_argument("--require-convergence", action="store_true",
+                        help="Require a smaller whole-frame mean absolute luminance change over matching "
+                             "fixed-ratio reference windows and a matched real-time control")
     parser.add_argument("--probe-arms", type=Path, nargs=2, metavar=("SPATIAL", "GUIDED"),
                         help="Add spatial-only and guided-only controls to ADAPTIVE --against FIXED")
     parser.add_argument("--require", choices=TASKS, action="append", default=[],
@@ -1496,10 +1504,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         report = verify(args.report, args.against, args.earlier, probe_arms=args.probe_arms,
-                        require_lite="P-L11" in args.require)
+                        require_lite="P-L11" in args.require, require_convergence=args.require_convergence)
         for pose in report["observations"]:
             pose["measured"] = [k for k, v in pose["tasks"].items() if v["state"] == "measured"]
         print(json.dumps(report, indent=2, allow_nan=False))
+        if args.require_convergence and (report.get("mode") != "path_trace" or not report["observations"]
+                or any(p["convergence"]["state"] != "decreasing" for p in report["observations"])):
+            return 1
         required = set(args.require)
         if "P-L18" in required and (not report["observations"] or any(
                 "glass_control" not in p for p in report["observations"])):
