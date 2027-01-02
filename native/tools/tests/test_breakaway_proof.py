@@ -38,7 +38,7 @@ def ownership(enabled, hit, aim=drive.AIM):
 
 
 def feedback(serial):
-    witness = dict(instance=112, model=4, mesh=34, packed_pose=0x800000ef, source_first=18,
+    witness = dict(instance=112, model=4, mesh=34, packed_pose=0x800000ef, instance_tile=[0, 0], source_first=18,
                    source_count=12, page_first=4096, draw_count=9, instances=3, loose=1)
     view = dict(resident_commands=1, trimmed_commands=1, witness=witness)
     return dict(bound_parts=2, pool=dict(generation=1, resident=1, capacity=2, installed_after=2),
@@ -80,7 +80,8 @@ class PrivatePlay:
                 props["breakaway_pages"] = {"fallback": "breakaway props disabled", "sample": None}
             stream = dict(props=props, presented_frame=self.frame)
             result.update(offscreen=True, editable=True, values={"paused": False}, player=player,
-                          viewport=[1920, 1080], camera={}, rendering={"city_stream": stream})
+                          viewport=[1920, 1080], camera={"eye_m": [here[0]-4, here[1]+1, here[2]]},
+                          rendering={"city_stream": stream})
             if name == "earth_frame":
                 result["image"] = {"data": base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()}
         return result
@@ -169,6 +170,12 @@ class TestBreakawayProof(unittest.TestCase):
         hit = pair["active"]["crossing"]
         self.assertEqual((hit["source"], hit["to"], hit["body"], hit["slot"]), ([-1, 0], [0, 0], 94, 112))
         self.assertIsNone(pair["inactive"]["crossing"])
+        for arm in ("active", "inactive"):
+            self.assertEqual(pair[arm]["camera_travel"]["eye_along_drive_m"], 24.)
+        serial = hit["pages"]["paired_serial"]
+        paired = next(p for p in pair["active"]["index_pages"]["paired"] if p["serial"] == serial)
+        self.assertEqual(paired["camera_tile"], hit["to"])
+        self.assertEqual(paired["sun_tile"], hit["to"])
         pages = pair["active"]["index_pages"]["paired"]
         self.assertTrue(pages and all(page["body"] == hit["body"] for page in pages))
         with self.assertRaisesRegex(ValueError, "disabled page control"):
@@ -176,6 +183,46 @@ class TestBreakawayProof(unittest.TestCase):
             steps[1]["pages"] = None
             release.save_json(off / "drive.json", steps)
             drive.compare(on, off, strict_pages=True)
+
+    def test_crossing_rejects_fresh_commands_for_the_old_or_missing_gpu_origin(self):
+        on, off = self.report(True, True), self.report(False, True)
+        original = release.load_json(on / "drive.json", [])
+        for views, tile in ((("camera", "sun"), [-1, 0]), (("sun",), [-1, 0]),
+                            (("camera",), [0, -1]), (("sun",), [False, 0]),
+                            (("camera",), None), (("camera", "sun"), "missing")):
+            rows = copy.deepcopy(original)
+            for row in rows[1:]:
+                for view in views:
+                    witness = row["pages"]["sample"][view]["witness"]
+                    if tile == "missing":
+                        del witness["instance_tile"]
+                    else:
+                        witness["instance_tile"] = tile
+            release.save_json(on / "drive.json", rows)
+            with self.subTest(views=views, tile=tile), self.assertRaisesRegex(ValueError, "GPU post origins"):
+                drive.compare(on, off, strict_pages=True, require_crossing=True)
+
+    def test_crossing_camera_must_follow_both_drives_before_braking(self):
+        on, off = self.report(True, True), self.report(False, True)
+        for root in (on, off):
+            path = root / "drive.json"
+            original = release.load_json(path, [])
+            for defect in ("missing", "fixed", "sideways", "reverse", "jitter", "brake_only"):
+                rows = copy.deepcopy(original)
+                start = rows[0]["eye_m"]
+                for row in rows[1:]:
+                    if defect == "missing":
+                        del row["eye_m"]
+                    elif defect == "brake_only" and row["phase"] == "brake":
+                        # Even a closer approach under braking cannot stand in for the driving camera.
+                        row["car"][0] += 1
+                    else:
+                        step = {"reverse": -24., "jitter": 0.05}.get(defect, 0.)
+                        row["eye_m"] = [start[0]+step, start[1], start[2]+(24 if defect == "sideways" else 0)]
+                release.save_json(path, rows)
+                with self.subTest(on=root == on, defect=defect), self.assertRaisesRegex(ValueError, "[Cc]amera"):
+                    drive.compare(on, off, strict_pages=True, require_crossing=True)
+            release.save_json(path, original)
 
     def test_require_crossing_rejects_player_only_and_a_returning_piece(self):
         on, off = self.report(True), self.report(False)

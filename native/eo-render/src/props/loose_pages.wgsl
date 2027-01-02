@@ -3,6 +3,15 @@
 @group(0) @binding(11) var<storage, read> pa_balls: array<vec2u>;
 @group(0) @binding(12) var<storage, read_write> pa_counts: array<atomic<u32>>;
 
+// The last two counter words identify the submitted instance's tile per view.
+// Bias both coordinates so a cleared word can never identify the origin.
+fn piece_tile(position: vec2f) -> u32 {
+    let tile = floor(position / PIECE_TILE_M);
+    if (!all(abs(tile) < vec2f(32768.0))) { return 0u; }
+    let biased = vec2u(tile + vec2f(32768.0));
+    return biased.x | (biased.y << 16u);
+}
+
 fn piece_meets(i: PrInstance, leaf: u32, view: u32) -> bool {
     let local = bitcast<vec4f>(vec4u(pa_balls[leaf], pa_balls[leaf + 1u]));
     // pr_world applies the packed roll and pitch before yaw. A standing
@@ -103,5 +112,6 @@ fn piece_commands(@builtin(global_invocation_id) id: vec3u) {
         atomicStore(&pa_counts[w + 7u], kept);
         atomicStore(&pa_counts[w + 8u], n);
         atomicStore(&pa_counts[w + 9u], loose);
+        atomicStore(&pa_counts[30u + view], piece_tile(pr_instances[witness].pos.xz));
     }
 }

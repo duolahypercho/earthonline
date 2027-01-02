@@ -52,6 +52,15 @@ fn nanite_piece_pages_shader_validates() {
 }
 
 #[test]
+fn nanite_piece_pages_decode_signed_tiles_without_aliasing_missing_samples() {
+    assert_eq!(instance_tile(0), None);
+    assert_eq!(instance_tile(0x8000), None);
+    assert_eq!(instance_tile(0x8000_0000), None);
+    assert_eq!(instance_tile(0x8000_8000), Some([0, 0]));
+    assert_eq!(instance_tile(0xffff_0001), Some([-32767, 32767]));
+}
+
+#[test]
 fn nanite_piece_pages_require_complete_opaque_source_and_tail_space() {
     let (models, meshes, mut vertices, indices) = geometry();
     let make = |mesh, vertices: &[PropVertex]| {
@@ -190,9 +199,9 @@ fn nanite_piece_pages_gpu_follow_packed_pose_across_both_views_and_restore() {
         usage: U::MAP_READ | U::COPY_DST,
         mapped_at_creation: false,
     });
-    let render = |roll: f64, mixed: bool, late: bool, loose: bool, stale: bool| {
+    let render_at = |roll: f64, mixed: bool, late: bool, loose: bool, stale: bool, z: f32| {
         let mut post = GpuPropInstance {
-            pos: [-3., 0., 0.],
+            pos: [-3., 0., z],
             scale: [1.; 3],
             model: MODEL as u32,
             ..Default::default()
@@ -271,6 +280,7 @@ fn nanite_piece_pages_gpu_follow_packed_pose_across_both_views_and_restore() {
         );
         feedback[..COUNTERS].to_vec()
     };
+    let render = |roll, mixed, late, loose, stale| render_at(roll, mixed, late, loose, stale, 0.);
     let cold = render(0., false, false, true, false);
     assert_eq!(&cold[..6], &[0, 0, 0, 0, 1, 1]);
     // Let the real asynchronous request ring publish a complete page.
@@ -282,10 +292,21 @@ fn nanite_piece_pages_gpu_follow_packed_pose_across_both_views_and_restore() {
         }
     }
     assert_eq!(&warm[..6], &[1, 1, 1, 1, 0, 0]);
+    // Same slot and packed pose, opposite side of z = 0. Both frusta
+    // still contain the same leaf at z = 0.5 relative to the post.
+    let moved = render_at(0., false, false, true, false, -0.125);
+    for view in 0..2 {
+        assert_eq!(instance_tile(warm[30 + view]), Some([-1, 0]));
+        assert_eq!(instance_tile(moved[30 + view]), Some([-1, -1]));
+        assert_eq!(warm[13 + 10 * view], moved[13 + 10 * view]);
+    }
     let turned = render(std::f64::consts::PI, false, false, true, false);
     assert_eq!(&turned[..4], &[1, 1, 1, 1]);
     assert_eq!(&render(0., true, false, true, false)[..4], &[1, 1, 0, 0]);
-    assert_eq!(&render(0., false, true, true, false)[..4], &[1, 0, 1, 0]);
+    let late = render(0., false, true, true, false);
+    assert_eq!(&late[..4], &[1, 0, 1, 0]);
+    assert_eq!(instance_tile(late[30]), Some([-1, 0]));
+    assert_eq!(instance_tile(late[31]), None);
     assert_eq!(&render(0., false, false, true, true)[8..10], &[1, 1]);
     assert!(pages.status()["sample"].is_object());
     let submitted = pages.frames.load(Ordering::Relaxed);

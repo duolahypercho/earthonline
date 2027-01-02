@@ -6,8 +6,9 @@ radians on both launches. Stage the sedan at X,Z and aim at the resident
 plate nearest 26 m ahead. Zero yaw preserves the original proof route.
 Use --require-crossing to demand that the original post reaches another
 128 m street tile in the saved drive and remains there in the last image.
-With both flags, camera and sun commands must share the same pose on or
-after the observed crossing. Delayed reads of older commands do not count.
+Both drives must show the camera moving with the sedan. With both flags,
+the camera and first sun cascade must submit the same rolled post on its
+new tile. Delayed reads of older commands do not count.
 
 The sign and sedan are ordinary city assets. Position the player only while
 staging the run. From boarding to braking every action goes through earth_play.
@@ -210,7 +211,9 @@ def page_draws(rows, plate, enabled):
                     and pages["bound_parts"] == loose["resident_parts"] >= 2):
                 paired.append(dict(serial=serial, reported_at=row["frame"], age=record["age"],
                                    generation=record["generation"], body=owner["body"],
-                                   instance=owner["slot"], model=owner["model"], packed_pose=pose))
+                                   instance=owner["slot"], model=owner["model"], packed_pose=pose,
+                                   camera_tile=current["camera"].get("instance_tile"),
+                                   sun_tile=current["sun"].get("instance_tile")))
             else:
                 reasons.add("unmatched or inactive detached pose")
     state = "matched" if all(hits.values()) else "partial" if enabled else "disabled"
@@ -371,6 +374,7 @@ def inspect(live, report):
         sign = same_plate(loose, plate)
         rows.append(dict(phase=phase, frame=state["presented_frame"], revision=state["revision"],
                          car=player["feet"], vehicle=player["driving"]["car"],
+                         eye_m=(state.get("camera") or {}).get("eye_m"),
                          throttle=player["driving"]["throttle"],
                          pages=state["rendering"]["city_stream"]["props"].get("breakaway_pages"),
                          loose={**loose, "signs": [sign]}))
@@ -401,6 +405,26 @@ def inspect(live, report):
     release.save_json(report / "breakaway.json", outcome)
 
 
+def camera_travel(rows, plate):
+    """Use the driving camera only. Boarding and the final still can move the eye independently."""
+    start = rows[0]
+    approach = min((r for r in rows if r["phase"] == "drive"),
+                   key=lambda r: math.dist(xz(r["car"]), xz(plate["at"])))
+    path = [b-a for a, b in zip(xz(start["car"]), xz(approach["car"]))]
+    distance = math.hypot(*path)
+    require(distance > 0, "Missing driven approach")
+    try:
+        origin, end = xz(start.get("eye_m")), xz(approach.get("eye_m"))
+    except ValueError as exc:
+        raise ValueError("Missing driving camera position") from exc
+    along = sum((b-a)*v for a, b, v in zip(origin, end, path)) / distance
+    # The camera must cover most of the approach along the car's path.
+    # A small bob at rest or a sideways pan is insufficient.
+    require(math.isfinite(along) and along > distance / 2, "Camera did not follow the driven approach")
+    return dict(start_frame=start["frame"], approach_frame=approach["frame"],
+                car_ground_m=distance, eye_along_drive_m=along)
+
+
 def crossing_pages(rows, crossing, pairs):
     # Pages::latest reports the preceding draw serial and its age in active
     # prop submissions. Their sum is the current page clock. During a drive
@@ -423,10 +447,18 @@ def crossing_pages(rows, crossing, pairs):
             # If feedback was unavailable at the crossing, use the first
             # observable clock on the new tile. Never infer a missing draw.
             first_clock = now
-    match = next((p for p in pairs if first_clock is not None and p["serial"] >= first_clock
-                  and p["reported_at"] >= crossing["frame"]
-                  and p["body"] == crossing["body"] and p["instance"] == crossing["slot"]), None)
-    require(match, "No new paired feedback drawn since the crossing")
+    fresh = [p for p in pairs if first_clock is not None and p["serial"] >= first_clock
+             and p["reported_at"] >= crossing["frame"]
+             and p["body"] == crossing["body"] and p["instance"] == crossing["slot"]]
+    require(fresh, "No new paired feedback drawn since the crossing")
+
+    # The original source tile stays bound. Only the actual GPU instance
+    # origins in both commands establish that their translation followed.
+    def reached(tile):
+        return tile == crossing["to"] and all(type(v) is int and -32768 < v < 32768 for v in tile)
+
+    match = next((p for p in fresh if reached(p["camera_tile"]) and reached(p["sun_tile"])), None)
+    require(match, "No paired GPU post origins on the destination tile")
     return {"first_observed_clock": first_clock, "paired_serial": match["serial"],
             "reported_at": match["reported_at"]}
 
@@ -452,6 +484,8 @@ def compare(active, inactive, *, strict_pages=False, require_crossing=False):
         require(ready, "No playable game")
         rows = release.load_json(directory / "drive.json", [])
         result = check(rows, enabled, route(args))
+        if require_crossing:
+            result["camera_travel"] = camera_travel(rows, result["plate"])
         if strict_pages:
             if enabled:
                 require(result["index_pages"]["paired"],
@@ -490,8 +524,9 @@ def compare(active, inactive, *, strict_pages=False, require_crossing=False):
             "Different approach or physical plate across modes")
     return dict(commit=launches[0][0][0], active=a, inactive=b,
                 strict_pages=strict_pages, require_crossing=require_crossing,
-                scope="Native local driving, CPU bindings and delayed opaque post commands when observed. "
-                      "Inspect the matching PNGs for visibility. No GPU pixel or ray hit inferred.")
+                scope="Local street tiles and CPU bindings. Delayed opaque post commands cover the camera "
+                      "and first sun cascade when observed. Strict crossings verify GPU origin tiles. "
+                      "Exact coordinates, page visibility, pixels and ray hits remain unverified.")
 
 
 if __name__ == "__main__":
@@ -502,7 +537,8 @@ if __name__ == "__main__":
     parser.add_argument("--strict-pages", action="store_true",
                         help="Require a single paired camera and sun sample and the disabled control")
     parser.add_argument("--require-crossing", action="store_true",
-                        help="Require the original registered body to cross a 128 m street tile edge")
+                        help="Require camera travel and a 128 m street tile crossing. With --strict-pages "
+                             "also verify the GPU destination tile on both views.")
     options = parser.parse_args()
     print(json.dumps(compare(options.active, options.inactive, strict_pages=options.strict_pages,
                              require_crossing=options.require_crossing), indent=2, allow_nan=False))

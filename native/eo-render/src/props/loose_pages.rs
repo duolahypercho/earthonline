@@ -154,10 +154,16 @@ fn shader(types: &str) -> String {
     let (_, tests) = cull.split_once("fn pr_in_camera(").unwrap();
     let (tests, _) = tests.split_once("fn pr_mesh_at(").unwrap();
     format!(
-        "{types}\n{bindings}\nfn pr_in_camera({tests}\n{}\n{}",
+        "{types}\n{bindings}\nfn pr_in_camera({tests}\n{}\nconst PIECE_TILE_M: f32 = {:?};\n{}",
         index_page_source(),
+        eo_street::STREET_TILE_M,
         crate::wgsl!("loose_pages.wgsl")
     )
+}
+
+fn instance_tile(word: u32) -> Option<[i32; 2]> {
+    let halves = [word & 0xffff, word >> 16];
+    (!halves.contains(&0)).then(|| halves.map(|n| n as i32 - 32768))
 }
 
 pub(super) struct Pages {
@@ -322,7 +328,7 @@ impl Pages {
         let pool = self.pool.lock().unwrap();
         let mut state = pool.status();
         state["scope"] = json!(
-            "Rigid opaque prop sections. Original transforms, materials, shadow lists and ray sources stay in place."
+            "Rigid opaque camera and cascade 0 commands. Each tile is the submitted GPU instance origin in XZ, with no pixel or ray visibility implied."
         );
         let parts = self.roster.lock().unwrap().len();
         let sample = sample.map(|(serial, age, w)| {
@@ -331,6 +337,7 @@ impl Pages {
                 let witness = (w[v] != 0).then(|| {
                     json!({
                         "instance": w[first], "model": w[first+1], "mesh": w[first+2],
+                        "instance_tile": instance_tile(w[30+v]),
                         "packed_pose": w[first+3], "source_first": w[first+4],
                         "source_count": w[first+5], "page_first": w[first+6],
                         "draw_count": w[first+7], "instances": w[first+8], "loose": w[first+9],
