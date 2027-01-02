@@ -129,47 +129,140 @@ impl SurfaceCache {
             "Incomplete card probes"
         );
         let state = self.state.lock().unwrap();
-        let mut rows = Vec::new();
-        for (page, bytes) in data.chunks_exact(80).take(state.pages as usize).enumerate() {
-            let words: [u32; 20] = bytemuck::pod_read_unaligned(bytes);
-            let [address, geometry, decision, changes] = words[..4].try_into().unwrap();
-            let floats = words.map(f32::from_bits);
+        probe_rows(&state, self.atlas, data)
+    }
+}
+
+fn probe_rows(state: &super::Resident, atlas: u64, data: &[u8]) -> Result<Value> {
+    let mut rows = Vec::new();
+    let mut rejected = Vec::new();
+    let pages = state.pages as usize;
+    ensure!(data.len() >= pages * 80, "Missing active card probes");
+    let projections = state.visibility.projections(pages);
+    for (page, bytes) in data.chunks_exact(80).take(pages).enumerate() {
+        let words: [u32; 20] = bytemuck::pod_read_unaligned(bytes);
+        let [address, geometry, decision, changes] = words[..4].try_into().unwrap();
+        let floats = words.map(f32::from_bits);
+        ensure!(
+            floats[15] == 1. && floats[8..].iter().all(|v| v.is_finite()),
+            "Invalid card sample on page {page}"
+        );
+        let mesh = (address & 255) as usize;
+        let face = address >> 16;
+        ensure!(
+            mesh < state.meshes as usize && face < 6,
+            "Card sample outside its page"
+        );
+        let item = &state.candidates[mesh];
+        let projection = projections[page];
+        ensure!(
+            projection.is_none_or(|key| key[3] == face && key[7] == item.slot),
+            "Stale probe projection on page {page}"
+        );
+        if decision == 0 {
             ensure!(
-                floats[15] == 1. && floats[8..].iter().all(|v| v.is_finite()),
-                "Invalid card sample on page {page}"
+                floats[11] < 0. && floats[16..20] == [0.; 4],
+                "Uncaptured probe retained radiance"
             );
-            if decision == 0 {
-                ensure!(
-                    floats[11] < 0. && floats[19] == 0.,
-                    "Uncaptured probe retained radiance"
-                );
-                continue;
-            }
-            let mesh = (address & 255) as usize;
-            ensure!(
-                mesh < state.meshes as usize
-                    && address >> 16 < 6
-                    && floats[11] >= 0.
-                    && matches!(decision, 104..=107),
-                "Card sample outside its page"
-            );
-            ensure!(
-                decision != 104 || (changes == 0 && state.controls.strength() > 0.),
-                "Invalid retained probe"
-            );
-            let item = &state.candidates[mesh];
-            rows.push(json!({
-                "page":page, "face":address >> 16, "source":item.identity(),
-                "geometry":geometry, "normal":words[4], "material":words[5], "primitive":words[6],
-                "flags":words[7], "depth":floats[11], "position_m":&floats[12..15],
-                "direct":&floats[8..11], "indirect":&floats[16..19], "integrated":floats[19] > 0.,
-                "history":match decision {104=>"retained",105=>"uncached",106=>"capture_changed",_=>"ray_changed"},
+            let code = words[4];
+            let slot = words[5].checked_sub(1).filter(|&i| i < super::SLOTS);
+            let custom = words[6];
+            let same = slot == Some(item.slot) && custom == item.custom;
+            let reason = match code {
+                1 if words[5..8] == [0; 3] => "miss",
+                2 if slot.is_none() => "unidentified",
+                3 if slot.is_some() && !same => "other_owner",
+                4 if same => "unsupported",
+                5 if same => "backface",
+                6 if same => "outside",
+                _ => anyhow::bail!("Invalid card rejection on page {page}"),
+            };
+            let depth = (code != 1).then_some(floats[7]);
+            ensure!(depth.is_none_or(f32::is_finite), "Invalid rejected depth");
+            rejected.push(json!({
+                "page":page, "face":face, "source":item.identity(), "projection":projection,
+                "reason":reason, "hit_slot":slot, "hit_custom":custom, "hit_depth":depth,
                 "changes":changes,
             }));
+            continue;
         }
-        Ok(
-            json!({"frame":state.frames,"atlas":self.atlas,"probe":[2,2],"samples":rows,
-            "scope":"One fixed probe per valid card, omitted if uncaptured. Indirect is outgoing linear radiance before screen-space gathering."}),
-        )
+        ensure!(
+            floats[11] >= 0. && matches!(decision, 104..=107),
+            "Invalid visible card sample"
+        );
+        ensure!(
+            decision != 104 || (changes == 0 && state.controls.strength() > 0.),
+            "Invalid retained probe"
+        );
+        rows.push(json!({
+            "page":page, "face":face, "source":item.identity(), "projection":projection,
+            "geometry":geometry, "normal":words[4], "material":words[5], "primitive":words[6],
+            "flags":words[7], "depth":floats[11], "position_m":&floats[12..15],
+            "direct":&floats[8..11], "indirect":&floats[16..19], "integrated":floats[19] > 0.,
+            "history":match decision {104=>"retained",105=>"uncached",106=>"capture_changed",_=>"ray_changed"},
+            "changes":changes,
+        }));
     }
+    Ok(
+        json!({"frame":state.frames,"atlas":atlas,"probe":[2,2],"samples":rows,"rejected":rejected,
+        "scope":"One fixed orthographic tap per active card. A different first hit alone cannot establish occlusion. Indirect is outgoing linear radiance before screen-space gathering."}),
+    )
+}
+
+#[test]
+fn lumen_card_probe_reports_the_rejected_hit_without_reusing_radiance() {
+    use super::{Instance, Owner, Resident};
+    use glam::Vec3;
+
+    let mut state = Resident::default();
+    state.candidates.push(Instance {
+        slot: 0,
+        custom: 17,
+        min: -Vec3::ONE,
+        max: Vec3::ONE,
+        owner: Owner::Static(crate::rt_scene::RtKey::Model(71)),
+    });
+    state.visibility.sync(&state.candidates, 1, true);
+    state.directory(Vec3::ZERO);
+    assert_eq!(state.pages, 6);
+    let mut data = [[0u32; 20]; 6];
+    for (face, words) in data.iter_mut().enumerate() {
+        words[0] = (face as u32) << 16;
+        words[4] = 1;
+        words[11] = (-1f32).to_bits();
+        words[15] = 1f32.to_bits();
+    }
+    let read = |d: &[[u32; 20]; 6]| probe_rows(&state, 42, bytemuck::cast_slice(d));
+    let hit = &mut data[2];
+    hit[4..8].copy_from_slice(&[3, 5, 19, 0.125f32.to_bits()]);
+    let frame = read(&data).unwrap();
+    assert_eq!(frame["rejected"][0]["reason"], "miss");
+    assert!(frame["rejected"][0]["hit_depth"].is_null());
+    let blocked = &frame["rejected"][2];
+    assert_eq!(blocked["reason"], "other_owner");
+    assert_eq!(blocked["hit_slot"], 4);
+    assert_eq!(blocked["hit_depth"], 0.125);
+    assert_eq!(blocked["projection"][3], 2);
+    assert_eq!(blocked["projection"][7], 0);
+    data[2][17] = 1f32.to_bits();
+    assert!(read(&data).is_err(), "stale indirect energy");
+    data[2][17] = 0;
+    data[2][5..7].copy_from_slice(&[1, 17]);
+    assert!(
+        read(&data).is_err(),
+        "a backface cannot be a different owner"
+    );
+    data[2][4] = 5;
+    assert_eq!(read(&data).unwrap()["rejected"][2]["reason"], "backface");
+    data[2][2] = 106;
+    data[2][11] = 0.75f32.to_bits();
+    let clear = read(&data).unwrap();
+    assert_eq!(clear["samples"][0]["projection"], blocked["projection"]);
+    assert_eq!(clear["samples"][0]["source"], blocked["source"]);
+    assert_eq!(clear["rejected"].as_array().unwrap().len(), 5);
+    data[2][0] = 0;
+    assert!(
+        read(&data).is_err(),
+        "reassigned page attributed to its previous projection"
+    );
 }

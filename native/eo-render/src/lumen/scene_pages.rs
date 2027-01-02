@@ -57,6 +57,17 @@ pub(super) struct History {
 }
 
 impl History {
+    /// Only explicit card readbacks need the inverse of the resident map.
+    /// Preserve the exact float bits. Two different projections of one face
+    /// can share a mesh and can trade physical slots when the camera moves.
+    pub(super) fn projections(&self, count: usize) -> Vec<Option<Projection>> {
+        let mut by_page = vec![None; count];
+        for (&key, &page) in &self.slots {
+            by_page[page as usize] = Some(key);
+        }
+        by_page
+    }
+
     pub(super) fn register_mask(&mut self, key: RtKey, change: CardMask) {
         match change {
             CardMask::Opaque => { self.masks.remove(&key); }

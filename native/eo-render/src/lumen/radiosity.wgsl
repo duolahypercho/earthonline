@@ -10,6 +10,7 @@
 // outgoing bank supplies the next diffuse bounce only when the full input
 // comparison succeeds. Never mix invalidated history into a new solve.
 const RT_PASS_GI: bool = true;
+// lr:tap-begin
 const LR_STRIDE = 4u;
 const LR_TEXELS = 76800u;
 const LR_GRID = 4u;
@@ -26,6 +27,7 @@ fn lr_probe_texel(q: vec2u) -> vec2u {
     let offset = lr_hammersley(vec2u(0x4ae4u,0x9bdbu));
     return q * LR_STRIDE + vec2u(offset * f32(LR_STRIDE));
 }
+// lr:tap-end
 fn lr_texel_center(probe: vec2u) -> vec2f {
     if (lc.jitter.y != 0u) { return vec2f(.5); }
     var state = vec3u(probe,0u) * 1664525u + vec3u(1013904223u);
@@ -227,7 +229,8 @@ fn lr_convert(@builtin(global_invocation_id) id: vec3u) {
     if (lc.settings.y != 0u && all(id.xy == vec2u(2u))) {
         let start = 5u * id.z;
         lc.sampled_probe[start] = vec4u(lc.pages[id.z].slot_face,t.geometry,decision,atomicLoad(&lc.page_changes[id.z]));
-        lc.sampled_probe[start+1u] = t.face;
+        // On a miss the capture already recorded the rejection for this ray.
+        if (decision != 0u) { lc.sampled_probe[start+1u] = t.face; }
         lc.sampled_probe[start+2u] = bitcast<vec4u>(t.lit_depth);
     }
     lr_page[id.y * LR_GRID + id.x] = estimate;

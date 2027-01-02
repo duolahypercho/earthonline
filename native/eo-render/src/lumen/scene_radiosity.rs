@@ -69,7 +69,11 @@ pub(crate) fn direct(s: String) -> String {
 }
 
 pub(crate) fn capture(src: &str) -> String {
-    src.replace(
+    // The diagnostic tap and the filter must sample the same ray, even
+    // when a different jitter stratum is selected.
+    let (_, tap) = crate::wgsl!("radiosity.wgsl").split_once("// lr:tap-begin").unwrap();
+    let (tap, _) = tap.split_once("// lr:tap-end").unwrap();
+    let mut module = src.replace(
         "// lr:invalidate",
         r#"
     let previous = lc.texels[dst];
@@ -78,8 +82,27 @@ pub(crate) fn capture(src: &str) -> String {
         || any(previous.face != value.face)) {
         atomicOr(&lc.changed,2u);
         atomicOr(&lc.page_changes[id.z],2u);
+    }
+    // Reuse the missing probe's unused surface fields. No hit or
+    // rejection changes the cached texel, its history or its lighting.
+    if (lc.settings.y != 0u && value.lit_depth.w < 0. && all(id.xy == lr_probe_texel(vec2u(2u)))) {
+        var reject = vec4u(1u, 0u, 0u, 0u);
+        if (h.hit) {
+            let depth = (h.t - near) / (2. * extent.z);
+            var reason = 2u;
+            if (h.card.x != 0u && h.card.x <= 8192u) {
+                if (any(h.card.xy != m.owner.xy)) { reason = 3u; }
+                else if (!lc_selectable(h)) { reason = 4u; }
+                else if (dot(h.n,-d) <= 0.) { reason = 5u; }
+                else { reason = 6u; }
+            }
+            reject = vec4u(reason,h.card.xy,bitcast<u32>(depth));
+        }
+        lc.sampled_probe[5u * id.z + 1u] = reject;
     }"#,
-    )
+    );
+    module.push_str(tap);
+    module
 }
 
 pub(crate) fn layout(s: String, trace: bool) -> String {
