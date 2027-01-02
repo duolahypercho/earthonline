@@ -53,6 +53,7 @@ mod garage;
 pub(crate) mod live_paint;
 pub(crate) mod bus_livery;
 mod dents;
+mod card_feed;
 pub(crate) mod parked;
 mod struck;
 mod placed;
@@ -2732,6 +2733,7 @@ fn clamp_posed_walkers_around_subway_openings(
 // the lens and visibility filters with its owner at the remapped index.
 fn filter_carriers(
     cars: &mut dents::DentCars,
+    cards: Option<&mut card_feed::Publication>,
     base: &[GpuAgent],
     out: &mut Vec<GpuAgent>,
     slots: &[eo_agents::feed::WalkerSlot],
@@ -2739,7 +2741,7 @@ fn filter_carriers(
     keep: impl Fn(&GpuAgent) -> bool,
 ) {
     let mut pairs = slots.iter().filter_map(|s| Some((s.index, s.held?.index))).peekable();
-    if pairs.peek().is_none() {
+    if pairs.peek().is_none() && cards.is_none() {
         cars.filter(base, out, keep);
         return;
     }
@@ -2752,6 +2754,9 @@ fn filter_carriers(
         if let Some(i) = remap(prop) {
             visible[i] = remap(owner).is_some_and(|o| visible[o]);
         }
+    }
+    if let Some(cards) = cards {
+        cards.retain(&visible);
     }
     let mut mask = visible.into_iter();
     cars.filter(base, out, |_| mask.next().unwrap());
@@ -6547,11 +6552,16 @@ impl AgentRuntime {
                     self.dent_cars.removed(&remaining.1);
                     (&remaining.0, &remaining.1)
                 };
+                // Interpolation preserves the latest draw order. Takeovers and
+                // both carrier filters compact that same prefix.
+                let mut cards = (city && eo_render::rt_scene::lumen_evidence::enabled()).then(|| {
+                    card_feed::Publication::new(vehicle_source_base.len(), &self.vehicle_slots, &self.walker_slots, removed)
+                });
                 // without the simulated people (the people pass A/B).
                 let mut filtered = Vec::new();
                 let base: &[GpuAgent] = if self.hide_people {
                     let lib = self.lib.as_deref();
-                    filter_carriers(&mut self.dent_cars, base, &mut filtered, &self.walker_slots, removed,
+                    filter_carriers(&mut self.dent_cars, cards.as_mut(), base, &mut filtered, &self.walker_slots, removed,
                         |a| lib.is_none_or(|l| l.models.get(a.model as usize).is_none_or(|m| m.class != eo_agents::CLASS_PERSON)));
                     &filtered
                 } else {
@@ -6588,7 +6598,7 @@ impl AgentRuntime {
                     if self.hide_near.is_empty() && !lens_clear_on {
                         self.scratch.extend_from_slice(base);
                     } else {
-                        filter_carriers(&mut self.dent_cars, base, &mut self.scratch, carriers, removed, visible);
+                        filter_carriers(&mut self.dent_cars, cards.as_mut(), base, &mut self.scratch, carriers, removed, visible);
                     }
                     if !self.remap_people.is_empty() {
                         let lib = self.lib.as_deref();
@@ -6605,6 +6615,9 @@ impl AgentRuntime {
                     // The base may have shrunk during carrier filtering. Keep
                     // the actual prefix before appending owned vehicle rows.
                     driver_extras_start = Some(self.scratch.len());
+                    if let Some(cards) = &mut cards {
+                        cards.owned(self.scratch.len(), &self.extras, &self.dent_extras);
+                    }
                     self.scratch.extend_from_slice(&self.extras);
                     if !self.hide_people {
                         self.scratch.extend(waiting.iter().map(|p| p.body).filter(visible));
@@ -6665,6 +6678,9 @@ impl AgentRuntime {
                         if let Some(lib) = self.lib.as_deref() {
                             crate::subway_life::append_capture_commuters(lib, &self.ground, focus, self.rail_view_time.unwrap_or(pose_time), &mut self.scratch);
                         }
+                    }
+                    if let Some(cards) = &mut cards {
+                        cards.parked(self.scratch.len(), &self.parked);
                     }
                     if self.dent_cars.finding() {
                         let first = self.scratch.len();
@@ -6746,24 +6762,28 @@ impl AgentRuntime {
                 let list = marked.map_or(list, |m| m.0);
                 // (`--npc-hero`) with the heroes when the list keeps the feed's order (no person hidden).
                 let hero = self.last_hero.as_deref().filter(|h| city && ordered && !h.instances.is_empty());
+                let actors = cards.map(|c| c.finish(list)).unwrap_or_default();
                 st.uploaded = match hero {
                     // no new hero frame: the list alone, as without the hero (a capture's people
                     // step on the pumps' timing).
-                    Some(h) if self.physical_walkers.is_empty() && self.hero_on_gpu && !g.hero_selection_changed(h) => g.upload_keeping_heroes(&ctx.queue, list),
+                    Some(h) if self.physical_walkers.is_empty() && self.hero_on_gpu && !g.hero_selection_changed(h) => {
+                        g.upload_keeping_heroes_identified(&ctx.queue, list, &actors)
+                    }
                     Some(h) if self.physical_walkers.is_empty() => {
                         self.hero_on_gpu = true;
-                        g.upload_hero_output(&ctx.queue, list, h).0
+                        g.upload_hero_output_identified(&ctx.queue, list, h, &actors).0
                     }
                     Some(h) => {
                         self.hero_on_gpu = false; // moved onto this pump's walkers: written each pump
-                        g.upload_hero_output(&ctx.queue, list, &patch_hero_with_physical_walkers(struck_hero.as_ref().unwrap_or(h), list)).0
+                        let patched = patch_hero_with_physical_walkers(struck_hero.as_ref().unwrap_or(h), list);
+                        g.upload_hero_output_identified(&ctx.queue, list, &patched, &actors).0
                     }
                     None => {
                         self.hero_on_gpu = false;
                         if g.hero().is_some() {
                             g.upload_heroes(&ctx.queue, Default::default());
                         }
-                        g.upload(&ctx.queue, list)
+                        g.upload_identified(&ctx.queue, list, &actors)
                     }
                 };
                 if let (Some(evidence), Some(camera), Some(lib)) =
@@ -9495,7 +9515,7 @@ mod tests {
         let cup = GpuAgent { model: 2, ..hidden };
         let other = GpuAgent { model: 2, ..body };
         let mut out = vec![];
-        filter_carriers(&mut dents::DentCars::default(), &[body, hidden, cup, other], &mut out,
+        filter_carriers(&mut dents::DentCars::default(), None, &[body, hidden, cup, other], &mut out,
             &[slot(1, 4), slot(3, 5)], &[0, 2], |a| a.pos[0] > 0.);
         assert_eq!(out, [body, cup]);
     }
