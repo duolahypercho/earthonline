@@ -50,9 +50,12 @@ fn nanite_model_factor_paths_reach_the_actual_camera() {
         for s in [ownership::camera_source(camera.clone()), bins] {
             let calls = reached(&s, "fs_rtg");
             assert!(calls.contains("nanite_flat"));
+            assert!(calls.contains("flat_factor_curvature"));
             assert!(calls.contains("factor_surface"));
         }
-        assert!(!reached(&camera, "fs_rtg").contains("nanite_flat"));
+        let ordinary = reached(&camera, "fs_rtg");
+        assert!(!ordinary.contains("nanite_flat"));
+        assert!(!ordinary.contains("flat_factor_curvature"));
     });
 }
 
@@ -86,20 +89,26 @@ fn read_factor() {
     nanite_paint_key = 256u;
     let m = factor_materials[0];
     let n = unpack4x8snorm(0x4040u).xyz;
-    let s = nanite_flat(0u, 0u, m, n);
+    let s = nanite_flat(0u, 0u, m, n, 0.);
     atomicStore(&feedback[0], bitcast<u32>(s.alpha));
     atomicStore(&feedback[1], bitcast<u32>(s.rough));
     atomicStore(&feedback[2], bitcast<u32>(s.metal));
     atomicStore(&feedback[3], bitcast<u32>(s.n.x));
     atomicStore(&feedback[4], bitcast<u32>(s.albedo.g));
-    atomicStore(&feedback[5], bitcast<u32>(nanite_flat(1u, 0u, m, n).alpha));
-    atomicStore(&feedback[6], bitcast<u32>(nanite_flat(0u, 1u, m, n).alpha));
-    atomicStore(&feedback[7], bitcast<u32>(nanite_flat(0u, 0u, m, -n).alpha));
+    atomicStore(&feedback[5], bitcast<u32>(nanite_flat(1u, 0u, m, n, 0.).alpha));
+    atomicStore(&feedback[6], bitcast<u32>(nanite_flat(0u, 1u, m, n, 0.).alpha));
+    atomicStore(&feedback[7], bitcast<u32>(nanite_flat(0u, 0u, m, -n, 0.).alpha));
     var other = m;
     other.base.g = 0.9;
-    atomicStore(&feedback[8], bitcast<u32>(nanite_flat(0u, 0u, other, n).alpha));
+    atomicStore(&feedback[8], bitcast<u32>(nanite_flat(0u, 0u, other, n, 0.).alpha));
+    // A sibling can share the same flat XYZ without sharing its tags.
+    let tags = array<f32, 6>(24., 25., 26., 63., -119., -41.25);
+    for (var i = 0u; i < 6u; i++) {
+        let surface = nanite_flat(0u, 0u, m, n, tags[i] / 127.);
+        atomicStore(&feedback[10u + i], bitcast<u32>(surface.alpha));
+    }
     nanite_paint_key = 0u;
-    atomicStore(&feedback[9], bitcast<u32>(nanite_flat(0u, 0u, m, n).alpha));
+    atomicStore(&feedback[9], bitcast<u32>(nanite_flat(0u, 0u, m, n, 0.).alpha));
 }
 "#;
     let src = material_kernel(true) + &reader + probe;
@@ -143,7 +152,7 @@ fn read_factor() {
     };
     let stage = d.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: 40,
+        size: 64,
         usage: Usage::MAP_READ | Usage::COPY_DST,
         mapped_at_creation: false,
     });
@@ -163,8 +172,19 @@ fn read_factor() {
     glass.flags = crate::authored::F_GLASS;
     let mut masked = good;
     masked.flags = crate::authored::F_ALPHA_MASK;
+    let curve = |tag: i8| (tag as u8 as u32) << 24 | 0x4040;
     for (material, corner, winning, valid) in [
         (good, 0x4040, 1, true),
+        (good, curve(-118), 1, true),
+        (good, curve(-119), 1, false),
+        (good, curve(23), 1, true),
+        (good, curve(24), 1, false),
+        (good, curve(25), 1, false),
+        (good, curve(26), 1, false),
+        (good, curve(27), 1, true),
+        (good, curve(62), 1, true),
+        (good, curve(63), 1, false),
+        (good, curve(-23) ^ 1, 1, false),
         (textured, 0x4040, 1, false),
         (good, 0x4041, 1, false),
         (extension, 0x4040, 1, false),
@@ -180,7 +200,7 @@ fn read_factor() {
         vertices[3] = 0x4040;
         vertices[8] = 0x4040;
         vertices[13] = corner;
-        let result = buffer(&[0; 10], Usage::STORAGE | Usage::COPY_SRC);
+        let result = buffer(&[0; 16], Usage::STORAGE | Usage::COPY_SRC);
         let mats = store(bytemuck::cast_slice(&[material]));
         let writer = group(
             &emit,
@@ -209,7 +229,7 @@ fn read_factor() {
             pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        enc.copy_buffer_to_buffer(&result, 0, &stage, 0, 40);
+        enc.copy_buffer_to_buffer(&result, 0, &stage, 0, stage.size());
         ctx.queue.submit([enc.finish()]);
         let out = crate::read_mapped(&ctx, &stage).unwrap();
         let w: &[f32] = bytemuck::cast_slice(&out);
@@ -220,6 +240,8 @@ fn read_factor() {
         } else {
             assert_eq!(w[0], 0.);
         }
-        assert_eq!(&w[5..], &[0.; 5]);
+        assert_eq!(&w[5..10], &[0.; 5]);
+        assert_eq!(&w[10..15], &[0.; 5]);
+        assert_eq!(w[15], w[0], "interpolated signed curvature");
     }
 }

@@ -138,8 +138,8 @@ fn nanite_kit_paint(color: vec3f) -> vec4f {
 // BEGIN FLAT READ
 // Same slot, object, material, and exact normal. Any differing input
 // stays interpolated, including a normal interpolated off a flat corner.
-fn nanite_flat(object_id: u32, material_id: u32, m: Material, normal: vec3f) -> Surface {
-    if (nanite_paint_key == 0u || !flat_factor_material(m)) { return Surface(); }
+fn nanite_flat(object_id: u32, material_id: u32, m: Material, normal: vec3f, aux: f32) -> Surface {
+    if (nanite_paint_key == 0u || !flat_factor_material(m) || !flat_factor_curvature(aux)) { return Surface(); }
     let table = arrayLength(&nanite_owners) - 257u;
     let tag = table - 4u * (nanite_paint_key >> 8u);
     if (tag >= table || nanite_owners[tag + 1u] != object_id ||

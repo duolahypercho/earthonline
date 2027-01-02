@@ -461,6 +461,13 @@ fn factor_normal(raw: vec3f) -> vec3f {
 fn factor_surface(m: Material, n: vec3f) -> Surface {
     return Surface(m.base.rgb, m.params.x, m.params.y, 1., n, m.base.a, -1);
 }
+// Static model uploads store signed curvature separately from the XYZ
+// normal. Keep station light/sign/motion tags and house finishes out of
+// this path, including when an interpolated tag reaches a different face.
+fn flat_factor_curvature(aux: f32) -> bool {
+    let tag = round(aux * 127.);
+    return tag >= -118. && aux <= 0.49 && (tag < 24. || tag > 26.);
+}
 fn flat_factor_material(m: Material) -> bool {
     // Factor-only opaque glTF. Layered maps, extension records, vertex
     // tint, transparent or cutout materials always use the camera shader.

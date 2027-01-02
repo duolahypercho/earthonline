@@ -341,9 +341,13 @@ fn prepare_factor(slot: u32, base: u32, count: u32) {
         let vertex = index + offset;
         if (select((vertex < index), (vertex > index), bitcast<i32>(offset) < 0) ||
             vertex >= arrayLength(&vertices) / 5u) { return; }
-        let normal = vertices[vertex * 5u + 3u];
+        let packed = vertices[vertex * 5u + 3u];
+        if (!flat_factor_curvature(unpack4x8snorm(packed).w)) { return; }
+        // The base surface reads XYZ only. The camera still interpolates
+        // curvature for later layers, even on a perfectly flat face.
+        let normal = packed & 0x00ffffffu;
         if (corner == 0u) { raw = normal; }
-        if (normal != raw || (normal >> 24u) != 0u) { return; }
+        if (normal != raw) { return; }
     }
     let n = unpack4x8snorm(raw).xyz;
     if (dot(n, n) <= 0.25) { return; }

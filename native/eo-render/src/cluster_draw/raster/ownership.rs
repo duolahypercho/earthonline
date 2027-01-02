@@ -306,7 +306,7 @@ fn factor_source(src: String, diagnostics: bool, helper: &str) -> (String, &str)
         r#"
     var model_factor = Surface();
     if (nanite_paint_key != 0u && objects[in.object].kind == 4u) {
-        model_factor = nanite_flat(in.object, in.material, m, n_in);
+        model_factor = nanite_flat(in.object, in.material, m, n_in, in.aux.y);
     }
     if (model_factor.alpha == 1.) {
         n = model_factor.n;
