@@ -4,6 +4,8 @@ From native: python3 -m tools.earth_perf.lumen_receipts REPORT [--require P-L15]
 REPORT is a directory or one of its NAME.json / NAME.lumen.json receipts.
 For fixed native path captures use REF --against CONTROL --require P-L21.
 For matched surface registration use CARDS --against DIRECT --require P-L08.
+For the page lifecycle across edits, motion or regional cuts use
+python3 -m tools.earth_perf.card_receipts CARDS --against DIRECT.
 Each required class needs a captured match on a GI-active draw and an observed
 lookup fallback across the selected still poses. Matches include updater hits.
 A single capture reports receiver weights without a comparison.
@@ -727,7 +729,7 @@ def world_counters(out, cache):
     out["world_cache"] = cache
 
 
-def clip_observation(row, *, previous=None, adaptive_requested=None):
+def clip_cards(row):
     """Validate the same one-draw counters as stills without a second visibility capture."""
     s = row["lumen_evidence"]
     tick = row["sim_frame"]
@@ -742,7 +744,17 @@ def clip_observation(row, *, previous=None, adaptive_requested=None):
     cache = s["surface_cache"]
     cards(out, s, cache, draw, cache["counters"], cache["radiosity"]["counts"],
           cache["radiance_cache"], cache["final_gather"])
-    lumen = row["lumen"]
+    check(count(s["gi_trace"]) and s["gi_trace"] > 0, "Missing clip trace")
+    out["gi_trace"] = s["gi_trace"]
+    return out
+
+
+def clip_observation(row, *, previous=None, adaptive_requested=None):
+    out = clip_cards(row)
+    if out["state"] != "recorded":
+        return out
+    s, lumen = row["lumen_evidence"], row["lumen"]
+    draw, cache = s["draw_submissions"], s["surface_cache"]
     world_counters(out, lumen.get("world_cache"))
     out["radiance_schedule"] = radiance_schedule(lumen.get("radiance_coverage"), cache["radiance_cache"],
                                                    draw["passes"]["radiance_cache"]["after"])
@@ -751,8 +763,7 @@ def clip_observation(row, *, previous=None, adaptive_requested=None):
     for k, name, task in (("lite", "lumen-lite", "P-L11"), ("restir", "lumen-restir-gather", "P-L12")):
         check(gather[k]["active"] is (owner == name) and
               (owner == name or not sum(out["tasks"][task]["counters"].values())), "Gather ownership mismatch")
-    check(count(s["gi_trace"]) and s["gi_trace"] > 0, "Missing clip trace")
-    out.update(gi_trace=s["gi_trace"], owner=owner, history=lumen["history"], denoiser=row["lumen_denoiser"])
+    out.update(owner=owner, history=lumen["history"], denoiser=row["lumen_denoiser"])
     out["probes"] = probe_sampling(lumen["probe_sampling"], out, previous, adaptive_requested)
     return out
 
@@ -947,15 +958,15 @@ def clip_report(folder, against):
                 radiance_scrolls=scrolling)
 
 
-def regional_cards(folder, info):
+def regional_cards(folder, info, *, replies=None):
     """Only link atlas generations through presented regional draws on the same flight."""
     from .proof import regional_draw
     commit, = info["commits"].values()
     check(len(commit) == 40 and all(c in "0123456789abcdef" for c in commit), "Missing flight commit")
     poses, cells, atlases = [], [], []
     for name in ("region", "region-across", "region-return"):
-        reply = read(folder / (name + ".json"))
-        gpu = regional_draw(reply)
+        reply = read(folder / (name + ".json")) if replies is None else replies[name]
+        gpu = regional_draw(reply, info.get("args") if "package_requested" in reply["rendering"]["regional_clusters_gpu"] else None)
         frame = reply["presented_frame"]
         check(count(frame) and frame > (poses[-1]["frame"] if poses else 0), "Reused regional draw")
         cells.append(gpu["cell"])
@@ -970,7 +981,7 @@ def regional_cards(folder, info):
             atlas = card["atlas"]
             first, last = card["first_capture"], card["last_capture"]
             check(card["ready"] is True and light["live"] is True and light["attached"] is True
-                  and card["fallback"] is None and count(atlas) and atlas not in atlases
+                  and count(atlas) and atlas not in atlases
                   and count(card["invalidations"]), "Stale or inactive regional atlas")
             for row in (first, last):
                 tick, reused, captured = counts(row, "frame reused_pages recaptured_pages")
@@ -983,7 +994,12 @@ def regional_cards(folder, info):
             why = ("Regional atlas replacement was not observed continuously" if not linked else
                    "No warm reuse in the saved draw" if not last["reused_pages"] else
                    "Fresh atlas followed by warm page reuse in this region")
-            result = evidence(linked and last["reused_pages"], why, card)
+            # The atlas can capture pages while reuse itself has no eligible
+            # geometry or lacks the visibility pipeline.
+            fallback = card["fallback"]
+            check(fallback is None or (isinstance(fallback, str) and fallback.strip() and not last["reused_pages"]),
+                  "Regional fallback retained pages")
+            result = evidence(linked and last["reused_pages"], fallback or why, card, bool(fallback))
             atlases.append(atlas)
         tasks["P-L06"] = result
         poses.append(dict(name=name, frame=frame, cell=gpu["cell"], revision=reply["revision"], tasks=tasks))
