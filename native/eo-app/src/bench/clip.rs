@@ -1091,6 +1091,11 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32, locked: bool) 
     // Start the shot's meter after streaming, as for still captures. Allow the
     // scene reading and the camera's one-second cut response to settle at the
     // first pose without advancing the clip clock or the simulation.
+    // Streaming updates advance the sky's frame counter even when the
+    // clip clock is stopped. Start jitter, grain and finish like a still.
+    if locked {
+        io.renderer.look.align_frame_phase(super::CAPTURE_PHASE_PERIOD);
+    }
     io.renderer.look.sky.snap_adaptation();
     io.renderer.look.sky.set_clock(base, 1.0 / 60.0);
     let ctx = io.ctx;
@@ -1589,6 +1594,12 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32, locked: bool) 
             record["time_of_day"] = json!(io.renderer.look.time_of_day());
             record["sun_sim_time_s"] = json!(io.agents.sim_time);
             if locked {
+                let sky = &io.renderer.look.sky;
+                record["camera_phase"] = json!({
+                    "period": super::CAPTURE_PHASE_PERIOD,
+                    "frame": sky.frame_index() % super::CAPTURE_PHASE_PERIOD,
+                    "jitter_ndc": sky.jitter(),
+                });
                 let upload = io.renderer.agents.get().filter(|_| locked_agents).and_then(|gpu| gpu.finish_primary_capture());
                 record["agent_pose"] = locked_agent_pose(
                     io.agents.opts.on, io.agents.capture_feed_current(), io.agents.sim_time,
