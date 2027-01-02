@@ -12,6 +12,7 @@ use std::path::Path;
 enum Kind {
     Sun,
     Probe,
+    VirtualSun,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -42,6 +43,7 @@ impl Schedule {
             let count = match q.kind {
                 Kind::Sun => 3,
                 Kind::Probe => 6,
+                Kind::VirtualSun => 1,
             };
             ensure!(
                 q.view < count
@@ -78,6 +80,7 @@ impl Schedule {
             let layer = match q.kind {
                 Kind::Sun => Layer::Sun(q.view),
                 Kind::Probe => Layer::Probe(q.view),
+                Kind::VirtualSun => Layer::VirtualSun,
             };
             if let Some(request) = layers::prepare(r, layer)? {
                 requests.push((q, request));
@@ -115,13 +118,15 @@ impl Schedule {
             let kind = match q.kind {
                 Kind::Sun => "sun",
                 Kind::Probe => "probe",
+                Kind::VirtualSun => "virtual_sun",
             };
             ensure!(
                 m["kind"] == kind
                     && m["view"] == q.view
                     && m["serial"] == serial
                     && m["frame"].as_u64().is_some_and(|f| f > 0)
-                    && image.rgba16_float.is_some() == (q.kind == Kind::Probe),
+                    && image.rgba16_float.is_some() == (q.kind == Kind::Probe)
+                    && m.get("vsm").is_some() == (q.kind == Kind::VirtualSun),
                 "misattributed secondary view"
             );
             let write = |channel: &str, bytes: &[u8]| -> Result<Value> {
@@ -159,6 +164,24 @@ pub(super) fn copy(
         }
     }
     Ok(out)
+}
+
+#[test]
+fn secondary_layers_virtual_sun_needs_its_own_request_and_reports_misses() {
+    let q = json!({"kind":"virtual_sun","view":0,"start":8,"end":12});
+    let c0 = json!({"kind":"sun","view":0,"start":8,"end":12});
+    let parse = |v| Schedule::parse(&json!({"secondary_layers":v}), 60, 4);
+    let schedule = parse(json!([q, c0])).unwrap();
+    let mut header = serde_json::Map::new();
+    schedule.finish(&mut header);
+    assert_eq!(header["missing_secondary_layers"], json!([q, c0]));
+    assert!(parse(json!([q, q])).is_err());
+    for (field, value) in [("view", 1), ("view", 3), ("start", 13)] {
+        let mut bad = q.clone();
+        bad[field] = json!(value);
+        assert!(parse(json!([bad])).is_err());
+    }
+    assert!(parse(json!([{"kind":"sun","view":3,"start":8,"end":12}])).is_err());
 }
 
 #[test]
