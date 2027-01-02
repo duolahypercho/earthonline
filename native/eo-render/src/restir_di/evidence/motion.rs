@@ -217,10 +217,14 @@ impl Capture {
                 ensure!(values.iter().all(|v| v.is_finite()), "DI clip tap");
                 Ok(values)
             };
+            let raw = texel(RAW)?;
+            if history {
+                source::history_share(raw[3])?;
+            }
             let mut tap = json!({
                 "cell": half_pixel(point, size), "surface":surface, "ranks":ranks,
                 "free":[pick.light_pos_x,pick.light_pos_y,pick.light_pos_z],
-                "raw":texel(RAW)?, "resolved":texel(RESOLVED)?,
+                "raw":raw, "resolved":texel(RESOLVED)?,
             });
             if history {
                 tap["carried"] = json!(texel(CARRIED)?);
@@ -228,12 +232,16 @@ impl Capture {
             }
             taps.push(tap);
         }
-        Ok(json!({
+        let mut result = json!({
             "state":"measured", "frame":frame, "dispatch":dispatch, "size":size, "parity":parity,
             "merged":merged, "history":history, "history_input":history_input, "top":top,
             "attempted":attempted, "capacity":LIMIT, "sources":sources, "taps":taps,
-            "scope":"Sampled ranks in shader order and their raw record words, without persistent emitter IDs. Raw is free RGB and share (+2 for a moving hit) with history, shaded RGB without it."
-        }))
+            "scope":"Sampled ranks in shader order and their raw record words, without persistent emitter IDs. With history, raw stores free RGB and a visibility share. A moving hit uses a negative share or 2 for fully blocked. Without history, raw stores shaded RGB."
+        });
+        if history {
+            result["mover_encoding"] = json!(source::MOVER_ENCODING);
+        }
+        Ok(result)
     }
 }
 
@@ -309,6 +317,11 @@ mod tests {
         let uv = [[0.43, 0.25]];
         let read = |data: &[u8]| tap.read(17, &uv, data);
         let out = read(&data).unwrap();
+        assert_eq!(out["mover_encoding"], "signed");
+        let mut corrupt = data.clone();
+        let at = CELLS + RAW + 6;
+        corrupt[at..at + 2].copy_from_slice(&0x4080u16.to_ne_bytes()); // old offset share 2.25
+        assert!(read(&corrupt).is_err());
         assert_eq!(out["sources"].as_object().unwrap().len(), 1);
         assert_eq!(out["sources"]["0"]["raw"], 1);
         assert_eq!(out["sources"]["0"]["matches_previous"], true);

@@ -62,10 +62,23 @@ fn source_probe_reports_raw_slots_unsupported_and_occluded_separately() {
     let mut data = vec![0u8; bytes(2)];
     data[..16].copy_from_slice(bytemuck::bytes_of(&[240u32, 405, 2, 2]));
     data[STRIDE..STRIDE + 16].copy_from_slice(bytemuck::bytes_of(&[959u32, 539, 1, 2]));
-    data[48..64].copy_from_slice(bytemuck::bytes_of(&[4f32, 3., 1., 2.25]));
+    data[48..64].copy_from_slice(bytemuck::bytes_of(&[4f32, 3., 1., -0.25]));
     data[80..112].copy_from_slice(bytemuck::bytes_of(&[4f32, 0., 1., 1., 0., 3., 0., 2.]));
     let inspect = |b: &[u8]| report(b, 7, &xy, &rows, true);
     let v = inspect(&data).unwrap();
+    assert_eq!(v["mover_encoding"], "signed");
+    let mut variant = data.clone();
+    for alpha in [-1.0f32, -1.0 / 2048.0, 0.0, 1.0 / 2048.0, 1.0, 2.0] {
+        variant[60..64].copy_from_slice(&alpha.to_ne_bytes());
+        let expected = if alpha == 2.0 { 0.0 } else { alpha.abs() };
+        let out = inspect(&variant).unwrap();
+        assert_eq!(out["samples"][0]["current_share"], json!(expected));
+        assert_eq!(out["samples"][0]["prefilter_rgba"][3], json!(alpha));
+    }
+    variant[60..64].copy_from_slice(&(-2.0f32).to_ne_bytes());
+    let fresh = report(&variant, 7, &xy, &rows, false).unwrap();
+    assert!(fresh.get("mover_encoding").is_none());
+    assert!(fresh["samples"][0].get("current_share").is_none());
     let sample = &v["samples"][0];
     assert_eq!(sample["full_xy"], json!([480, 810]));
     assert_eq!(sample["current_share"], 0.25);
@@ -81,6 +94,9 @@ fn source_probe_reports_raw_slots_unsupported_and_occluded_separately() {
         (8, 0),
         (12, 1),
         (12, 3),
+        (60, 2.25f32.to_bits()),
+        (60, (-2.0f32).to_bits()),
+        (60, 1.25f32.to_bits()),
         (92, 0),
         (92, 0.5f32.to_bits()),
         (80, f32::NAN.to_bits()),

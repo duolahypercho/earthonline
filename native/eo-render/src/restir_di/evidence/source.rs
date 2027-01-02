@@ -76,6 +76,18 @@ pub(super) fn pixels(uv: &[[f32; 2]], size: [u32; 4]) -> Vec<[u32; 2]> {
     uv.iter().map(|p| half_pixel(*p, size)).collect()
 }
 
+// Match the half-float in restir_shade_ratio. A moving blocker must
+// preserve the exponent of a small positive contribution.
+pub(super) const MOVER_ENCODING: &str = "signed";
+
+pub(super) fn history_share(alpha: f32) -> Result<f32> {
+    ensure!(
+        (-1.0..=1.0).contains(&alpha) || alpha == 2.0,
+        "invalid DI history share"
+    );
+    Ok(if alpha == 2.0 { 0.0 } else { alpha.abs() })
+}
+
 pub(crate) fn report(
     data: &[u8],
     frame: u64,
@@ -141,17 +153,18 @@ pub(crate) fn report(
             entry["centre_visible_rgb"] = json!(traced);
             entry["sources"] = json!(sources);
             if history {
-                entry["current_share"] =
-                    json!(fields[2][3] - if fields[2][3] >= 2. { 2. } else { 0. });
+                entry["current_share"] = json!(history_share(fields[2][3])?);
             }
         }
         samples.push(entry);
     }
-    Ok(
-        json!({"state":"measured", "scene_frame":frame, "roster_slots":rows.len(), "samples":samples,
+    let mut result = json!({"state":"measured", "scene_frame":frame, "roster_slots":rows.len(), "samples":samples,
         "prefilter":if history { "unshadowed_rgb_and_encoded_share" } else { "shaded_rgb" },
-        "scope":"Final half-resolution receivers in renderer units. Independent physical-head centre rays exclude tube jitter, spatial reuse and history. Composite samples use the corresponding even full pixels."}),
-    )
+        "scope":"Final half-resolution receivers in renderer units. Independent physical-head centre rays exclude tube jitter, spatial reuse and history. Composite samples use the corresponding even full pixels."});
+    if history {
+        result["mover_encoding"] = json!(MOVER_ENCODING);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
