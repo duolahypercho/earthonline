@@ -4368,6 +4368,22 @@ struct FeedMail {
     /// frames posted, and the post number of the frame the newest output was built from.
     posted: u64,
     built: u64,
+    // A replacement keeps numbering, including for superseded inputs.
+    retired_through: u64,
+    waiters: usize,
+}
+
+impl FeedMail {
+    fn post(&mut self, wake: &Condvar) -> u64 {
+        self.posted += 1;
+        if self.waiters == 0 {
+            wake.notify_one();
+        } else {
+            // A capture waiting for publication must not steal the worker's wake.
+            wake.notify_all();
+        }
+        self.posted
+    }
 }
 
 impl FeedThread {
@@ -4430,6 +4446,9 @@ impl FeedThread {
                     m.live_pose_ms = feeder.last_live_pose_ms;
                     m.moved = feeder.moved_to_footway;
                     m.built = seq;
+                    if m.waiters != 0 {
+                        s.1.notify_all();
+                    }
                 }
             })
             .expect("spawn agent feed thread");
@@ -4444,6 +4463,10 @@ impl FeedThread {
         m.live_speech = None;
         m.output = None;
         m.reset_pending = true;
+        m.retired_through = m.posted;
+        if m.waiters != 0 {
+            self.shared.1.notify_all();
+        }
     }
 
     /// (`--npc-live-motion` / `--npc-voice`) Update per-citizen audio viseme & conversational cues
@@ -4465,9 +4488,7 @@ impl FeedThread {
         let mut m = self.shared.0.lock().unwrap();
         m.input = Some((frame, physical, eye, context));
         m.live_speech = Some(live_speech);
-        m.posted += 1;
-        self.shared.1.notify_one();
-        m.posted
+        m.post(&self.shared.1)
     }
 
     /// Hand over a frame; returns its post number (`take_seq`).
@@ -4492,9 +4513,26 @@ impl FeedThread {
     pub fn post_visible_with_context(&self, frame: Frame, physical: TrafficPoses, eye: Option<glam::Vec3>, context: Option<FeedContext>) -> u64 {
         let mut m = self.shared.0.lock().unwrap();
         m.input = Some((frame, physical, eye, context));
-        m.posted += 1;
-        self.shared.1.notify_one();
-        m.posted
+        m.post(&self.shared.1)
+    }
+
+    /// Wait for this exact post to be available to the usual consumer.
+    /// A newer publication, a take or a world replacement cannot satisfy it.
+    /// This is a readiness check, not a reservation of the returned frame.
+    pub fn wait_until_built(&self, post: u64, timeout: std::time::Duration) -> bool {
+        let mut m = self.shared.0.lock().unwrap();
+        if post <= m.retired_through || post > m.posted || m.shutdown {
+            return false;
+        }
+        if m.built < post && !timeout.is_zero() {
+            m.waiters += 1;
+            let (mut mail, _) = self.shared.1.wait_timeout_while(m, timeout, |mail| {
+                !mail.shutdown && post > mail.retired_through && mail.built < post
+            }).unwrap();
+            mail.waiters -= 1;
+            m = mail;
+        }
+        !m.shutdown && post > m.retired_through && m.built == post && m.output.is_some()
     }
 
     /// The newest instances, if any arrived since the last take; and the feed's last build time.
@@ -4555,7 +4593,7 @@ impl Drop for FeedThread {
         {
             let mut m = self.shared.0.lock().unwrap();
             m.shutdown = true;
-            self.shared.1.notify_one();
+            self.shared.1.notify_all();
         }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -5424,6 +5462,89 @@ mod resident_people_tests {
         feed.portrait_slots.push(1);
         feed.context.cam_planes = None;
         assert_eq!(select(&mut feed, &bodies).agent_index, Some(1));
+    }
+
+    #[test]
+    fn wait_until_built_preserves_the_unread_post_and_walker_slots() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let timeout = Duration::from_secs(2);
+        let (took, taken) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        let worker = Feeder::new(Arc::new(library()), Ground::Flat, None, 42).unwrap();
+        let feed = FeedThread::start_with(worker, move |seq| {
+            took.send(seq).unwrap();
+            proceed.recv_timeout(timeout).unwrap();
+        });
+        let frame = |id| Frame {
+            time: id as f64,
+            regions: vec![AgentBuffer {
+                walkers: vec![AgentInstance { id, kind: KIND_WALKER_BASE, pos: [0., 0., -4.], ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(!feed.wait_until_built(0, Duration::ZERO));
+        let first = feed.post(frame(17));
+        assert_eq!(taken.recv_timeout(timeout).unwrap(), first);
+        assert!(!feed.wait_until_built(first, Duration::from_millis(1)));
+        std::thread::scope(|scope| {
+            let (done, result) = mpsc::channel();
+            let feed = &feed;
+            scope.spawn(move || done.send(feed.wait_until_built(first, timeout)).unwrap());
+            assert_eq!(result.recv_timeout(Duration::from_millis(10)), Err(mpsc::RecvTimeoutError::Timeout));
+            release.send(()).unwrap();
+            assert!(result.recv_timeout(timeout / 2).unwrap());
+        });
+        assert!(feed.wait_until_built(first, Duration::ZERO));
+        let second = feed.post(frame(19));
+        assert_eq!(taken.recv_timeout(timeout).unwrap(), second);
+        assert!(!feed.wait_until_built(second, Duration::from_millis(1)));
+        assert!(feed.wait_until_built(first, Duration::ZERO));
+        let (out, seq) = feed.take_with_walkers().0.unwrap();
+        assert_eq!((seq, out.time), (first, 17.));
+        assert_eq!(out.walkers.len(), 1);
+        assert_eq!(out.walkers[0].id, 17);
+        assert!(out.walkers[0].index < out.agents.len());
+        assert!(!feed.wait_until_built(first, Duration::ZERO));
+
+        // Only the latest queued input survives a busy worker.
+        let skipped = feed.post(frame(20));
+        let last = feed.post_visible_with_live_speech(frame(21), TrafficPoses::new(), None, None, HashMap::new());
+        release.send(()).unwrap();
+        assert_eq!(taken.recv_timeout(timeout).unwrap(), last);
+        release.send(()).unwrap();
+        assert!(feed.wait_until_built(last, timeout));
+        assert!(!feed.wait_until_built(skipped, timeout));
+        let (out, seq) = feed.take_with_walkers().0.unwrap();
+        assert_eq!((seq, out.walkers[0].id), (last, 21));
+        assert!(feed.take_seq().0.is_none());
+    }
+
+    #[test]
+    fn wait_until_built_stops_on_world_retirement_and_shutdown() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        // Hold a mailbox without a worker. Only the boundary itself can
+        // end the wait. Dropping the owner publishes the real shutdown.
+        for shutdown in [false, true] {
+            let owner = FeedThread { shared: Arc::new((Mutex::new(FeedMail::default()), Condvar::new())), thread: None };
+            let observer = FeedThread { shared: owner.shared.clone(), thread: None };
+            let post = owner.post(Frame::default());
+            std::thread::scope(|scope| {
+                let (done, result) = mpsc::channel();
+                let observer = &observer;
+                scope.spawn(move || done.send(observer.wait_until_built(post, Duration::from_secs(2))).unwrap());
+                assert_eq!(result.recv_timeout(Duration::from_millis(10)), Err(mpsc::RecvTimeoutError::Timeout));
+                if shutdown {
+                    drop(owner);
+                } else {
+                    owner.replace_world();
+                    assert!(owner.post(Frame::default()) > post);
+                }
+                assert!(!result.recv_timeout(Duration::from_secs(1)).unwrap());
+            });
+        }
     }
 
     #[test]
