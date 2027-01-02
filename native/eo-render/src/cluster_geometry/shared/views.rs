@@ -1,6 +1,8 @@
 //! Static shadow and reflection views share the camera cook's leaf partition.
 //! Camera packets are transient. Other views can still draw exact source
 //! triangles when the camera is elsewhere or a refinement page is missing.
+pub(crate) mod source;
+
 use super::{Cooked, faces, hierarchy};
 use crate::scene::GpuObject;
 use wgpu::util::DeviceExt;
@@ -147,6 +149,10 @@ pub(crate) fn table(
             }
         }
         rows[0][0] = objects.len() as u32;
+        // The published offset identifies a streamed bank even when the
+        // camera replaces it before the bounded counters arrive.
+        rows[0][2] = (expanded - bank_rows) as u32;
+        rows[0][3] = (2 * per_bank) as u32;
         usage |= wgpu::BufferUsages::COPY_DST;
         #[cfg(test)]
         {
@@ -291,12 +297,15 @@ fn view_plane(view:u32, k:u32)->vec4f {
 pub(crate) struct Observed {
     sun: Option<(u64, u32, [u32; 3], u32, bool)>,
     probe: Option<(u64, u32, u32, u32, bool)>,
+    sun_sources: Option<Vec<serde_json::Value>>,
+    probe_sources: Option<serde_json::Value>,
 }
 
 impl Observed {
     pub(crate) fn record(
         &mut self,
         m: crate::FrameBounds,
+        serial: Option<u64>,
         word: impl Fn(u64, usize) -> u32,
     ) {
         if let Some((_, mask, drawn)) = m.shadow
@@ -312,6 +321,10 @@ impl Observed {
                 }
             });
             self.sun = Some((m.frame, mask, trimmed, read(15), within));
+            self.sun_sources = serial.map(|s| (0..3)
+                .filter(|&c| mask & (1 << c) != 0)
+                .map(|c| source::read(s, true, c as u32, drawn[c], read))
+                .collect());
         }
         if let Some((_, face, drawn)) = m.probe
             && self.probe.is_none_or(|s| s.0 < m.frame)
@@ -319,6 +332,7 @@ impl Observed {
             let read = |lane| word(crate::FB_PROBE, lane);
             let within = read(10) <= read(0) && read(0) <= drawn;
             self.probe = Some((m.frame, face, read(10), read(11), within));
+            self.probe_sources = serial.map(|s| source::read(s, false, face, drawn, read));
         }
     }
 
@@ -326,13 +340,13 @@ impl Observed {
         use serde_json::json;
         let current = |f: u64| f > after && f <= frame && frame - f <= 4;
         let sun = self.sun.filter(|s| current(s.0)).map(|(source, mask, counts, rejected, within)| {
-            json!({"frame":source,"cascade_mask":mask,"trimmed":counts,"rejected":rejected,"within_bounds":within})
+            json!({"frame":source,"cascade_mask":mask,"trimmed":counts,"rejected":rejected,"within_bounds":within,"sources":self.sun_sources})
         });
         let probe = self.probe.filter(|s| current(s.0)).map(|(source, face, count, rejected, within)| {
-            json!({"frame":source,"face":face,"trimmed":count,"rejected":rejected,"within_bounds":within})
+            json!({"frame":source,"face":face,"trimmed":count,"rejected":rejected,"within_bounds":within,"sources":self.probe_sources})
         });
         json!({"frame":frame, "sun":sun, "probe":probe,
-               "scope":"Latest bounded lists since clip start. Counts only ranges changed by leaf selection. Zero includes ordinary draws. No per-pixel attribution."})
+               "scope":"Latest bounded lists since clip start. Trim counts exclude unchanged ranges. Source samples record submitted index spans, not pixel coverage."})
     }
 }
 

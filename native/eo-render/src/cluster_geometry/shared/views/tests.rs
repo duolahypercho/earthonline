@@ -53,12 +53,12 @@ fn nanite_aux_views_keep_legacy_interface_for_unusable_tables() {
 
 #[test]
 fn nanite_aux_views_gpu_culls_match_all_source_triangles() {
-    compare_views(false);
+    compare_views(false, source::Capture(false));
 }
 
 #[test]
 fn nanite_aux_views_streamed_bank_matches_source_and_ignores_rebased_draws() {
-    compare_views(true);
+    compare_views(true, source::Capture(false));
 }
 
 #[test]
@@ -75,13 +75,17 @@ fn nanite_aux_views_exclude_old_frame_and_count_only_the_drawn_face() {
         (crate::FB_PROBE, 11) => 1,
         _ => 0,
     };
-    observations.record(frame, read);
-    observations.record(crate::FrameBounds { frame: 9, ..frame }, |_, _| 0);
-    observations.record(crate::FrameBounds {
-        frame: 11,
-        probe_count: Some(glam::Vec3::ZERO),
-        ..Default::default()
-    }, read);
+    observations.record(frame, None, read);
+    observations.record(crate::FrameBounds { frame: 9, ..frame }, None, |_, _| 0);
+    observations.record(
+        crate::FrameBounds {
+            frame: 11,
+            probe_count: Some(glam::Vec3::ZERO),
+            ..Default::default()
+        },
+        None,
+        read,
+    );
     let report = observations.report(12, 8);
     assert_eq!(report["probe"]["frame"], 10);
     assert_eq!(report["probe"]["face"], 2);
@@ -92,15 +96,70 @@ fn nanite_aux_views_exclude_old_frame_and_count_only_the_drawn_face() {
     for (now, start) in [(10, 10), (9, 1), (15, 1)] {
         assert!(observations.report(now, start)["probe"].is_null());
     }
-    observations.record(crate::FrameBounds {
-        frame: 13,
-        probe: Some((glam::Vec3::ZERO, 3, 4)),
-        ..frame
-    }, read);
+    observations.record(
+        crate::FrameBounds {
+            frame: 13,
+            probe: Some((glam::Vec3::ZERO, 3, 4)),
+            ..frame
+        },
+        None,
+        read,
+    );
     assert_eq!(observations.report(14, 0)["probe"]["within_bounds"], false);
 }
 
-fn compare_views(streamed: bool) {
+#[test]
+fn nanite_aux_views_clip_keeps_original_counter_layout_when_disabled() {
+    for enabled in [false, true] {
+        let c = source::Capture(enabled);
+        assert_eq!(c.offset(crate::FB_SHADOW), crate::FB_SHADOW);
+        assert_eq!(c.offset(crate::FB_PROBE), crate::FB_SHADOW + c.bytes(true));
+        assert_eq!(
+            c.offset(crate::FB_TREES),
+            c.offset(crate::FB_PROBE) + c.bytes(false) + 16
+        );
+        assert_eq!(c.offset(crate::FB_HLOD), c.offset(crate::FB_TREES) + 32);
+        assert_eq!(c.offset(crate::FB_BYTES), c.offset(crate::FB_HLOD) + 32);
+        assert_eq!(c.offset(crate::FB_BYTES) > crate::FB_BYTES, enabled);
+    }
+}
+
+#[test]
+fn nanite_aux_views_clip_source_uses_delayed_serial_and_refuses_short_lists() {
+    let frame = crate::FrameBounds {
+        frame: 51,
+        probe: Some((glam::Vec3::ZERO, 4, 1)),
+        ..Default::default()
+    };
+    let mut reads = Observed::default();
+    let word = |at, lane| {
+        assert_eq!(at, crate::FB_PROBE);
+        match lane {
+            0 | 10 => 1,
+            _ => 0,
+        }
+    };
+    reads.record(frame, Some(30), word);
+    reads.record(crate::FrameBounds { frame: 50, ..frame }, Some(29), word);
+    let out = reads.report(53, 49);
+    let src = &out["probe"]["sources"];
+    assert_eq!(src["serial"], 30);
+    assert_eq!(src["view"], 4);
+    // A trimmed command with no source record must not certify the list.
+    assert_eq!(src["valid"], false);
+    assert!(reads.report(53, 51)["probe"].is_null());
+    assert!(reads.report(56, 49)["probe"].is_null());
+    reads.record(crate::FrameBounds { frame: 54, ..frame }, None, word);
+    assert!(reads.report(55, 49)["probe"]["sources"].is_null());
+}
+
+#[test]
+fn nanite_aux_views_clip_source_matches_actual_gpu_commands() {
+    compare_views(false, source::Capture(true));
+    compare_views(true, source::Capture(true));
+}
+
+fn compare_views(streamed: bool, capture: source::Capture) {
     let opts = GpuOptions::default();
     let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
         Ok(ctx) => ctx,
@@ -157,13 +216,23 @@ fn compare_views(streamed: bool) {
     let shadow_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
         source: wgpu::ShaderSource::Wgsl(
-            shadow(crate::wgsl!("../../../look_shadow_cull.wgsl").to_string()).into(),
+            capture
+                .shader(
+                    shadow(crate::wgsl!("../../../look_shadow_cull.wgsl").to_string()),
+                    true,
+                )
+                .into(),
         ),
     });
     let probe_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
         source: wgpu::ShaderSource::Wgsl(
-            probe(crate::wgsl!("../../../probe_cull.wgsl").to_string()).into(),
+            capture
+                .shader(
+                    probe(crate::wgsl!("../../../probe_cull.wgsl").to_string()),
+                    false,
+                )
+                .into(),
         ),
     });
     let run = |entry: &str, params: Vec<u32>| {
@@ -179,7 +248,8 @@ fn compare_views(streamed: bool) {
         let uniform = init(bytemuck::cast_slice(&params), Usage::UNIFORM);
         let output = || init(&[0; 64], Usage::STORAGE | Usage::COPY_SRC);
         let draws = output();
-        let counters = output();
+        let extent = capture.bytes(sun).max(64);
+        let counters = init(&vec![0; extent as usize], Usage::STORAGE | Usage::COPY_SRC);
         let mut bindings = vec![
             (0, &uniform),
             (1, &objects),
@@ -206,7 +276,7 @@ fn compare_views(streamed: bool) {
         });
         let read = d.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 128,
+            size: 64 + extent,
             usage: Usage::COPY_DST | Usage::MAP_READ,
             mapped_at_creation: false,
         });
@@ -218,7 +288,7 @@ fn compare_views(streamed: bool) {
             pass.dispatch_workgroups(1, 1, 1);
         }
         enc.copy_buffer_to_buffer(&draws, 0, &read, 0, 64);
-        enc.copy_buffer_to_buffer(&counters, 0, &read, 64, 64);
+        enc.copy_buffer_to_buffer(&counters, 0, &read, 64, extent);
         ctx.queue.submit([enc.finish()]);
         bytemuck::pod_collect_to_vec::<u8, u32>(&crate::read_mapped(&ctx, &read).unwrap())
     };
@@ -244,6 +314,42 @@ fn compare_views(streamed: bool) {
         assert_eq!(actual, expected, "view {view}");
         assert_eq!((draw[1], draw[3], draw[4]), (1, 7, 0));
     };
+    let check_source = |out: &[u32], sun: bool, view: usize, shared: bool| {
+        if !capture.0 {
+            return;
+        }
+        let cmd = if sun { view } else { 0 };
+        let read = |lane| out[16 + lane];
+        let data = source::read(18, sun, view as u32, 1, read);
+        assert_eq!(data["valid"], true, "{data}");
+        let spans = data["spans"].as_array().unwrap();
+        assert_eq!(spans.len(), out[16 + cmd] as usize);
+        if spans.is_empty() {
+            return;
+        }
+        let row = &spans[0];
+        let draw = &out[5 * cmd..];
+        assert_eq!(row["object"], draw[4]);
+        assert_eq!(row["slot"], 0);
+        assert_eq!(row["base_vertex"], draw[3] as i32);
+        assert_eq!(row["first"], draw[2]);
+        assert_eq!(row["count"], draw[0]);
+        assert_eq!(row["source_first"], object.first_index);
+        assert_eq!(row["source_count"], object.index_count);
+        assert_eq!(row["leaves"], if shared { 3 } else { 0 });
+        assert_eq!(row["min"], serde_json::json!(object.min));
+        assert_eq!(row["max"], serde_json::json!(object.max));
+        assert_eq!(data["planes"][0][3], -WINDOWS[view].0);
+        if shared && streamed {
+            assert_eq!(
+                row["bank"],
+                crate::cluster_draw::ClusterDraw::secondary_shape().0 - 1
+            );
+        } else {
+            assert!(row["bank"].is_null());
+        }
+        assert_eq!(source::read(18, sun, view as u32, 0, read)["valid"], false);
+    };
     for compact in [0, 1] {
         let mut params = vec![0; 132];
         params[..72].copy_from_slice(&planes[..72]);
@@ -252,6 +358,9 @@ fn compare_views(streamed: bool) {
         assert_eq!([out[22], out[23], out[30], out[31]], [1, 1, 1, 0]);
         for i in 0..3 {
             check(&out[i * 5..], out[16 + i], i);
+            if compact == 1 {
+                check_source(&out, true, i, true);
+            }
         }
     }
     for i in 0..6 {
@@ -261,12 +370,14 @@ fn compare_views(streamed: bool) {
         params[28] = 1;
         let out = run("probe_cull", params.clone());
         check(&out, out[16], i);
+        check_source(&out, false, i, true);
         let n = source(i).len();
         assert_eq!(out[26], u32::from(n > 0 && n < X.len()));
         assert_eq!(out[27], u32::from(n == 0));
         if i == 0 {
             let counts = run("probe_count", params);
             assert_eq!(&counts[20..26], &[1, 1, 1, 1, 0, 1]);
+            assert!(counts[28..].iter().all(|v| *v == 0));
         }
     }
     if streamed {
@@ -287,5 +398,6 @@ fn compare_views(streamed: bool) {
         let out = run("probe_cull", params);
         assert_eq!(&out[..3], &[object.index_count, 1, object.first_index]);
         assert_eq!(&out[26..28], &[0, 0]);
+        check_source(&out, false, 0, false);
     }
 }

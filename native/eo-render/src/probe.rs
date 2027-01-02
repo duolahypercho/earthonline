@@ -25,6 +25,7 @@
 
 use crate::camera::frustum_planes;
 use glam::{Mat4, Vec3};
+use crate::cluster_geometry::shared::views::source::Capture as SourceCapture;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -312,7 +313,7 @@ impl ProbeGpu {
     pub(crate) fn lab_pipes_build(&self, face: &LabFace, module: &wgpu::ShaderModule, other: &wgpu::ShaderModule) -> LabProbe {
         use crate::lab::compute_again as again;
         let d = &self.device;
-        let cull = Self::cull_source(self.cluster_views);
+        let cull = SourceCapture(self.counters.size() > 48).shader(Self::cull_source(self.cluster_views), false);
         let fill = format!("{}\n{}", crate::look::look_common_source(), crate::wgsl!("probe_fill.wgsl"));
         LabProbe {
             computes: [
@@ -352,7 +353,7 @@ impl ProbeGpu {
     }
 
     pub fn new(d: &wgpu::Device, init: &ProbeInit) -> Self {
-        Self::new_with_views(d, init, None)
+        Self::new_with_views(d, init, None, SourceCapture::default())
     }
 
     fn cull_source(views: bool) -> String {
@@ -360,7 +361,7 @@ impl ProbeGpu {
         if views { crate::cluster_geometry::shared::views::probe(src) } else { src }
     }
 
-    pub(crate) fn new_with_views(d: &wgpu::Device, init: &ProbeInit, views: Option<&wgpu::Buffer>) -> Self {
+    pub(crate) fn new_with_views(d: &wgpu::Device, init: &ProbeInit, views: Option<&wgpu::Buffer>, capture: SourceCapture) -> Self {
         let c = constants();
         let size = c.face_size;
         let tex = |label: &str, mips: u32, usage: wgpu::TextureUsages, format: wgpu::TextureFormat| {
@@ -392,7 +393,7 @@ impl ProbeGpu {
         let cull_buf = buf("probe-cull", std::mem::size_of::<ProbeCull>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let draws = buf("probe-draws", init.object_count.max(1) as u64 * 20, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST); // COPY_DST: the count emulation and the bounded draws zero it
         // [0] commands, [1] triangles, [2] the bounded list's guard, [4..10) the count pass's per-face counts
-        let counters = buf("probe-counters", 48, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
+        let counters = buf("probe-counters", capture.bytes(false), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
         // the six faces' planes for the count pass (bounds.rs).
         let faces_buf = buf("probe-faces", 36 * 16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let lobe_buf = buf("probe-lobe", 160, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
@@ -415,7 +416,7 @@ impl ProbeGpu {
         let cull_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("probe-cull-bgl"), entries: &cull_layout_entries,
         });
-        let cull_module = crate::pipeline_threads::module(d, Some("probe-cull"), &Self::cull_source(views.is_some()));
+        let cull_module = crate::pipeline_threads::module(d, Some("probe-cull"), &capture.shader(Self::cull_source(views.is_some()), false));
         let cull_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("probe-cull-layout"), bind_group_layouts: &[Some(&cull_bgl)], immediate_size: 0 });
         let cull_pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("probe_cull"),
@@ -513,7 +514,7 @@ impl ProbeGpu {
             ..Default::default()
         });
         let level_bytes: u64 = (0..MIPS).map(|m| ((size >> m).max(1) as u64).pow(2) * 8 * 6).sum();
-        let bytes = 3 * level_bytes.max(size as u64 * size as u64 * 8 * 6) + size as u64 * size as u64 * 4 + init.object_count as u64 * 20;
+        let bytes = 3 * level_bytes.max(size as u64 * size as u64 * 8 * 6) + size as u64 * size as u64 * 4 + init.object_count as u64 * 20 + (counters.size() - 48);
         Self {
             c,
             device: d.clone(),

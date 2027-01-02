@@ -418,6 +418,7 @@ use authored::{GpuLodGroup, GpuMaterial};
 use bytemuck::{Pod, Zeroable};
 use camera::{Camera, frustum_planes};
 use scene::{GpuObject, Scene, Vertex};
+use cluster_geometry::shared::views::source::Capture as SourceCapture;
 use wgpu::util::DeviceExt;
 
 pub use wgpu;
@@ -1007,12 +1008,13 @@ struct DrawBounds {
     trees: bounds::ListBound<bounds::ViewKey>,
     hlod: bounds::ListBound<bounds::ViewKey>,
     now: Option<FrameBounds>,
-    feedback: bounds::Feedback<FrameBounds>,
+    feedback: bounds::Feedback<(FrameBounds, Option<u64>)>,
+    capture: SourceCapture,
     secondary: cluster_geometry::shared::views::Observed,
 }
 
 impl DrawBounds {
-    fn new(device: &wgpu::Device, object_count: u32) -> Self {
+    fn new(device: &wgpu::Device, object_count: u32, capture: SourceCapture) -> Self {
         Self {
             frame: 0,
             opaque: bounds::ListBound::new(object_count),
@@ -1025,7 +1027,8 @@ impl DrawBounds {
             trees: bounds::ListBound::new(hlod_trees::MAX_BLOCKS),
             hlod: bounds::ListBound::new(hlod::MAX_CELLS),
             now: None,
-            feedback: bounds::Feedback::new(device, FB_BYTES),
+            feedback: bounds::Feedback::new(device, capture.offset(FB_BYTES)),
+            capture,
             secondary: Default::default(),
         }
     }
@@ -1930,6 +1933,19 @@ impl Renderer {
         clusters: Option<cluster_geometry::Cooked>,
         gltf_maps: Option<&eo_assets::extension_atlas::Atlas>,
     ) -> Result<Self> {
+        Self::from_init_with_clip_views(ctx, init, field, survey, clusters, gltf_maps, false)
+    }
+
+    /// Opt-in clip diagnostics for the bounded sun and reflection draw lists.
+    pub fn from_init_with_clip_views(
+        ctx: &GpuContext,
+        init: &RendererInit<'_>,
+        field: Option<&eo_landmarks::park_margins::Margins>,
+        survey: Option<&eo_landmarks::park_surface::SurfaceMap>,
+        clusters: Option<cluster_geometry::Cooked>,
+        gltf_maps: Option<&eo_assets::extension_atlas::Atlas>,
+        capture_secondary: bool,
+    ) -> Result<Self> {
         // Serialize Renderer construction across threads in the same process so
         // parallel GPU tests do not thrash Apple's MTLCompiler on identical
         // shaders simultaneously. The first thread warms the driver shader cache
@@ -2391,6 +2407,8 @@ impl Renderer {
         let authored_groups = init.groups.iter().take_while(|g| g.kind == 0).count() as u32;
         let facade_gpu = facade::FacadeGpu::new(d, &ctx.queue, groups.len() as u32, authored_groups);
         // the light rig, sky, shadows and post (bind group 1 of the city pipelines).
+        let capture = SourceCapture(capture_secondary && ctx.bounded_draws
+            && cluster_views.is_some() && model_lods.is_none());
         let mut look_gpu = look::LookGpu::new_with_views(
             d,
             look::LookInit {
@@ -2406,6 +2424,7 @@ impl Renderer {
                 vertex_stride: std::mem::size_of::<Vertex>() as u64,
             },
             cluster_views.as_ref().filter(|_| model_lods.is_none()),
+            capture,
             light_samples::lamp_receivers::allocate(ctx),
         );
         if let Some(m) = &model_lods {
@@ -2610,7 +2629,7 @@ impl Renderer {
             depth_format: DEPTH_FORMAT,
             bounded: ctx.bounded_draws,
         };
-        let mut probe_gpu = probe::ProbeGpu::new_with_views(d, &probe_init, cluster_views.as_ref());
+        let mut probe_gpu = probe::ProbeGpu::new_with_views(d, &probe_init, cluster_views.as_ref(), capture);
         // (a lab) the other face shader too, for `quiet_probe_faces` to pick
         if lab::enabled() {
             let src = look::with_shader_features(city_features, || look::city_material_probe_variant(probe_flags, !quiet_probe_faces::on()));
@@ -2988,7 +3007,7 @@ impl Renderer {
             debug_ids: init.debug_ids,
             blend_first: if n > 1 { 0 } else { init.blend_first_object.min(object_count) },
             bounded: ctx.bounded_draws,
-            draw_bounds: std::sync::Mutex::new(DrawBounds::new(d, object_count)),
+            draw_bounds: std::sync::Mutex::new(DrawBounds::new(d, object_count, capture)),
             vertex_buf,
             index_buf,
             object_buf,
@@ -5183,11 +5202,12 @@ impl Renderer {
         // what the frames now read back counted.
         let (opaque, blend, shadow, probe, probe_faces, trees, hlod) = (&mut b.opaque, &mut b.blend, &mut b.shadow, &mut b.probe, &mut b.probe_faces, &mut b.trees, &mut b.hlod);
         let secondary = &mut b.secondary;
+        let capture = b.capture;
         b.feedback.collect(
-            |m| m.frame,
-            |m, w| {
-                let word = |at: u64, k: usize| w.get((at / 4) as usize + k).copied().unwrap_or(0);
-                secondary.record(m, word);
+            |(m, _)| m.frame,
+            |(m, serial), w| {
+                let word = |at: u64, k: usize| w.get((capture.offset(at) / 4) as usize + k).copied().unwrap_or(0);
+                secondary.record(m, serial, word);
                 let late = if m.occlusion { word(FB_CITY, 10) } else { 0 };
                 opaque.sample(m.frame, m.view, Guard { count: word(FB_CITY, 0).max(late), wide: word(FB_CITY, 16), ring: word(FB_CITY, 18) }, m.city[0].min(if m.occlusion { m.city[1] } else { u32::MAX }));
                 blend.sample(m.frame, m.view, Guard { count: word(FB_CITY, 1), wide: word(FB_CITY, 17), ring: word(FB_CITY, 19) }, m.city[2]);
@@ -7336,18 +7356,24 @@ impl Renderer {
         }
         if let Some(m) = fb.filter(|m| m.frame > 0) {
             // the bounded lists' counters, read back a frame or two later (never waited for).
+            let shadow = self.look.shadow_counter_buffer();
+            let probe = self.probe.counter_buffer();
+            let serial = (shadow.size() > (look::SHADOW_COUNTER_WORDS * 4) as u64)
+                .then(|| self.cluster_draw.as_ref().map(|c| c.stats().submitted_serial)).flatten();
+            let mut bounds = self.draw_bounds.lock().unwrap();
+            let capture = bounds.capture;
             let mut sources: Vec<(&wgpu::Buffer, u64, u64)> = vec![
                 (&self.counter_buf, (COUNTER_WORDS * 4) as u64, FB_CITY),
-                (self.look.shadow_counter_buffer(), (look::SHADOW_COUNTER_WORDS * 4) as u64, FB_SHADOW),
-                (self.probe.counter_buffer(), 48, FB_PROBE),
+                (shadow, shadow.size(), FB_SHADOW),
+                (probe, probe.size(), capture.offset(FB_PROBE)),
             ];
             if let Some(t) = self.hlod_trees.get() {
-                sources.push((t.counter_buffer(), 32, FB_TREES));
+                sources.push((t.counter_buffer(), 32, capture.offset(FB_TREES)));
             }
             if let Some(h) = self.hlod.get() {
-                sources.push((h.counter_buffer(), 32, FB_HLOD));
+                sources.push((h.counter_buffer(), 32, capture.offset(FB_HLOD)));
             }
-            self.draw_bounds.lock().unwrap().feedback.record(enc, m.frame, &sources, m);
+            bounds.feedback.record(enc, m.frame, &sources, (m, serial));
         }
     }
 

@@ -26,6 +26,7 @@ use eo_look::shadow::{self, CASCADES, CascadeCamera};
 use eo_look::{LookFrame, tone};
 /// The look profile and the cinematic look's deviations (eo-look `cinematic`; `--look`, stage L0).
 pub use eo_look::cinematic::{CINEMATIC_DEVIATIONS, Deviation, LookProfile};
+use crate::cluster_geometry::shared::views::source::Capture as SourceCapture;
 use std::sync::Mutex;
 
 /// the camera look's switches and table (eo-look `tone::camera`).
@@ -6853,7 +6854,8 @@ impl LookGpu {
                 },
                 ao_gi,
                 sky_gpu: self.sky.lab_pipes_build(),
-                shadow_cull: crate::lab::compute_again(device, &self.cull_pipeline, 1, "look_shadow_cull.wgsl", shadow_cull_source(self.model_lods.is_some(), self.cluster_views), "shadow_cull"),
+                shadow_cull: crate::lab::compute_again(device, &self.cull_pipeline, 1, "look_shadow_cull.wgsl", SourceCapture(self.shadow_counters.size() > (SHADOW_COUNTER_WORDS * 4) as u64)
+                    .shader(shadow_cull_source(self.model_lods.is_some(), self.cluster_views), true), "shadow_cull"),
                 shadow_depth: {
                     let bgl = self.depth_pipeline.get_bind_group_layout(0);
                     let l = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("shadow-depth-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
@@ -7176,10 +7178,10 @@ impl LookGpu {
     }
 
     pub fn new(device: &wgpu::Device, init: LookInit) -> Self {
-        Self::new_with_views(device, init, None, Ok(None))
+        Self::new_with_views(device, init, None, SourceCapture::default(), Ok(None))
     }
 
-    pub(crate) fn new_with_views(device: &wgpu::Device, init: LookInit, views: Option<&wgpu::Buffer>,
+    pub(crate) fn new_with_views(device: &wgpu::Device, init: LookInit, views: Option<&wgpu::Buffer>, capture: SourceCapture,
         receivers: std::result::Result<Option<wgpu::Buffer>, &'static str>) -> Self {
         let (lamp_receivers, lamp_receivers_unavailable) = match receivers {
             Ok(buffer) => (buffer, None), Err(reason) => (None, Some(reason)),
@@ -7199,7 +7201,7 @@ impl LookGpu {
         let shadow_draws = buffer("shadow-draws", draws_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST); // COPY_DST: the count emulation and the bounded draws zero it
         let shadow_counters = buffer(
             "shadow-counters",
-            (SHADOW_COUNTER_WORDS * 4) as u64,
+            capture.bytes(true),
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
         );
         let shadow_lists = init.counts.as_ref().filter(|_| init.compact && !init.bounded).map(|c| {
@@ -7409,7 +7411,7 @@ impl LookGpu {
         // Shadow cull.
         let cull_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("look_shadow_cull.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(shadow_cull_source(false, views.is_some()).into()),
+            source: wgpu::ShaderSource::Wgsl(capture.shader(shadow_cull_source(false, views.is_some()), true).into()),
         });
         let mut cull_layout_entries = vec![entry(0, cs, ubuf), entry(1, cs, sbuf(true)), entry(2, cs, sbuf(true)), entry(3, cs, sbuf(false)), entry(4, cs, sbuf(false))];
         let mut cull_entries = vec![
@@ -7494,7 +7496,7 @@ impl LookGpu {
         let meter = scene_meter::SceneMeter::new(device);
         let compiled = shader_features();
         let taau_depth_buf = (compiled.taau || compiled.drs || compiled.ssaa).then(|| buffer("taau-depth-upsample-u", 16, uni));
-        let bytes = meter.bytes + shadow_bytes + draws_bytes + (SHADOW_COUNTER_WORDS * 4) as u64 + look_buf.size() + cull_buf.size() + view_buf.size() + sky.bytes + stand_in_bytes + cam_lut.bytes + window_optics.size() + interior_volumes_buf.size() + lamp_receivers.as_ref().map_or(0, |b| b.size()) + canopy.as_ref().map_or(0, |_| crate::canopy::BYTES + 16) + taau_depth_buf.as_ref().map_or(0, |b| b.size()); // sky; + the lighting stand-ins; + the camera look's table; + interior volumes; + (`--canopy-light`) the crowns' map
+        let bytes = meter.bytes + shadow_bytes + draws_bytes + shadow_counters.size() + look_buf.size() + cull_buf.size() + view_buf.size() + sky.bytes + stand_in_bytes + cam_lut.bytes + window_optics.size() + interior_volumes_buf.size() + lamp_receivers.as_ref().map_or(0, |b| b.size()) + canopy.as_ref().map_or(0, |_| crate::canopy::BYTES + 16) + taau_depth_buf.as_ref().map_or(0, |b| b.size()); // sky; + the lighting stand-ins; + the camera look's table; + interior volumes; + (`--canopy-light`) the crowns' map
         Self {
             guard_move: std::sync::atomic::AtomicU32::new(SHADOW_GUARD_MOVE_M.to_bits()),
             sky, // sky
@@ -9954,7 +9956,9 @@ impl LookGpu {
     pub(crate) fn encode_shadow_cull(&self, enc: &mut wgpu::CommandEncoder, active: bool, refreshed: u32, ts: Option<(&wgpu::QuerySet, u32)>) {
         if active && crate::lab::toggle_bool("shadow_counts_rest", true) {
             for (offset, size) in cleared_shadow_counters(refreshed) {
-                enc.clear_buffer(&self.shadow_counters, offset, Some(size));
+                // Include the optional clip samples in the existing suffix clear.
+                let end = offset + size == (SHADOW_COUNTER_WORDS * 4) as u64;
+                enc.clear_buffer(&self.shadow_counters, offset, (!end).then_some(size));
             }
         } else {
             enc.clear_buffer(&self.shadow_counters, 0, None);
