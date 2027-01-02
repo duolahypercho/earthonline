@@ -1630,7 +1630,7 @@ mod tests {
         outside: u32,
     }
 
-    pub(super) fn receiver_layout(src: &str) -> (usize, impl Fn(&str) -> usize) {
+    pub(super) fn receiver_layout(src: &str) -> (usize, impl Fn(&str) -> usize + use<>) {
         let module = naga::front::wgsl::parse_str(src).unwrap();
         let (fields, bytes) = module.types.iter().find_map(|(_, ty)| {
             if ty.name.as_deref() == Some("Look")
