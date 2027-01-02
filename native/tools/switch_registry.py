@@ -688,11 +688,17 @@ def module_reads(texts: dict, list_defs: dict) -> set[tuple[str, str]]:
             readers = [fn for fn in fns[rel] if fn["name"] != "accepts" and chooses(bodies[id(fn)], name)]
             for helper in fns[rel]:
                 body = bodies[id(helper)]
-                param = re.search(r"\b(\w+)\s*:\s*&\s*\[\s*&str\s*;\s*2\s*\]\s*\)", body)
-                if not param or not chooses(body, param.group(1)):
+                param = re.search(r"\b(\w+)\s*:\s*(&?)\s*\[\s*&str\s*;\s*2\s*\]\s*,?\s*\)",
+                                  body.partition("{")[0])
+                if helper["name"] == "accepts" or not param or not chooses(body, param.group(1)):
                     continue
-                call = re.compile(rf"\b{re.escape(helper['name'])}\([^;]*?,\s*&{name}\s*\)")
-                readers.extend(fn for fn in fns[rel] if fn["name"] != "accepts" and call.search(bodies[id(fn)]))
+                # Rust accepts the pair by value or by reference. Match the
+                # corresponding final argument inside this local call only.
+                call = re.compile(rf"(?<![.:\w])(?:self::)?{re.escape(helper['name'])}\s*\(")
+                arg = re.compile(rf",\s*{param.group(2)}\s*{re.escape(name)}\s*,?\s*$")
+                readers.extend(fn for fn in fns[rel] if fn["name"] != "accepts" and any(
+                    arg.search(_call_args(bodies[id(fn)], m.end() - 1))
+                    for m in call.finditer(bodies[id(fn)])))
             if readers and reaches_out(rel, readers):
                 read.add((rel, name))
             continue

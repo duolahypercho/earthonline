@@ -518,6 +518,42 @@ pub fn active(args: &[String]) -> bool {
             self.assertEqual(status(text, "")["qa-slats"], (None, ["accepted_unread"]))
             self.assertEqual(status(text.replace("a == pair[0]", "true"))["qa-cover"], (None, ["accepted_unread"]))
 
+    def test_device_permission_is_consumed_by_the_renderers_value_pair_reader(self):
+        renderer = ROOT / "native/eo-render/src"
+        sites = registry.scan([renderer / "rt_scene/query_device.rs", renderer / "lib.rs"])
+        for name in ("--software-rays-only", "--no-software-rays-only"):
+            self.assertIn("module", [site.get("via") for site in sites[name]])
+
+    def test_value_pair_reader_only_counts_its_actual_argument(self):
+        text = """
+pub const ACTIVE: [&str; 2] = ["--qa-active", "--no-qa-active"];
+pub const SPARE: [&str; 2] = ["--qa-spare", "--no-qa-spare"];
+fn selected(raw: &[String], pair: [&str; 2]) -> bool {
+    raw.iter().rev()
+        .find(|arg| pair.contains(&arg.as_str()))
+        .is_some_and(|arg| *arg == pair[0])
+}
+pub fn active() -> bool {
+    selected(crate::args(), ACTIVE) || accepts(crate::args(), SPARE)
+}
+pub fn accepts(raw: &[String], pair: [&str; 2]) -> bool {
+    selected(raw, SPARE)
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            def status(source, caller="fn start() { quiet::active(); }"):
+                return self._status(self._files(d, {"quiet.rs": source, "main.rs": caller}))
+            result = status(text)
+            self.assertEqual(result["qa-active"], ("module", []))
+            self.assertEqual(result["qa-spare"], (None, ["accepted_unread"]))
+            for source, caller in [
+                (text, ""),
+                (text.replace("*arg == pair[0]", "true"), "fn start() { quiet::active(); }"),
+                (text.replace("selected(crate::args(), ACTIVE)", "other::selected(crate::args(), ACTIVE)"),
+                 "fn start() { quiet::active(); }"),
+            ]:
+                self.assertEqual(status(source, caller)["qa-active"], (None, ["accepted_unread"]))
+
     def test_grouped_pairs_require_a_live_reader_and_an_actual_choice(self):
         definition = 'pub const QA_SWITCHES: [&str; 2] =\n    ["--qa-on", "--no-qa-on"];'
         parser = """
