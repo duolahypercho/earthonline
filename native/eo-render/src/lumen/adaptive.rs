@@ -376,7 +376,7 @@ impl Adaptive {
         if !seen.pending.swap(true, Ordering::AcqRel) {
             enc.copy_buffer_to_buffer(&t.first, 0, &t.readback, 0, 4);
             enc.copy_buffer_to_buffer(&t.counts, 0, &t.readback, 4, 4);
-            let (buffer, seen) = (t.readback.clone(), self.seen.clone());
+            let (buffer, seen) = (t.readback.clone(), seen.clone());
             enc.map_buffer_on_submit(&t.readback, wgpu::MapMode::Read, .., move |result| {
                 if result.is_ok() {
                     if let Ok(bytes) = buffer.slice(..).get_mapped_range() {
