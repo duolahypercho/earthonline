@@ -10,7 +10,8 @@ const SUMS: usize = 4 + 4 * 10 + 2;
 const SCALE: f64 = (1u32 << 24) as f64;
 const INPUT: usize = SUMS + 4 * 2;
 pub(crate) const SAMPLES: usize = INPUT + 65;
-pub(crate) const BYTES: u64 = (SAMPLES + 32 * 11) as u64 * 4;
+const SURFACES: usize = SAMPLES + 32 * 11;
+pub(crate) const BYTES: u64 = (SURFACES + 32 * 6) as u64 * 4;
 
 // K carries traced direct sun. These secondary receivers shade the sun
 // forward, leaving K zero. The only shading read clamps K.a to [0,1] and
@@ -141,8 +142,13 @@ fn probe_values(words: &[u32], size: [u32; 2]) -> Result<Vec<Value>> {
             (1, 1 | 2) => anyhow::bail!("DI composite sample tag without K"),
             _ => ["opaque","props","vehicles","people"][class],
         };
+        let surface = &words[SURFACES + 6*i..][..6];
+        let depth = f32::from_bits(surface[0]);
+        let response = [2,3,4,5].map(|k| f32::from_bits(surface[k]));
+        ensure!((0.0..=1.0).contains(&depth) && surface[1] < 1<<30
+            && response.iter().all(|v| v.is_finite()), "invalid DI receiver surface");
         probes.push(json!({"full_xy":xy, "state":state,
-            "class":owner,
+            "class":owner, "depth":depth, "normal_rgb10":surface[1], "response":response,
             "contribution_rgb":rgb, "upsampled_rgb":incoming, "response_gain":gain}));
     }
     Ok(probes)
@@ -275,10 +281,14 @@ mod tests {
         for (i, value) in [1f32, 1., 3., 4., 2., 3., 0.25, 0.5, 1.].iter().enumerate() {
             words[SAMPLES + i + 2] = value.to_bits();
         }
+        words[SURFACES..][..6].copy_from_slice(&[0.5f32.to_bits(),77,1f32.to_bits(),0,0,0]);
         let read = |data: &[u32]| probe_values(data, [1920,1080]);
         let samples = read(&words).unwrap();
         assert_eq!(samples[0]["full_xy"], json!([480,810]));
         assert_eq!(samples[0]["class"], "vehicles");
+        assert_eq!(samples[0]["depth"], 0.5);
+        assert_eq!(samples[0]["normal_rgb10"], 77);
+        assert_eq!(samples[0]["response"], json!([1.,0.,0.,0.]));
         assert_eq!(samples[0]["state"], "accepted_lit");
         assert_eq!(samples[0]["contribution_rgb"], json!([1.,1.,3.]));
         assert_eq!(samples[1]["state"], "no_composite_sample");
@@ -287,7 +297,7 @@ mod tests {
         assert!(read(&untagged).is_err());
         untagged[SAMPLES] = 5;
         assert_eq!(read(&untagged).unwrap()[0]["class"], "unclassified_opaque");
-        for (i, bad) in [(INPUT,33), (SAMPLES,9), (SAMPLES+1,0), (SAMPLES+3,f32::NAN.to_bits())] {
+        for (i, bad) in [(INPUT,33), (SAMPLES,9), (SAMPLES+1,0), (SAMPLES+3,f32::NAN.to_bits()), (SURFACES, f32::NAN.to_bits())] {
             let mut stale = words;
             stale[i] = bad;
             assert!(read(&stale).is_err());
@@ -436,6 +446,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         var add = sun_unshad * vis_csm;
         let debug_view = false;
         let vd = 1.;
+        let d = 0.5;
         let n_up = vec3f(0., 0., 1.);
         var any_term = false;
         {di}
@@ -452,6 +463,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     // di:proof rc_add_light(0u, vec3f(512.));
     // di:proof results[9].w = f32(atomicLoad(&rc_counts.invalid_sum));
     // di:proof results[11] = vec4f(f32(atomicLoad(&rc_counts.samples[0])), f32(atomicLoad(&rc_counts.samples[1])), bitcast<f32>(atomicLoad(&rc_counts.samples[4])), bitcast<f32>(atomicLoad(&rc_counts.samples[7])));
+    // di:proof results[15] = vec4f(bitcast<f32>(atomicLoad(&rc_counts.surfaces[0])), f32(atomicLoad(&rc_counts.surfaces[1]) >> 20u), bitcast<f32>(atomicLoad(&rc_counts.surfaces[2])), bitcast<f32>(atomicLoad(&rc_counts.surfaces[5])));
     // di:proof results[13] = vec4f(bitcast<f32>(atomicLoad(&rc_counts.samples[10])), f32(atomicLoad(&rc_counts.samples[11])), f32(atomicLoad(&rc_counts.samples[12])), f32(atomicLoad(&rc_counts.samples[22])));
 }}
 "#,
@@ -511,5 +523,6 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         assert_eq!(&marked[4][5..], &[3., 0., 1.], "carry and overflow flag");
         assert_eq!(&marked[5][4..], &[25., 2., 1.5, 3.], "vehicle addend and upsampled blue");
         assert_eq!(&marked[6][4..], &[0.5, 23., 6., 0.], "vehicle response, rejected tap and excluded glass");
+        assert_eq!(&marked[7][4..], &[0.5, 1023., 0.5, 1.], "depth, normal Z and response of that vehicle");
     }
 }
