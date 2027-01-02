@@ -64,7 +64,12 @@ fn nanite_begin_kit(point: vec2f) {
         nanite_stamp = index;
         nanite_other_base = start;
         let old = atomicOr(&nanite_feedback[index], 128u);
-        atomicAdd(&nanite_feedback[start + select(1u, 3u, (old & 128u) != 0u)], 1u);
+        let previous = atomicAdd(&nanite_feedback[start + select(1u, 3u, (old & 128u) != 0u)], 1u);
+        // A real non-kit entry also proves the shared material audit ran.
+        // A frame where all kit stamps lose depth has measured zero calls.
+        if (previous == 0u && (old & 128u) == 0u) {
+            atomicStore(&nanite_feedback[0], 1u);
+        }
         return;
     }
     atomicStore(&nanite_feedback[0], 1u);

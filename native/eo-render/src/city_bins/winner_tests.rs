@@ -256,52 +256,73 @@ fn nanite_binned_material_stamps_only_the_matching_source_face_gpu() {
         515,
         257,
     ]);
-    let audit = storage(&words);
-    let camera = bind(
-        3,
-        &[
-            hits.as_entire_binding(),
-            owners.as_entire_binding(),
-            audit.as_entire_binding(),
-        ],
-    );
-    let stage = d.create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: 256 + audit.size(),
-        usage: Usage::COPY_DST | Usage::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let output = target.create_view(&Default::default());
-    let mut enc = d.create_command_encoder(&Default::default());
-    {
-        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &output,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
+    let draw = |x: u32, width: u32| {
+        let audit = storage(&words);
+        let camera = bind(
+            3,
+            &[
+                hits.as_entire_binding(),
+                owners.as_entire_binding(),
+                audit.as_entire_binding(),
+            ],
+        );
+        let stage = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256 + audit.size(),
+            usage: Usage::COPY_DST | Usage::MAP_READ,
+            mapped_at_creation: false,
         });
-        pass.set_pipeline(&pipe);
-        pass.set_bind_group(2, &bins, &[]);
-        pass.set_bind_group(3, &camera, &[]);
-        pass.draw(0..9, 0..1);
+        let output = target.create_view(&Default::default());
+        let mut enc = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &output,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(2, &bins, &[]);
+            pass.set_bind_group(3, &camera, &[]);
+            pass.set_scissor_rect(x, 0, width, 1);
+            pass.draw(0..9, 0..1);
+        }
+        enc.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &stage,
+                layout: wgpu::TexelCopyBufferLayout::default(),
+            },
+            size,
+        );
+        enc.copy_buffer_to_buffer(&audit, 0, &stage, 256, audit.size());
+        ctx.queue.submit([enc.finish()]);
+        crate::read_mapped(&ctx, &stage).unwrap()
+    };
+    // Draw the same lists with only the stale face or the ordinary object
+    // exposed. Neither proves a camera material audit, even with kit stamps.
+    for x in [1, 3] {
+        let bytes = draw(x, 1);
+        let result = bytemuck::cast_slice::<u8, u32>(&bytes[256..]);
+        assert_eq!(result[0], 0, "unmeasured at pixel {x}");
     }
-    enc.copy_texture_to_buffer(
-        target.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &stage,
-            layout: wgpu::TexelCopyBufferLayout::default(),
-        },
-        size,
-    );
-    enc.copy_buffer_to_buffer(&audit, 0, &stage, 256, audit.size());
-    ctx.queue.submit([enc.finish()]);
-    let bytes = crate::read_mapped(&ctx, &stage).unwrap();
+    // Both the retained and the tiny owner establish measured zero kit
+    // calls. No stale entries or returns can carry over between draws.
+    for (x, offset) in [(4, 0), (5, 8)] {
+        let bytes = draw(x, 1);
+        let result = bytemuck::cast_slice::<u8, u32>(&bytes[256..]);
+        assert_eq!(result[0], 1, "active audit at pixel {x}");
+        assert_eq!(&result[6..9], &[0, 0, 0]);
+        let start = 16 + N + offset;
+        assert_eq!(&result[start + 1..start + 5], &[1, 1, 0, 0]);
+    }
+    let bytes = draw(0, N as u32);
     let red = 0xff00_00ffu32;
     assert_eq!(
         bytemuck::cast_slice::<u8, u32>(&bytes[..N * 4]),
