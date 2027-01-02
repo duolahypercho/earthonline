@@ -25,14 +25,52 @@ fn eligible(hit: vec3u) -> bool {
         original[i + 4u] == hit.x && retained[h + 4u] == hit.x;
 }
 
-@compute @workgroup_size(8, 8)
-fn compare(@builtin(global_invocation_id) id: vec3u) {
-    compare_pixel(id, false, vec2u(0u));
+// The raw bin ID names (object + 1, compacted triangle). Only a routed
+// object has a first word and a translation to a visibility key.
+struct BinMapping {
+    face: vec2u,
+    first: u32,
+    key: u32,
+    bounds: vec2u,
 }
 
-// bin = (object + 1, visibility key) from the actual opaque face selection.
-// Zero means this pixel does not belong to a routed camera face.
-fn compare_pixel(id: vec3u, binned: bool, bin: vec2u) {
+// Keep the first failing invocation separate from the hardware replay
+// witness. The existing invalid count elects one writer even across tiles.
+fn invalid_bin(id: vec3u, bin: BinMapping, reason: u32) {
+    if (atomicAdd(&result[73], 1u) != 0u) { return; }
+    let at = id.y * textureDimensions(ids).x + id.x;
+    let live = actual[at];
+    let full = reference[at];
+    let coord = vec2i(id.xy);
+    let exported = textureLoad(ids, coord, 0).xy;
+    atomicStore(&result[108], reason);
+    atomicStore(&result[109], at);
+    atomicStore(&result[110], bin.face.x);
+    atomicStore(&result[111], bin.face.y);
+    atomicStore(&result[112], bin.first);
+    atomicStore(&result[113], bin.bounds.x);
+    atomicStore(&result[114], bin.bounds.y);
+    atomicStore(&result[115], bin.key);
+    atomicStore(&result[116], live.x);
+    atomicStore(&result[117], live.y);
+    atomicStore(&result[118], full.x);
+    atomicStore(&result[119], full.y);
+    atomicStore(&result[120], bitcast<u32>(textureLoad(city, coord, 0)));
+    atomicStore(&result[121], exported.x);
+    atomicStore(&result[122], exported.y);
+    if (16u + at < arrayLength(&stamps)) { atomicStore(&result[123], stamps[16u + at]); }
+    let slot = nanite_unpack_visibility(vec2u(bin.key, 0u)).x;
+    var record = vec4u(0xffffffffu);
+    if (slot < arrayLength(&records)) { record = records[slot]; }
+    for (var i = 0u; i < 4u; i++) { atomicStore(&result[124u + i], record[i]); }
+}
+
+@compute @workgroup_size(8, 8)
+fn compare(@builtin(global_invocation_id) id: vec3u) {
+    compare_pixel(id, false, BinMapping());
+}
+
+fn compare_pixel(id: vec3u, binned: bool, bin: BinMapping) {
     let extent = textureDimensions(ids);
     if (any(id.xy >= extent)) { return; }
     let at = id.y * extent.x + id.x;
@@ -59,7 +97,7 @@ fn compare_pixel(id: vec3u, binned: bool, bin: vec2u) {
     let b = reference[at];
     let have = a.x != 0u;
     let want = b.x != 0u;
-    if (extended && bin.x != 0u && !have) { atomicAdd(&result[73], 1u); }
+    if (extended && bin.face.x != 0u && !have) { invalid_bin(id, bin, 2u); }
     if (!have && !want) { return; }
 
     let live = nanite_unpack_visibility(a);
@@ -122,8 +160,13 @@ fn compare_pixel(id: vec3u, binned: bool, bin: vec2u) {
         // selected face later, just as a moving receiver's depth can.
         let mask = (records[live.x].w & 0x80000000u) != 0u;
         if (mask) { atomicAdd(&result[94], 1u); }
-        let owned = bin.x == expected.x + 1u && bin.y == a.x;
-        if (bin.x != 0u && !owned) { atomicAdd(&result[73], 1u); }
+        let same_object = bin.face.x == expected.x + 1u;
+        let same_key = bin.key == a.x;
+        let owned = same_object && same_key;
+        if (bin.face.x != 0u && !owned) {
+            let reason = select(select(5u, 3u, same_key), 4u, same_object);
+            invalid_bin(id, bin, reason);
+        }
         if (owned) {
             if (mask) { atomicAdd(&result[95], 1u); }
             if (stamp == 0u) { atomicAdd(&result[74], 1u); }
@@ -192,22 +235,23 @@ fn compare_bins(@builtin(global_invocation_id) id: vec3u) {
     if (any(textureDimensions(bin_ids) != extent) || count <= suffix + 2u ||
         owners[1] != extent.x || owners[0] == 0u || owners[0] > count - suffix - 2u ||
         owners[count - 1u] != 0x80000001u) {
-        compare_pixel(id, false, vec2u(0u));
+        compare_pixel(id, false, BinMapping());
         return;
     }
     // Join the same two addresses as bin_owns and nanite_owns_fragment.
     // An ordinary object has a zero pointer even when it wins a depth tie.
     let face = textureLoad(bin_ids, vec2i(id.xy), 0).xy;
-    var bin = vec2u(0u);
+    var bin: BinMapping;
     // Non-streamed scenes can have ordinary objects above the last routed row.
     if (face.x != 0u && face.x <= owners[0]) {
         let first = owners[1u + face.x];
         if (first != 0u) {
             let end = count - suffix;
-            if (first < 2u + owners[0] || first >= end || face.y >= end - first) {
-                atomicAdd(&result[73], 1u);
+            let bounds = vec2u(2u + owners[0], end);
+            if (first < bounds.x || first >= end || face.y >= end - first) {
+                invalid_bin(id, BinMapping(face, first, 0u, bounds), 1u);
             } else {
-                bin = vec2u(face.x, owners[first + face.y]);
+                bin = BinMapping(face, first, owners[first + face.y], bounds);
             }
         }
     }

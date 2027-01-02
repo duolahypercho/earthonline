@@ -94,6 +94,45 @@ pub(super) struct Feedback {
     pub(super) winners: Option<[u32; super::raster::shading::comparison::WORDS]>,
 }
 
+// One invalid mapping elected by the GPU, independent of any disagreement
+// with the full hardware replay. The depth delta compares raw nonnegative
+// reversed-depth words. It cannot identify a late occluder or a depth tie.
+fn invalid_bin_witness(w: &[u32], size: u32) -> Option<Value> {
+    if w[73] == 0 || w[109] >= size || w[110] == 0 {
+        return None;
+    }
+    let reason = match w[108] {
+        1 => "face_address_out_of_range",
+        2 => "missing_live_visibility",
+        3 => "object_mismatch",
+        4 => "key_mismatch",
+        5 => "object_and_key_mismatch",
+        _ => return None,
+    };
+    let key = (w[108] != 1).then_some(w[115]);
+    let live = w[116] != 0;
+    let depth = live.then(|| match w[120].cmp(&w[117]) {
+        std::cmp::Ordering::Equal => "equal",
+        std::cmp::Ordering::Greater => "nearer",
+        std::cmp::Ordering::Less => "behind",
+    });
+    Some(json!({
+        "reason":reason, "xy":[w[109]%w[0], w[109]/w[0]],
+        "bin_object":w[110]-1, "compact_triangle":w[111],
+        "first_word":w[112], "face_words_start":w[113], "face_words_end_exclusive":w[114],
+        "bin_key":key, "bin_record":(key.is_some() && w[124] != u32::MAX).then(|| json!({
+            "object":w[124], "material":w[125], "cluster":w[126],
+            "first_triangle":w[127] & 0x7fff_ffff, "hardware_only":w[127] >> 31 != 0,
+        })),
+        "live_key":w[116], "live_depth_bits":w[117],
+        "reference_key":w[118], "reference_depth_bits":w[119],
+        "city_depth_bits":w[120], "city_relative_to_live":depth,
+        "city_minus_live_depth_bits":live.then(|| i64::from(w[120])-i64::from(w[117])),
+        "live_object":live.then_some(w[121]), "live_material":live.then_some(w[122]),
+        "stamp":w[123],
+    }))
+}
+
 // Never infer equality from missing readback, an overflowed list, or an
 // empty viewport. Show an exact pixel witness even when all RGB is equal.
 fn comparison(words: Option<[u32; super::raster::shading::comparison::WORDS]>) -> Option<Value> {
@@ -117,7 +156,8 @@ fn comparison(words: Option<[u32; super::raster::shading::comparison::WORDS]>) -
         let group = |i: usize| json!({"selected":depth(i),"returned":depth(i+3)});
         json!({
             "kit":group(76), "retained_hardware":group(82), "tiny":group(88),
-            "invalid":w[73], "unstamped":w[74], "unowned_entries":w[75],
+            "invalid":w[73], "invalid_witness":invalid_bin_witness(&w, size),
+            "unstamped":w[74], "unowned_entries":w[75],
             "masked":w[94], "masked_selected":w[95],
             "scope":"Current opaque bin face IDs joined to original material returns. Depth includes later city receivers. Cutouts are excluded. No final RGB claim."
         })
@@ -485,6 +525,47 @@ mod tests {
             packed: true,
             pages: None,
         }
+    }
+
+    #[test]
+    fn nanite_winner_comparison_invalid_bin_reports_exact_depth_only_for_live_hits() {
+        let mut w = [0; super::super::raster::shading::comparison::WORDS];
+        w[..2].copy_from_slice(&[16, 8]);
+        w[64] = 1;
+        w[72] = 1;
+        let z = 0.5f32.to_bits();
+        w[108..128].copy_from_slice(&[
+            5, 31, 7, 2, 12, 9, 15, 259, 512, z, 512, z, z + 1, 5, 73, 512, 6, 74, 28, 128,
+        ]);
+        assert!(comparison(Some(w)).unwrap()["bin_owners"]["invalid_witness"].is_null());
+        w[73] = 1;
+        for (city, label, delta) in [(z, "equal", 0), (z+1, "nearer", 1), (z-1, "behind", -1)] {
+            w[120] = city;
+            let proof = comparison(Some(w)).unwrap();
+            assert!(proof["witness"].is_null());
+            let b = &proof["bin_owners"]["invalid_witness"];
+            assert_eq!(b["reason"], "object_and_key_mismatch");
+            assert_eq!(b["xy"], json!([15, 1]));
+            assert_eq!(b["bin_object"], 6);
+            assert_eq!(b["bin_record"]["cluster"], 28);
+            assert_eq!(b["live_object"], 5);
+            assert_eq!(b["city_relative_to_live"], label);
+            assert_eq!(b["city_minus_live_depth_bits"], delta);
+        }
+        w[108] = 2;
+        w[116] = 0;
+        let proof = comparison(Some(w)).unwrap();
+        let miss = &proof["bin_owners"]["invalid_witness"];
+        assert!(miss["live_object"].is_null());
+        assert!(miss["city_relative_to_live"].is_null());
+        assert!(miss["city_minus_live_depth_bits"].is_null());
+        w[108] = 1;
+        let proof = comparison(Some(w)).unwrap();
+        let range = &proof["bin_owners"]["invalid_witness"];
+        assert!(range["bin_key"].is_null());
+        assert!(range["bin_record"].is_null());
+        w[109] = 128;
+        assert!(comparison(Some(w)).unwrap()["bin_owners"]["invalid_witness"].is_null());
     }
 
     #[test]
