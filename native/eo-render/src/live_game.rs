@@ -202,6 +202,31 @@ fn vt_special_writer_only_recovers_an_isolated_metal_interruption() {
 #[derive(Clone, Copy, PartialEq)]
 enum Variant { Original, NoWrite, Feedback, BatchedFeedback }
 
+impl Variant {
+    fn fragment_source(self, src: String, class: u32, owned: bool, visible: bool) -> String {
+        use crate::cluster_draw::raster::ownership;
+        use crate::virtual_texture::specialization;
+        // Both opaque lists shade Nanite winners. Masked faces and VT
+        // replays keep the ownership guard without material return credit.
+        let src = if !owned {
+            src
+        } else if self == Self::Original && !visible && matches!(class, look::CITY_GENERAL | look::CITY_LANDMARK) {
+            ownership::camera_source(src)
+        } else {
+            ownership::class_source(src, class)
+        };
+        match self {
+            Self::Original => src,
+            Self::NoWrite => specialization::no_feedback(src),
+            Self::Feedback => specialization::feedback_only(src),
+            Self::BatchedFeedback => specialization::batch::writer(src),
+        }
+    }
+}
+
+#[cfg(test)]
+mod landmark_shade;
+
 impl CityRecipe {
     /// The same city with its page counts made in the shaders (`requests`).
     pub(crate) fn counting(&self) -> Self {
@@ -422,20 +447,7 @@ impl CityRecipe {
         let visibility = self.visibility_layout.as_ref()
             .filter(|_| owns_camera_faces(class, self.features.park_aaa));
         let layout = visibility.unwrap_or(&self.layout);
-        let csrc = if visibility.is_some() {
-            use crate::cluster_draw::raster::ownership;
-            if class == look::CITY_GENERAL && !probe && !visible {
-                ownership::camera_source(csrc)
-            } else {
-                ownership::class_source(csrc, class)
-            }
-        } else { csrc };
-        let csrc = match variant {
-            Variant::Original => csrc,
-            Variant::NoWrite => crate::virtual_texture::specialization::no_feedback(csrc),
-            Variant::Feedback => crate::virtual_texture::specialization::feedback_only(csrc),
-            Variant::BatchedFeedback => crate::virtual_texture::specialization::batch::writer(csrc),
-        };
+        let csrc = variant.fragment_source(csrc, class, visibility.is_some(), visible);
         // The two VT specializations only apply to the G-buffer path.
         let module = (!probe).then(|| crate::pipeline_threads::module(d, Some(label), &csrc));
         let pipe = module.as_ref().map(|m| self.pipeline(d, layout, m, label, false, false));
