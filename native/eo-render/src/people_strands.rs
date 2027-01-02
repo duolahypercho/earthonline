@@ -880,11 +880,15 @@ impl PeopleStrandsGpu {
         let fringe_pipe = make_draw_pipe("hero-strands-fringe", &draw_mod, "strand_fringe_fs", Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::CompareFunction::GreaterEqual, false, false, false);
         let core_ids_pipe = debug_ids.then(|| make_draw_pipe("hero-strands-core-ids", &draw_mod, "strand_core_fs_ids", None, true, wgpu::CompareFunction::Greater, true, false, false));
         let fringe_ids_pipe = debug_ids.then(|| make_draw_pipe("hero-strands-fringe-ids", &draw_mod, "strand_fringe_fs_ids", Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::CompareFunction::GreaterEqual, true, false, false));
-        let measured = |label: &str, ordered| make_draw_pipe(label, &draw_mod, "strand_fringe_fs", Some(wgpu::BlendState::ALPHA_BLENDING),
-            false, wgpu::CompareFunction::GreaterEqual, false, true, ordered);
-        let resolved_pipe = measured_scalp.then(|| measured("hero-strands-resolved", false));
+        let resolved_pipe = measured_scalp.then(|| make_draw_pipe(
+            "hero-strands-resolved", &draw_mod, "strand_fringe_fs", Some(wgpu::BlendState::ALPHA_BLENDING),
+            false, wgpu::CompareFunction::GreaterEqual, false, true, false));
         let ordered = (measured_scalp && features.strand_depth_order).then(|| {
-            let pipe = measured("hero-strands-ordered", true);
+            // List overflow uses this same ordered pipeline. The fragment
+            // pays coverage once and COLOR writes preserve focus distance.
+            let pipe = make_draw_pipe(
+                "hero-strands-ordered", &draw_mod, "strand_ordered_fs", Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                false, wgpu::CompareFunction::GreaterEqual, false, true, true);
             (order::Order::new(d, &live_verts_buf), pipe)
         });
         let stacks = (ordered.is_some() && stacks::switch()).then(|| {
