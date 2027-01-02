@@ -295,6 +295,9 @@ pub struct RtDynamicLightsExtractor {
     ranked_len: usize,
     emitters: [RtDynamicLight; MAX_RT_DYNAMIC_LIGHTS],
     emitter_len: usize,
+    // merge_dyn preserves this prefix. Never infer a vehicle identity from
+    // a slot in the atomically appended remainder of the frame list.
+    observed_owners: Option<Box<[Option<u64>; MAX_RT_DYNAMIC_LIGHTS]>>,
 }
 
 impl Default for RtDynamicLightsExtractor {
@@ -319,6 +322,8 @@ impl RtDynamicLightsExtractor {
             ranked_len: 0,
             emitters: [RtDynamicLight::default(); MAX_RT_DYNAMIC_LIGHTS],
             emitter_len: 0,
+            observed_owners: crate::rt_scene::lumen_evidence::enabled()
+                .then(|| Box::new([None; MAX_RT_DYNAMIC_LIGHTS])),
         }
     }
 
@@ -438,7 +443,7 @@ impl RtDynamicLightsExtractor {
                         size: if lenses.high { 1. } else { 0. },
                         pad: if lenses.head == 3 { HEAD_HALF_APART_M * sc } else { 0. },
                     };
-                    self.emitter_len += 1;
+                    self.finish_emitter(v.card_actor);
                 }
             }
 
@@ -464,12 +469,30 @@ impl RtDynamicLightsExtractor {
                         size: tail_lens,
                         pad: if lenses.tail == 3 { TAIL_HALF_APART_M * sc } else { 0. },
                     };
-                    self.emitter_len += 1;
+                    self.finish_emitter(v.card_actor);
                 }
             }
         }
 
         &self.emitters[..self.emitter_len]
+    }
+
+    fn finish_emitter(&mut self, actor: Option<crate::agents::CardActor>) {
+        if let Some(owners) = &mut self.observed_owners {
+            owners[self.emitter_len] = match actor {
+                Some(crate::agents::CardActor::Vehicle(id)) => Some(id),
+                _ => None,
+            };
+        }
+        self.emitter_len += 1;
+    }
+
+    pub(crate) fn observed_vehicle(&self, slot: usize, kind: u32, lens: [f32; 3]) -> Option<u64> {
+        let light = self.emitters().get(slot)?;
+        if light.kind != kind || light.pos != lens {
+            return None;
+        }
+        self.observed_owners.as_ref()?[slot]
     }
 
     pub fn emitters(&self) -> &[RtDynamicLight] {
@@ -778,6 +801,26 @@ mod tests {
             lamp_units_per_lux: eo_sky::night::lamp_units_per_lux() as f32,
             lights_on: true,
         }
+    }
+
+    #[test]
+    fn lumen_card_lamp_identity_tracks_the_current_emitted_prefix() {
+        use crate::agents::CardActor;
+        let mut ext = crate::rt_scene::lumen_evidence::with_test_observer(RtDynamicLightsExtractor::new);
+        let mut car = vehicle(0., 3., 0, 1, 42);
+        car.card_actor = Some(CardActor::Vehicle(345));
+        let head = ext.extract_for(Vec3::ZERO, &[car], night_ctx(), false)[0];
+        assert_eq!(ext.observed_vehicle(0, head.kind, head.pos), Some(345));
+        assert_eq!(ext.observed_vehicle(0, RT_TAILLIGHT_KIND, head.pos), None);
+        assert_eq!(ext.observed_vehicle(0, head.kind, car.pos), None);
+        car.card_actor = Some(CardActor::Vehicle(15));
+        let moved = ext.extract_for(Vec3::ZERO, &[car], night_ctx(), false)[0];
+        assert_eq!(ext.observed_vehicle(0, moved.kind, moved.pos), Some(15));
+        car.card_actor = None;
+        ext.extract_for(Vec3::ZERO, &[car], night_ctx(), false);
+        assert_eq!(ext.observed_vehicle(0, moved.kind, moved.pos), None);
+        ext.extract_for(Vec3::ZERO, &[], night_ctx(), false);
+        assert_eq!(ext.observed_vehicle(0, moved.kind, moved.pos), None);
     }
 
     #[test]

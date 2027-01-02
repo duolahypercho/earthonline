@@ -4,6 +4,8 @@
 mod mesh_cards;
 #[path = "scene_multiview.rs"]
 pub(crate) mod multiview;
+#[path = "scene_card_lamps.rs"]
+mod card_lamps;
 #[path = "scene_radio_sample.rs"]
 mod radio_sample;
 #[path = "scene_radiosity.rs"]
@@ -92,7 +94,7 @@ pub(crate) fn assert_corner_layout(source: &str, radio: bool) {
         panic!("card atlas must be a storage struct");
     };
     let tail = members.last().unwrap();
-    let start = BYTES + if radio { radiosity::EXTRA_BYTES } else { 0 };
+    let start = BYTES + if radio { radiosity::extra_bytes() } else { 0 };
     assert_eq!(u64::from(tail.offset), start);
     assert!(matches!(module.types[tail.ty].inner, naga::TypeInner::Array {
         size: naga::ArraySize::Dynamic, stride: 4, ..
@@ -632,7 +634,7 @@ impl SurfaceCache {
                     0
                 }
                 + if pipelines.radiosity.is_some() {
-                    radiosity::EXTRA_BYTES
+                    radiosity::extra_bytes()
                 } else {
                     0
                 },
@@ -1114,7 +1116,7 @@ impl SurfaceCache {
         "shared_pipelines":self.regional,
         "registered_sources":s.plans.values().filter(|p| !p.cards.is_empty()).count(),
         "radiosity":{"active":self.radiosity_active(),"frames":self.radiosity_active().then_some(s.frames),
-             "bytes":if self.radiosity_active(){radiosity::EXTRA_BYTES}else{0},"counts":null,
+             "bytes":if self.radiosity_active(){radiosity::extra_bytes()}else{0},"counts":null,
              "filter":self.radiosity_active().then(|| s.controls.report()),
              "temporal":{"available":self.radiosity_active() && self.pipelines.visibility && s.controls.strength()>0.,
                 "history_bytes":if self.radiosity_active(){radiosity::HISTORY_BYTES}else{0},
@@ -1272,6 +1274,9 @@ fn capture_source_with_sharing(share: bool) -> String {
             "rt_local_count[(*c).x + 1u + word] & rt_local_count[(*c).z + 1u + word]",
             "lc_tile_word((*c).x, (*c).z, word)",
         );
+    }
+    if radio && share && card_lamps::bytes() != 0 {
+        card_lamps::instrument(&mut src);
     }
     // Radiosity already evaluates direct light only once. For the two
     // sky endpoints on ordinary cards, share just the sky-independent

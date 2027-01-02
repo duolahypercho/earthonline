@@ -171,6 +171,22 @@ class DirectPair(unittest.TestCase):
         self.on, self.off = (Path(tmp.name) / name for name in ("shared", "point"))
         self.doc = capture(self.on, True)
         self.control = capture(self.off, True, shared=False)
+        self.reset_lamps()
+
+    @staticmethod
+    def tap(doc, n):
+        return doc["frames"][n]["lumen_evidence"]["surface_cache"]["radiosity"]["probes"]["samples"][0]
+
+    def reset_lamps(self, edit=None):
+        for folder, doc, route in ((self.on, self.doc, "shared"), (self.off, self.control, "point")):
+            for i in range(len(doc["frames"])):
+                tap = self.tap(doc, i)
+                tap["lamp_rays"] = [dict(role="key", kind=1, vehicle=66, route=route,
+                                         position_m=[5. + i, 3., 2.], clip=[3.+i, 1., 1., 2.],
+                                         end_m=4.+i, selected_rgb=[.5, .3, .1], visible=i != 1)]
+                if edit:
+                    edit(i, tap["lamp_rays"][0])
+            save(folder / "road.json", doc)
 
     def verify(self, *args, expected=1):
         with redirect_stdout(io.StringIO()) as output:
@@ -182,17 +198,79 @@ class DirectPair(unittest.TestCase):
         first = self.on.parent / "first"
         capture(first, False)
         self.assertNotIn("card_direct_pair", self.verify(self.on, "--against", first))
-        a = self.verify(self.on, "--against", self.off, expected=0)
-        b = self.verify(self.off, "--against", self.on, expected=0)
+        for folder, doc in ((self.on, self.doc), (self.off, self.control)):
+            for i in range(len(doc["frames"])):
+                del self.tap(doc, i)["lamp_rays"]
+            save(folder / "road.json", doc)
+        a = self.verify(self.on, "--against", self.off)
+        b = self.verify(self.off, "--against", self.on)
         summary = a["card_direct_pair"]
         self.assertEqual(summary, b["card_direct_pair"])
-        self.assertEqual(summary["state"], "measured")
+        self.assertEqual(summary["state"], "partial")
+        self.assertEqual(summary["gap_counts"]["missing_lamp_rays"], 3)
         self.assertEqual((summary["shared_reads"], summary["point_fallback_reads"], summary["reference_reads"]),
                          (3, 6, 9))
         self.assertEqual((summary["paired_samples"], summary["different_rgb"], summary["stale_words"]), (3, 0, 0))
         self.assertIsNone(summary["moving_light_visibility"])
         self.assertIsNone(summary["offscreen_light_visibility"])
         self.assertNotIn("multiview_pair", a)
+
+    def test_exact_shared_segments_match_the_current_point_cursor_in_either_order(self):
+        a = self.verify(self.on, "--against", self.off, expected=0)["card_direct_pair"]
+        b = self.verify(self.off, "--against", self.on, expected=0)["card_direct_pair"]
+        self.assertEqual(a, b)
+        self.assertEqual(a["state"], "measured")
+        self.assertEqual(a["moving_light_visibility"]["matched_moves"], 2)
+        self.assertEqual(a["offscreen_light_visibility"]["matched_rays"], 3)
+        self.assertEqual(a["offscreen_light_visibility"]["visible"], 2)
+        self.assertEqual(a["moving_light_visibility"]["example"]["before"]["vehicle"], 66)
+
+    def test_motion_requires_a_known_vehicle_and_kind_on_two_ticks(self):
+        for change in (lambda i, x: x.update(vehicle=27+i),
+                       lambda i, x: x.update(vehicle=None),
+                       lambda i, x: x.update(position_m=[5., 3., 2.]),
+                       lambda i, x: x.update(kind=7 if i else 1, vehicle=27 if i==2 else 66)):
+            self.reset_lamps(change)
+            report = self.verify(self.on, "--against", self.off)["card_direct_pair"]
+            self.assertIsNone(report["moving_light_visibility"])
+            self.assertGreater(report["offscreen_light_visibility"]["visible"], 0)
+
+    def test_in_view_or_fallback_or_untraced_never_establishes_outside_visibility(self):
+        for change in (lambda i, x: x.update(clip=[1., 2., 1., 2.]),
+                       lambda i, x: x.update(route="point"),
+                       lambda i, x: x.update(route="sequential"),
+                       lambda i, x: x.update(end_m=.005)):
+            self.reset_lamps(change)
+            report = self.verify(self.on, "--against", self.off)["card_direct_pair"]
+            self.assertIsNone(report["offscreen_light_visibility"])
+        self.reset_lamps(lambda i, x: x.update(visible=False))
+        report = self.verify(self.on, "--against", self.off)["card_direct_pair"]
+        self.assertEqual(report["offscreen_light_visibility"]["visible"], 0)
+        self.assertEqual(report["moving_light_visibility"]["visible_at_either_end"], 0)
+        self.reset_lamps(lambda i, x: x.update(clip=[0., 0., 1., -2.]))
+        self.verify(self.on, "--against", self.off, expected=0)
+
+    def test_missing_or_disagreeing_selected_arms_cannot_hide_behind_equal_direct_rgb(self):
+        for key, changes in (("lamp_selection", dict(role="residual")),
+                             ("lamp_visibility", dict(visible=True)),
+                             ("lamp_visibility", dict(vehicle=91)),
+                             ("lamp_visibility", dict(position_m=[1., 2., 3.])),
+                             ("lamp_visibility", dict(selected_rgb=[1., .1, .3])),
+                             ("lamp_route", dict(route="shared"))):
+            doc = deepcopy(self.control)
+            self.tap(doc, 1)["lamp_rays"][0].update(changes)
+            save(self.off / "road.json", doc)
+            report = self.verify(self.on, "--against", self.off)["card_direct_pair"]
+            self.assertEqual(report["gap_counts"][key], 1)
+
+    def test_conflicting_lenses_are_not_motion(self):
+        for folder, doc in ((self.on, self.doc), (self.off, self.control)):
+            for i in range(len(doc["frames"])):
+                rays = self.tap(doc, i)["lamp_rays"]
+                rays.append(dict(rays[0], role="fill", position_m=[4., 5., 6.]))
+            save(folder / "road.json", doc)
+        report = self.verify(self.on, "--against", self.off)["card_direct_pair"]
+        self.assertEqual(report["gap_counts"]["conflicting_lamp_positions"], 3)
 
     def test_each_draw_needs_shared_work_and_the_same_number_of_grid_requests(self):
         tile = self.doc["frames"][1]["lumen_evidence"]["surface_cache"]["counters"]["direct_lighting"]
@@ -251,7 +329,7 @@ class DirectPair(unittest.TestCase):
         for root, doc in ((self.on, self.doc), (self.off, self.control)):
             probes = doc["frames"][0]["lumen_evidence"]["surface_cache"]["radiosity"]["probes"]
             probes["rejected"].clear()
-            probes["samples"].append(dict(probe(), page=1, face=0, projection=None,
+            probes["samples"].append(dict(probe(), page=1, face=0, projection=None, lamp_rays=[],
                                            direct=[1., 1., int(root == self.on)]))
             save(root / "road.json", doc)
         result = self.verify(self.on, "--against", self.off)["card_direct_pair"]

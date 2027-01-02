@@ -105,7 +105,7 @@ impl SurfaceCache {
     pub(crate) fn shot_bytes(&self) -> u64 {
         self.sample_bytes()
             + if self.radiosity_active() {
-                radiosity::SAMPLE_BYTES
+                radiosity::sample_bytes()
             } else {
                 0
             }
@@ -118,18 +118,27 @@ impl SurfaceCache {
                 BYTES + radiosity::SAMPLE_AT,
                 out,
                 self.sample_bytes(),
-                radiosity::SAMPLE_BYTES,
+                radiosity::sample_bytes(),
             );
         }
     }
 
-    pub(crate) fn probe_report(&self, data: &[u8]) -> Result<Value> {
+    pub(crate) fn probe_report(
+        &self,
+        data: &[u8],
+        emitters: &crate::rt_dynamic_lights::RtDynamicLightsExtractor,
+    ) -> Result<Value> {
         ensure!(
-            self.radiosity_active() && data.len() == radiosity::SAMPLE_BYTES as usize,
+            self.radiosity_active() && data.len() == radiosity::sample_bytes() as usize,
             "Incomplete card probes"
         );
         let state = self.state.lock().unwrap();
-        probe_rows(&state, self.atlas, data)
+        let (probes, lamps) = data.split_at(radiosity::SAMPLE_BYTES as usize);
+        let mut report = probe_rows(&state, self.atlas, probes)?;
+        if !lamps.is_empty() {
+            super::card_lamps::attach(&mut report, probes, lamps, emitters)?;
+        }
+        Ok(report)
     }
 }
 

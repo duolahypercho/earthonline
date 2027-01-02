@@ -154,6 +154,79 @@ def multiview_frame(a, b, enabled):
     return dict(state=state, raster=raster, confirmed=confirmed, source=x["source"], **alignment)
 
 
+def lamp_pairs(pairs, gaps):
+    """Check the selected visibility segments, including fallbacks, on matched physical hits."""
+    from .lumen_receipts import count, number
+    routes = Counter()
+    vehicles, outside = {}, []
+    failures = set()
+
+    def rays(tap):
+        items = tap.get("lamp_rays")
+        if items is None:
+            failures.add("missing_lamp_rays")
+            return {}
+        require(isinstance(items, list), "Invalid card lamp sample")
+        result = {}
+        for item in items:
+            role, actor = item["role"], item["vehicle"]
+            require(role in ("key", "fill", "residual") and role not in result
+                    and count(item["kind"]) and (actor is None or (
+                        count(actor) and actor < 2**64 and item["kind"] in (1, 7)))
+                    and item["route"] in ("shared", "point", "sequential")
+                    and vector(item["position_m"]) and vector(item["selected_rgb"])
+                    and max(item["selected_rgb"]) > 0 and number(item["end_m"])
+                    and isinstance(item["clip"], list) and len(item["clip"]) == 4
+                    and all(map(number, item["clip"])) and any(item["clip"])
+                    and type(item["visible"]) is bool, "Invalid selected card lamp")
+            result[role] = item
+        return result
+
+    for tap, ordinary in pairs:
+        left, right = rays(tap), rays(ordinary)
+        if left.keys() != right.keys():
+            failures.add("lamp_selection")
+        for role in sorted(left.keys() & right.keys()):
+            a, b = left[role], right[role]
+            route = a["route"]
+            if b["route"] != ("sequential" if route == "sequential" else "point"):
+                failures.add("lamp_route")
+                continue
+            if any(a[k] != b[k] for k in ("kind", "vehicle", "position_m", "clip", "end_m",
+                                           "selected_rgb", "visible")):
+                failures.add("lamp_visibility")
+                continue
+            routes[route] += 1
+            # The native short-segment branch returns one without tracing.
+            # An unbound moving surface cannot establish hit identity.
+            actor = tap["source"].get("actor") or {}
+            fixed = tap.get("projection") is not None and "rt_key" in tap["source"]["source"]
+            if a["end_m"] <= .005:
+                routes["short"] += 1
+            elif not (fixed or (actor.get("kind") in ("walker", "vehicle") and count(actor.get("id")))):
+                routes["unidentified"] += 1
+            elif route == "shared":
+                routes["traced_shared"] += 1
+                item = dict(page=tap["page"], control_page=ordinary["page"], role=role,
+                            kind=a["kind"], vehicle=a["vehicle"], position_m=a["position_m"],
+                            clip=a["clip"], visible=a["visible"], hit_m=tap["position_m"],
+                            geometry=tap["geometry"], primitive=tap["primitive"])
+                x, y, _, w = a["clip"]
+                if w < 0 or abs(x) > w or abs(y) > w:
+                    outside.append(item)
+                if a["vehicle"] is not None:
+                    source = a["vehicle"], a["kind"]
+                    old = vehicles.get(source)
+                    if old and item["position_m"] != old["position_m"]:
+                        failures.add("conflicting_lamp_positions")
+                    if not old or (not old["visible"] and item["visible"]):
+                        vehicles[source] = item
+    gaps.extend(sorted(failures))
+    return dict(routes=dict(routes), vehicle_sources=list(vehicles.values()),
+                outside=len(outside), outside_visible=sum(t["visible"] for t in outside),
+                outside_example=next((t for t in outside if t["visible"]), None))
+
+
 def capture_alignment(on, off, *, direct=False):
     """Both capture controls need equal budgets and the same projected surfaces."""
     work = [capture_work(r) for r in (on, off)]
@@ -172,7 +245,7 @@ def capture_alignment(on, off, *, direct=False):
         gaps.append("static_coverage")
     attributes = ("geometry", "material", "primitive", "flags", "normal", "position_m", "depth")
     common = left.keys() & right.keys()
-    pairs = [(left[k], right[k]) for k in common if all(left[k][f] == right[k][f] for f in attributes)]
+    pairs = [(left[k], right[k]) for k in sorted(common) if all(left[k][f] == right[k][f] for f in attributes)]
     if len(pairs) != len(common):
         gaps.append("surface_changed")
     static_count = len(pairs)
@@ -196,7 +269,8 @@ def capture_alignment(on, off, *, direct=False):
     errors = [max(abs(i-j) for i, j in zip(t["direct"], u["direct"])) for t, u in pairs]
     if any(errors):
         gaps.append("direct_rgb")
-    return dict(gaps=gaps, workload=work, projected_pages=[len(left_rays), len(right_rays)],
+    details = dict(lamps=lamp_pairs(pairs, gaps)) if direct else {}
+    return dict(**details, gaps=gaps, workload=work, projected_pages=[len(left_rays), len(right_rays)],
                 sampled_static=[len(left), len(right)], paired_static=static_count, paired_samples=len(pairs),
                 different_rgb=sum(bool(e) for e in errors), max_absolute_rgb=max(errors, default=None))
 
@@ -253,6 +327,31 @@ def direct_frame(a, b, enabled):
                 unbinned_tiles=tile["unbinned_tiles"], stale_words=tile["stale_words"], **alignment)
 
 
+def moving_lamps(comparisons):
+    """One persistent vehicle and lens kind must change world position within a clip."""
+    total = visible = 0
+    example = None
+    for i, clip in enumerate(comparisons):
+        seen = {}
+        for row in clip["card_capture"]["frames"]:
+            if row.get("state") != "measured":
+                continue
+            for lamp in row["direct"]["lamps"]["vehicle_sources"]:
+                key = lamp["vehicle"], lamp["kind"]
+                current = dict(frame=row["frame"], **lamp)
+                earlier = seen.get(key)
+                if earlier is not None and earlier["position_m"] != current["position_m"]:
+                    require(earlier["frame"] < current["frame"], "Out of order lamp observations")
+                    total += 1
+                    if current["visible"] or earlier["visible"]:
+                        visible += 1
+                        if not example:
+                            example = dict(clip_index=i, before=earlier, after=current)
+                seen[key] = current
+    if total:
+        return dict(matched_moves=total, visible_at_either_end=visible, example=example)
+
+
 def direct_summary(comparisons):
     frames = [row for clip in comparisons for row in clip["card_capture"]["frames"]]
     recorded = [row["direct"] for row in frames if "direct" in row]
@@ -262,14 +361,30 @@ def direct_summary(comparisons):
     totals = {k: sum(row[k] for row in recorded) for k in (
         "shared_reads", "point_fallback_reads", "reference_reads", "unbinned_tiles",
         "stale_words", "paired_samples", "different_rgb")}
+    measured = [(i, r) for i, clip in enumerate(comparisons) for r in clip["card_capture"]["frames"]
+                if r.get("state") == "measured"]
+    moving = moving_lamps(comparisons)
+    offscreen = None
+    outside = sum(r["direct"]["lamps"]["outside"] for _, r in measured)
+    if outside:
+        examples = (dict(clip_index=i, frame=r["frame"], **example) for i, r in measured
+                    if (example := r["direct"]["lamps"]["outside_example"]))
+        offscreen = dict(matched_rays=outside, example=next(examples, None),
+                         visible=sum(r["direct"]["lamps"]["outside_visible"] for _, r in measured))
+    if not moving or not moving["visible_at_either_end"]:
+        reasons["no_visible_moving_lamp"] = 1
+    if not offscreen or not offscreen["visible"]:
+        reasons["no_visible_offscreen_lamp"] = 1
     return dict(paired=True, state="partial" if reasons else "measured", frames=len(frames),
                 fallback_frames=sum(row["state"] == "fallback" for row in recorded),
                 incomplete_frames=sum(row["state"] != "measured" for row in frames),
                 gap_counts=dict(reasons), **totals,
-                moving_light_visibility=None, offscreen_light_visibility=None,
-                scope="Checks direct RGB at matched card taps and aggregate grid word counts. "
-                      "Point fallbacks include bin mismatches. Sequential fixtures consume no mask words. "
-                      "Moving geometry does not establish moving or offscreen lamp visibility.")
+                moving_light_visibility=moving, offscreen_light_visibility=offscreen,
+                scope="One observed tap per page. Shared grid words only for visibility credit. "
+                      "Lens outside the image or behind the eye, independent of receiver projection. "
+                      "Vehicle movement uses the same actor and lens kind within one clip. "
+                      "Each hit matches its point control, and can differ across ticks. "
+                      "Residual rays show selected segment visibility, not a single lamp's energy.")
 
 
 def compare_capture(series, reference, *, multiview=None, direct=None):

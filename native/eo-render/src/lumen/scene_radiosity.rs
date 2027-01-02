@@ -106,7 +106,7 @@ pub(crate) fn capture(src: &str) -> String {
 }
 
 pub(crate) fn layout(s: String, trace: bool) -> String {
-    let source = s
+    let mut source = s
         .replace(
             "struct LcAtlas {",
             r#"
@@ -126,6 +126,9 @@ struct LcAtlas {"#,
     page_changes: array<atomic<u32>,300>,
     sampled_probe: array<vec4u,1500>,"#,
         );
+    if super::card_lamps::bytes() != 0 {
+        super::card_lamps::layout(&mut source);
+    }
     if trace {
         source
             .replace(
@@ -161,7 +164,13 @@ pub(crate) const CHANGE_BYTES: u64 = super::PAGES as u64 * 4;
 pub(crate) const CHANGES_AT: u64 = 16 + TEXELS * 32 + PROBES * 48 + 2 * TEXELS * 16 + HISTORY_BYTES;
 pub(super) const SAMPLE_AT: u64 = CHANGES_AT + CHANGE_BYTES;
 pub(super) const SAMPLE_BYTES: u64 = super::PAGES as u64 * 5 * 16;
-pub(crate) const EXTRA_BYTES: u64 = SAMPLE_AT + SAMPLE_BYTES;
+pub(super) fn sample_bytes() -> u64 {
+    SAMPLE_BYTES + super::card_lamps::bytes()
+}
+
+pub(crate) fn extra_bytes() -> u64 {
+    SAMPLE_AT + sample_bytes()
+}
 const _: () = assert!(TEXELS == 76_800 && super::RES == 16);
 
 pub(crate) struct Pipelines {
@@ -339,7 +348,7 @@ fn lr_seed(@builtin(global_invocation_id) id:vec3u) {
         })
     };
     let look = buffer(look::LOOK_UNIFORM_BYTES as u64, B::UNIFORM | B::COPY_DST);
-    let atlas = buffer(super::BYTES + EXTRA_BYTES, B::STORAGE | B::COPY_SRC);
+    let atlas = buffer(super::BYTES + extra_bytes(), B::STORAGE | B::COPY_SRC);
     let pose = buffer(16, B::STORAGE);
     let output = buffer(16 * 48 + 256 * 16 + 80, B::COPY_DST | B::COPY_SRC);
     let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {

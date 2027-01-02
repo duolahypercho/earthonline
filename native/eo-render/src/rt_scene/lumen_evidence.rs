@@ -393,7 +393,7 @@ impl<'a> Candidate<'a> {
             out["projected_height"] = projected::report(hit)?;
         }
         if !probes.is_empty() {
-            out["surface_cache"]["radiosity"]["probes"] = cache.probe_report(probes)?;
+            out["surface_cache"]["radiosity"]["probes"] = cache.probe_report(probes, &scene.dyn_lights_extractor.lock().unwrap())?;
         }
         attach_model(scene, bytes, &mut out["surface_cache"]["counters"])?;
         if receivers {
