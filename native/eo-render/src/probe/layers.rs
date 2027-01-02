@@ -2,7 +2,7 @@
 //! copies after encode and read only after submitting that same encoder.
 //! This never selects a new shadow refresh, probe face or scene draw.
 
-use crate::{GpuContext, Renderer};
+use crate::{GpuContext, Renderer, virtual_shadow};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use wgpu::{StoreOp, Texture, TextureAspect, TextureFormat, TextureUsages};
@@ -11,6 +11,8 @@ use wgpu::{StoreOp, Texture, TextureAspect, TextureFormat, TextureUsages};
 pub enum Layer {
     Sun(u32),
     Probe(u32),
+    /// The resident virtual atlas, never a fourth ordinary cascade.
+    VirtualSun,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +62,7 @@ pub struct Request<'a> {
     frame: u64,
     serial: u64,
     ticket: Option<Ticket>,
+    virtual_sun: Option<virtual_shadow::DepthRequest>,
 }
 
 impl Drop for Request<'_> {
@@ -82,6 +85,7 @@ pub fn prepare(renderer: &Renderer, layer: Layer) -> Result<Option<Request<'_>>>
     match layer {
         Layer::Sun(i) => ensure!(i < 3, "invalid sun cascade"),
         Layer::Probe(i) => ensure!(i < 6, "invalid probe face"),
+        Layer::VirtualSun => {}
     }
     let Some(draw) = &renderer.cluster_draw else {
         return Ok(None);
@@ -97,6 +101,7 @@ pub fn prepare(renderer: &Renderer, layer: Layer) -> Result<Option<Request<'_>>>
         .submitted_serial
         .checked_add(1)
         .ok_or_else(|| anyhow::anyhow!("camera serial overflow"))?;
+    let mut virtual_sun = None;
     let ticket = match layer {
         Layer::Sun(i) => {
             if !bounds
@@ -105,6 +110,19 @@ pub fn prepare(renderer: &Renderer, layer: Layer) -> Result<Option<Request<'_>>>
             {
                 return Ok(None);
             }
+            None
+        }
+        Layer::VirtualSun => {
+            if !bounds.shadow.is_some_and(|(_, mask, _)| mask & 1 != 0) {
+                return Ok(None);
+            }
+            let Some(maps) = renderer.look.virtual_maps.as_ref() else {
+                return Ok(None);
+            };
+            let Some(request) = maps.request_depth() else {
+                return Ok(None);
+            };
+            virtual_sun = Some(request);
             None
         }
         Layer::Probe(face) => {
@@ -129,6 +147,7 @@ pub fn prepare(renderer: &Renderer, layer: Layer) -> Result<Option<Request<'_>>>
         frame: bounds.frame,
         serial,
         ticket,
+        virtual_sun,
     }))
 }
 
@@ -183,6 +202,10 @@ struct Input<'a> {
 }
 
 impl<'a> Input<'a> {
+    fn virtual_sun(texture: &'a Texture) -> Result<Self> {
+        Self::new(texture, 3, TextureFormat::Depth16Unorm)
+    }
+
     fn new(texture: &'a Texture, layer: u32, format: TextureFormat) -> Result<Self> {
         ensure!(
             texture.sample_count() == 1
@@ -240,6 +263,7 @@ pub struct Pending {
     metadata: Value,
     depth: Plane,
     color: Option<Plane>,
+    virtual_sun: Option<virtual_shadow::DepthStamp>,
     staging: wgpu::Buffer,
 }
 
@@ -264,6 +288,7 @@ impl Request<'_> {
         {
             return Ok(None);
         }
+        let mut virtual_sun = None;
         let (kind, view, vp, depth, color) = match self.layer {
             Layer::Sun(i) => {
                 if r.look.encoded_shadow_mask() & (1 << i) == 0 {
@@ -278,6 +303,24 @@ impl Request<'_> {
                     Input::new(texture, i, TextureFormat::Depth16Unorm)?,
                     None,
                 )
+            }
+            Layer::VirtualSun => {
+                if r.look.encoded_shadow_mask() & 1 == 0 {
+                    return Ok(None);
+                }
+                let (Some(maps), Some(request)) = (&r.look.virtual_maps, self.virtual_sun) else {
+                    return Ok(None);
+                };
+                let Some(stamp) = maps.depth_stamp(request) else {
+                    return Ok(None);
+                };
+                let Some(atlas) = r.look.shadow_layer_views().get(3) else {
+                    return Ok(None);
+                };
+                let depth = Input::virtual_sun(atlas.texture())?;
+                let vp = stamp.vp;
+                virtual_sun = Some((maps, stamp));
+                ("virtual_sun", 0, vp, depth, None)
             }
             Layer::Probe(face) => {
                 let probe = &r.probe;
@@ -311,9 +354,15 @@ impl Request<'_> {
             vp.iter().flatten().all(|x| x.is_finite()),
             "nonfinite layer projection"
         );
-        let size = depth.plane.bytes() + color.as_ref().map_or(0, |c| c.plane.bytes());
+        let pixels = depth.plane.bytes() + color.as_ref().map_or(0, |c| c.plane.bytes());
+        let size = pixels
+            + if virtual_sun.is_some() {
+                virtual_shadow::DepthStamp::BYTES
+            } else {
+                0
+            };
         ensure!(
-            size <= MAX_BYTES.min(ctx.device.limits().max_buffer_size),
+            pixels <= MAX_BYTES && size <= ctx.device.limits().max_buffer_size,
             "layer read exceeds buffer limit"
         );
         let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor {
@@ -326,6 +375,10 @@ impl Request<'_> {
         if let Some(c) = &color {
             c.copy(enc, &staging, depth.plane.bytes());
         }
+        let virtual_sun = virtual_sun.map(|(maps, stamp)| {
+            maps.copy_depth_bins(enc, &staging, pixels);
+            stamp
+        });
         let metadata = json!({
             "kind":kind,"view":view,"frame":self.frame,"serial":self.serial,
             "width":depth.texture.width(),"height":depth.plane.height,
@@ -338,6 +391,7 @@ impl Request<'_> {
             metadata,
             depth: depth.plane,
             color: color.map(|c| c.plane),
+            virtual_sun,
             staging,
         }))
     }
@@ -358,12 +412,18 @@ impl Pending {
             raw.len() as u64 == self.staging.size(),
             "incomplete secondary readback"
         );
+        let mut metadata = self.metadata;
+        if let Some(stamp) = self.virtual_sun {
+            let end = self.depth.bytes() as usize;
+            metadata["vsm"] = stamp.read(&raw[end..])?;
+            raw.truncate(end);
+        }
         let rgba16_float = self
             .color
             .map(|p| p.pack(raw.split_off(self.depth.bytes() as usize)))
             .transpose()?;
         Ok(Pixels {
-            metadata: self.metadata,
+            metadata,
             depth: self.depth.pack(raw)?,
             rgba16_float,
         })
@@ -421,6 +481,77 @@ mod tests {
             assert!(p.pack(bytes[1..].to_vec()).is_err());
             assert_eq!(p.pack(bytes).unwrap(), expected);
         }
+    }
+
+    #[test]
+    #[ignore = "requires a native GPU adapter with depth-layer copies"]
+    fn vsm_clip_depth_copy_keeps_the_fourth_layer_and_same_encoder_bins_gpu() -> Result<()> {
+        use wgpu::util::DeviceExt;
+        let options = crate::GpuOptions::default();
+        let ctx = GpuContext::new(GpuContext::create_instance(&options), None, options)?;
+        let d = &ctx.device;
+        let depth = d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("four sun layers"),
+            size: wgpu::Extent3d {
+                width: 132,
+                height: 132,
+                depth_or_array_layers: 4,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: TextureFormat::Depth16Unorm,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let input = Input::virtual_sun(&depth)?;
+        let extra = virtual_shadow::DepthStamp::BYTES;
+        let words = vec![0x52u8; extra as usize];
+        let bins = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("current bin words"),
+            contents: &words,
+            usage: wgpu::BufferUsages::COPY_SRC,
+        });
+        let offset = input.plane.bytes();
+        let staging = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("clip depth test"),
+            size: offset + extra,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        for (layer, clear) in [(0, 0.), (3, 1.)] {
+            let view = depth.create_view(&wgpu::TextureViewDescriptor {
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                ..Default::default()
+            });
+            let _pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("distinct cascade and atlas"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
+        input.copy(&mut enc, &staging, 0);
+        enc.copy_buffer_to_buffer(&bins, 0, &staging, offset, extra);
+        ctx.queue.submit([enc.finish()]);
+        let mut raw = crate::read_mapped(&ctx, &staging)?;
+        assert_eq!(raw.split_off(offset as usize), words);
+        let pixels = input.plane.pack(raw)?;
+        assert_eq!(pixels.len(), 132 * 132 * 2);
+        assert!(pixels.iter().all(|&v| v == 0xff));
+        Ok(())
     }
 
     #[test]

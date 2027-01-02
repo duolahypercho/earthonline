@@ -108,6 +108,18 @@ struct Ticket {
 }
 
 impl Ticket {
+    fn new(serial: u64, frame: Frame) -> Self {
+        Self {
+            frame: serial,
+            origin: frame.origin(),
+            eye: frame.eye,
+            axes: frame.axes,
+            cells: [None; SLOTS],
+            clip: frame.clip,
+            written: [0; SLOTS],
+        }
+    }
+
     /// A delayed count is a hint about a receiver, never a cached depth.
     /// A basis change can move the entire grid many cells far from the
     /// world origin. Translate votes by the nearest whole-cell shift at
@@ -136,9 +148,24 @@ struct Receipt {
     votes: [u32; ALL_CELLS],
     samples: [u32; SAMPLE_BINS],
     clip_reads: [u32; 2],
+    bins: CasterBins,
+}
+
+#[derive(Clone, Copy, Default)]
+struct CasterBins {
     commands: [u32; SLOTS],
     terrain: u32,
     source_classes: [u32; 3],
+}
+
+impl CasterBins {
+    fn decode(words: &[u32]) -> (u32, Self) {
+        (words[SLOTS] & 0xff, Self {
+            commands: words[..SLOTS].try_into().unwrap(),
+            terrain: words[SLOTS + 1] & 0xff,
+            source_classes: words[SLOTS + 2..SLOTS + 5].try_into().unwrap(),
+        })
+    }
 }
 
 impl Receipt {
@@ -331,7 +358,8 @@ impl State {
         {
             return;
         }
-        self.overflow = words[REQUEST_WORDS + SLOTS] & 0xff;
+        let (overflow, bins) = CasterBins::decode(&words[REQUEST_WORDS..]);
+        self.overflow = overflow;
         for (slot, (dst, src)) in self.confirmed.iter_mut().zip(ticket.written).enumerate() {
             if self.overflow & (1 << slot) == 0 {
                 *dst = (*dst).max(src);
@@ -349,13 +377,15 @@ impl State {
             votes: words[..ALL_CELLS].try_into().unwrap(),
             samples: words[ALL_CELLS..CLIP_COUNTS].try_into().unwrap(),
             clip_reads: words[CLIP_COUNTS..REQUEST_WORDS].try_into().unwrap(),
-            commands: words[REQUEST_WORDS..REQUEST_WORDS + SLOTS].try_into().unwrap(),
-            terrain: words[REQUEST_WORDS + SLOTS + 1] & 0xff,
-            source_classes: words[REQUEST_WORDS + SLOTS + 2..REQUEST_WORDS + SLOTS + 5].try_into().unwrap(),
+            bins,
         });
     }
 
     fn table_status(&self, owner: u64, epoch: u64) -> Option<serde_json::Value> {
+        self.current_table(owner, epoch, None)
+    }
+
+    fn current_table(&self, owner: u64, epoch: u64, mut ticket: Option<&mut Ticket>) -> Option<serde_json::Value> {
         let encoded = self.encoded.as_ref()?;
         let recorded = encoded.feedback_recorded?;
         let frame = self.current?;
@@ -378,9 +408,14 @@ impl State {
         }
         let pairs = encoded.pairs()?;
         let mut redraw = 0u32;
-        for &[_, slot] in &pairs {
-            if self.generation[slot] != self.confirmed[slot] {
+        for &[cell, slot] in &pairs {
+            let changed = self.generation[slot] != self.confirmed[slot];
+            if changed {
                 redraw |= 1 << slot;
+            }
+            if let Some(t) = ticket.as_deref_mut() {
+                t.cells[slot] = Some(cell as u16);
+                if changed { t.written[slot] = self.generation[slot]; }
             }
         }
         // Only redrawn slots can overflow. A stamped PCF result proves
@@ -405,6 +440,70 @@ impl State {
     fn hints(&self) -> Option<Receipt> {
         self.last
             .filter(|r| self.frame - r.ticket.frame <= bounds::FEEDBACK_SLOTS as u64)
+    }
+}
+
+/// Diagnostic only. The cluster and sun lists use independent serials.
+#[derive(Clone, Copy)]
+pub(crate) struct DepthRequest {
+    owner: u64,
+    serial: u64,
+}
+
+pub(crate) struct DepthStamp {
+    pub(crate) vp: residency::Matrix,
+    ticket: Ticket,
+    owner: u64,
+    tile: u32,
+    table: serde_json::Value,
+}
+
+impl DepthStamp {
+    pub(crate) const BYTES: u64 = BIN_BYTES;
+
+    pub(crate) fn read(self, bytes: &[u8]) -> anyhow::Result<serde_json::Value> {
+        anyhow::ensure!(bytes.len() as u64 == BIN_BYTES, "incomplete virtual sun bins");
+        let words = bytemuck::pod_collect_to_vec::<_, u32>(bytes);
+        let (overflow, bins) = CasterBins::decode(&words);
+        for (slot, &n) in bins.commands.iter().enumerate() {
+            anyhow::ensure!(n == 0 || self.ticket.written[slot] != 0, "unexpected virtual sun commands");
+            anyhow::ensure!((n > COMMANDS) == (overflow & (1 << slot) != 0),
+                "virtual sun overflow disagrees with commands");
+        }
+        Ok(serde_json::json!({
+            "layout": if self.ticket.clip { "clipmap" } else { "two_level" },
+            "tile_px": self.tile, "border_px": residency::BORDER, "table": self.table,
+            "overflow_mask": overflow, "caster_feedback": bins.report(self.owner, &self.ticket, overflow),
+        }))
+    }
+}
+
+impl State {
+    fn depth_stamp(&self, request: DepthRequest, owner: u64, epoch: u64, tile: u32) -> Option<DepthStamp> {
+        if owner != request.owner || self.frame != request.serial { return None; }
+        let view = self.current?;
+        let mut ticket = Ticket::new(self.frame, view);
+        let table = self.current_table(owner, epoch, Some(&mut ticket))?;
+        Some(DepthStamp { vp: view.vp, ticket, owner, tile, table })
+    }
+}
+
+impl Maps {
+    pub(crate) fn request_depth(&self) -> Option<DepthRequest> {
+        let state = self.state.lock().unwrap();
+        state.pages.current?;
+        Some(DepthRequest { owner: self.owner, serial: state.pages.frame.checked_add(1)? })
+    }
+
+    pub(crate) fn depth_stamp(&self, request: DepthRequest) -> Option<DepthStamp> {
+        let state = self.state.lock().unwrap();
+        state.pages.depth_stamp(request, self.owner, self.epoch.load(Ordering::Relaxed), self.tile)
+    }
+
+    /// Use this submission's bins even if the normal feedback ring is full.
+    /// Never feed this diagnostic read back into the residency algorithm.
+    pub(crate) fn copy_depth_bins(&self, enc: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer, offset: u64) {
+        enc.copy_buffer_to_buffer(&self.bins, 0, dst, offset, BIN_BYTES);
     }
 }
 
@@ -720,15 +819,7 @@ impl Renderer {
             origin,
             &counts,
         );
-        let mut ticket = Ticket {
-            frame: serial,
-            origin: frame.origin(),
-            eye: frame.eye,
-            axes: frame.axes,
-            cells: [None; SLOTS],
-            clip: frame.clip,
-            written: [0; SLOTS],
-        };
+        let mut ticket = Ticket::new(serial, frame);
         let mut views = [[0f32; 64]; SLOTS];
         let mut held = keeping.filter(|_| !plan.pages.is_empty()).map(|b| {
             let planes = self.look.shadow_cull_planes().0;
@@ -1179,6 +1270,70 @@ mod tests {
                     assert_eq!(touched > 0, regional);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn vsm_clip_depth_matches_current_bins_in_both_layouts_even_without_delayed_feedback() {
+        for clip in [false, true] {
+            let frame = Frame { clip, ..view() };
+            let mut state = State::default();
+            state.current = Some(frame);
+            let request = DepthRequest { owner: 23, serial: 1 };
+            let serial = state.begin_frame(Some(frame));
+            let mut counts = [0; ALL_CELLS];
+            let distant = if clip { ALL_CELLS - 1 } else { CELLS - 1 };
+            counts[36] = 7;
+            counts[distant] = 3;
+            let plan = state.cache.plan(frame, 17, 512, frame.origin(), &counts);
+            let slot = |cell| plan.pages.iter().find(|p| p.cell == cell).unwrap().slot;
+            let near = slot(36);
+            let far = slot(distant);
+            state.generation[near] = serial;
+            state.generation[far] = serial;
+            state.encoded = Some(EncodedTable::new(serial, 17, &plan));
+            assert!(state.depth_stamp(request, 23, 17, 512).is_none(), "receiver pass not encoded");
+            state.encoded.as_mut().unwrap().feedback_recorded = Some(false);
+            assert!(state.depth_stamp(request, 24, 17, 512).is_none(), "different atlas");
+            assert!(state.depth_stamp(request, 23, 18, 512).is_none(), "different source");
+            let stamp = || state.depth_stamp(request, 23, 17, 512).unwrap();
+            let mut bins = [0u32; BIN_BYTES as usize / 4];
+            bins[near] = COMMANDS;
+            bins[far] = COMMANDS + 1;
+            bins[SLOTS + 1] = 1 << far;
+            bins[SLOTS + 2] = 1 << near;
+            bins[SLOTS + 3] = 0x01010100 << near;
+            bins[SLOTS + 4] = 0x01010001 << near;
+            assert!(stamp().read(&[]).is_err());
+            assert!(stamp().read(bytemuck::cast_slice(&bins)).is_err(), "missing overflow");
+            bins[SLOTS] = 1f32.to_bits() | (1 << far);
+            let current = stamp();
+            let mut delayed = State::default();
+            delayed.frame = serial;
+            let mut words = votes(0, 0);
+            words[REQUEST_WORDS..].copy_from_slice(&bins);
+            delayed.receive(current.ticket, &words);
+            let out = current.read(bytemuck::cast_slice(&bins)).unwrap();
+            assert_eq!(out["caster_feedback"], delayed.caster_feedback(23).unwrap());
+            assert_eq!(out["table"], state.table_status(23, 17).unwrap());
+            assert_eq!(out["layout"], if clip { "clipmap" } else { "two_level" });
+            assert_eq!(out["overflow_mask"], 1u32 << far);
+            assert_eq!(out["caster_feedback"]["terrain_accepted"], 0);
+            let classes = &out["caster_feedback"]["source_classes"];
+            assert_eq!(classes["slot_cells"][far], distant);
+            assert_eq!(classes["indexed_props"]["cutout"]["accepted"], 1u32 << near);
+            assert_eq!(classes["agents"]["bounded_skinned"]["accepted"], 1u32 << near);
+            // A retained static half may receive new posed commands but no static ones.
+            state.confirmed[near] = serial;
+            let stamp = || state.depth_stamp(request, 23, 17, 512).unwrap();
+            assert!(stamp().read(bytemuck::cast_slice(&bins)).is_err());
+            bins[near] = 0;
+            bins[SLOTS + 2] = 0;
+            let kept = stamp().read(bytemuck::cast_slice(&bins)).unwrap();
+            assert_eq!(kept["table"]["static_redraw_mask"], 1u32 << far);
+            assert_eq!(kept["caster_feedback"]["source_classes"]["indexed_props"]["cutout"]["accepted"], 1u32 << near);
+            state.begin_frame(Some(frame));
+            assert!(state.depth_stamp(request, 23, 17, 512).is_none(), "old scheduled draw");
         }
     }
 
@@ -1881,9 +2036,7 @@ mod tests {
             votes: [0; ALL_CELLS],
             samples,
             clip_reads: [0; 2],
-            commands: [0; SLOTS],
-            terrain: 0,
-            source_classes: [0; 3],
+            bins: CasterBins::default(),
         };
         let stats = receipt.depth_samples();
         assert_eq!(stats["candidates"], 15);

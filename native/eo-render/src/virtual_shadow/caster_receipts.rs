@@ -1,28 +1,32 @@
 //! Slot masks from a single completed GPU submission. A candidate identifies
 //! a nonempty command, not which fragment won the depth or alpha test.
-use super::{Receipt, State, residency};
+use super::{CasterBins, State, Ticket, residency};
 use serde_json::{Value, json};
 
 impl State {
     pub(super) fn caster_feedback(&self, owner: u64) -> Option<Value> {
         let r = self.hints()?;
-        Some(json!({
-            "owner":owner, "serial":r.ticket.frame, "redraw_commands":r.commands,
-            "terrain_candidates":r.terrain, "terrain_accepted":r.terrain & !self.overflow,
-            "source_classes":r.caster_classes(self.overflow),
-            "cascade_fallback":self.overflow,
-        }))
+        Some(r.bins.report(owner, &r.ticket, self.overflow))
     }
 }
 
-impl Receipt {
-    fn caster_classes(&self, overflow: u32) -> Value {
+impl CasterBins {
+    pub(super) fn report(&self, owner: u64, ticket: &Ticket, overflow: u32) -> Value {
+        json!({
+            "owner":owner, "serial":ticket.frame, "redraw_commands":self.commands,
+            "terrain_candidates":self.terrain, "terrain_accepted":self.terrain & !overflow,
+            "source_classes":self.caster_classes(ticket, overflow),
+            "cascade_fallback":overflow,
+        })
+    }
+
+    fn caster_classes(&self, ticket: &Ticket, overflow: u32) -> Value {
         let mut mapped = 0u32;
         let mut redraw = 0u32;
-        for (slot, cell) in self.ticket.cells.iter().enumerate() {
+        for (slot, cell) in ticket.cells.iter().enumerate() {
             if cell.is_some() {
                 mapped |= 1 << slot;
-                if self.ticket.written[slot] != 0 {
+                if ticket.written[slot] != 0 {
                     redraw |= 1 << slot;
                 }
             }
@@ -37,11 +41,11 @@ impl Receipt {
         let measured = u32::from(evaluated) & mapped;
         let [skinned, unbounded, agent_evaluated, skinned_input] = self.source_classes[2].to_le_bytes();
         let agents = u32::from(agent_evaluated) & mapped;
-        let spans: &[f32] = if self.ticket.clip { &residency::CLIP_SPANS } else { &residency::SPANS };
+        let spans: &[f32] = if ticket.clip { &residency::CLIP_SPANS } else { &residency::SPANS };
         json!({
             "scope": "Slot masks for nonempty caster commands. Rejected slots fall through to coarser levels or cascades. Alpha and depth test outcomes are not classified.",
-            "slot_cells": self.ticket.cells, "eye": self.ticket.eye, "axes": self.ticket.axes,
-            "origin": &self.ticket.origin[..spans.len()], "span_m": spans,
+            "slot_cells": ticket.cells, "eye": ticket.eye, "axes": ticket.axes,
+            "origin": &ticket.origin[..spans.len()], "span_m": spans,
             "static_redraw_mask": redraw,
             "static": {
                 "terrain": slots(self.terrain & redraw),
