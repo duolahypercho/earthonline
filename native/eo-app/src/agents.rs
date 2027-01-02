@@ -3447,6 +3447,7 @@ pub struct AgentRuntime {
     /// taken last was made from (`feed_caught_up`).
     feed_posted: u64,
     feed_taken: u64,
+    capture_feed_timeout: Option<std::time::Duration>,
     /// `--crowd`: cuts made (the capture JSON reports them).
     pub cuts: u64,
     /// `--crowd`: the paved plazas (set by the simulation's builder, handed to the feed).
@@ -4712,6 +4713,7 @@ impl AgentRuntime {
             cut_post: None,
             feed_posted: 0,
             feed_taken: 0,
+            capture_feed_timeout: None,
             cuts: 0,
             plazas: Default::default(),
             open_arcades: if let Some(live) = template { live.open_arcades.clone() } else {
@@ -4895,9 +4897,13 @@ impl AgentRuntime {
         self.check_shot_publication()
     }
 
+    fn publication_current(&self) -> bool {
+        !self.cut_pending() && self.last.is_some() && self.feed_posted != 0
+            && self.feed_posted == self.feed_taken
+    }
+
     fn check_shot_publication(&self) -> Result<()> {
-        anyhow::ensure!(!self.cut_pending() && self.last.is_some() && self.feed_posted != 0
-            && self.feed_posted == self.feed_taken && !self.reset_traffic,
+        anyhow::ensure!(self.publication_current() && !self.reset_traffic,
             "shot_agents requires published local traffic without a pending cut or feed");
         Ok(())
     }
@@ -5585,7 +5591,12 @@ impl AgentRuntime {
         } else {
             None
         };
-        start_async(world, src, self.life_shared.clone(), self.opts.npc.vehicles)
+        let mut sim = start_async(world, src, self.life_shared.clone(), self.opts.npc.vehicles);
+        // A crowd cut replaces the simulator after the clip set up its clock.
+        if self.capture_feed_timeout.is_some() {
+            sim.set_sync_capture(true);
+        }
+        sim
     }
 
     pub(super) fn make_feeder(&self, lib: Arc<Library>) -> anyhow::Result<Feeder> {
@@ -6084,6 +6095,22 @@ impl AgentRuntime {
         self.feed.is_none() || self.feed_taken >= self.feed_posted
     }
 
+    /// Locked clips take the posted feed in the same pump, even if the worker
+    /// would otherwise finish between two draws. Ordinary play never waits.
+    pub(crate) fn lock_capture_feed(&mut self, timeout: Option<std::time::Duration>) {
+        self.capture_feed_timeout = timeout;
+    }
+
+    pub(crate) fn capture_feed_current(&self) -> bool {
+        self.opts.on && self.ready() && self.feed.is_some() && self.publication_current()
+    }
+
+    fn can_take_feed(&self, feed: &FeedThread) -> bool {
+        self.capture_feed_timeout.is_none_or(|timeout| {
+            self.feed_taken >= self.feed_posted || feed.wait_until_built(self.feed_posted, timeout)
+        })
+    }
+
     /// Once a frame on the render thread, before `Renderer::update`.
     pub fn pump(&mut self, ctx: &GpuContext, renderer: &Renderer, focus: [f64; 3], dt: f64) -> AgentFrameStats {
         self.pump_for_view(ctx, renderer, focus, dt, None)
@@ -6339,6 +6366,10 @@ impl AgentRuntime {
         }
         let mut portrait_feed = None;
         if let Some(feed) = &self.feed {
+            if !self.can_take_feed(feed) {
+                // Leave any older result in the mailbox. The clip rejects a late feed.
+                return st;
+            }
             let (out, ms) = feed.take_with_walkers();
             if let Some((mut o, seq)) = out {
                 self.placed.accept(&mut o);
@@ -10017,6 +10048,7 @@ mod tests {
             cut_post: None,
             feed_posted: 0,
             feed_taken: 0,
+            capture_feed_timeout: None,
             cuts: 0,
             plazas: Default::default(),
             open_arcades: None,
@@ -10075,6 +10107,50 @@ mod tests {
         rt.walker_slots.pop();
         rt.retire_publication();
         assert_eq!(rt.published_walker_id(58, 1, placement, current), None);
+    }
+
+    #[test]
+    fn capture_feed_requires_the_exact_publication_and_a_settled_world() {
+        use std::time::Duration;
+
+        // A remote runtime lets the test drive the real mailbox without a world or GPU.
+        let mut rt = make_rt(true, true);
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let lib = Arc::new(Library::load_with(&paths.repo_root, None, &eo_agents::library::PeopleSource::Off).unwrap());
+        let feed = FeedThread::start(Feeder::new(lib.clone(), Ground::Flat, None, SEED_INT).unwrap());
+        rt.lib = Some(lib);
+        rt.last = Some(Arc::new(Vec::new()));
+        assert!(rt.ready() && rt.feed_caught_up());
+        assert!(!rt.capture_feed_current());
+        rt.feed = Some(feed);
+        assert!(!rt.capture_feed_current()); // no publication yet
+
+        rt.feed_posted = rt.feed.as_ref().unwrap().post(Default::default());
+        rt.lock_capture_feed(Some(Duration::from_secs(5)));
+        assert!(rt.can_take_feed(rt.feed.as_ref().unwrap()));
+        assert!(!rt.capture_feed_current()); // built, still untaken
+        let (out, seq) = rt.feed.as_ref().unwrap().take_with_walkers().0.unwrap();
+        rt.last = Some(out.agents);
+        rt.feed_taken = seq;
+        assert!(rt.capture_feed_current());
+        let feed = rt.feed.take();
+        assert!(rt.feed_caught_up() && !rt.capture_feed_current());
+        rt.feed = feed;
+        let lib = rt.lib.take();
+        assert!(!rt.capture_feed_current());
+        rt.lib = lib;
+        rt.cut_post = Some(0);
+        assert!(!rt.capture_feed_current());
+        rt.cut_post = None;
+
+        // An unpublished successor cannot borrow the previous result.
+        rt.feed_posted += 1;
+        rt.lock_capture_feed(Some(Duration::ZERO));
+        assert!(!rt.can_take_feed(rt.feed.as_ref().unwrap()));
+        assert!(!rt.feed_caught_up() && !rt.capture_feed_current());
+        rt.lock_capture_feed(None);
+        assert!(rt.can_take_feed(rt.feed.as_ref().unwrap()));
+        assert!(!rt.capture_feed_current());
     }
 
     #[test]
