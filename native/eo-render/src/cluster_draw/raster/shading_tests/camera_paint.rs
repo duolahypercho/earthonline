@@ -49,12 +49,18 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
         (-2.2, [0xff0000, 0xff0000], 1),
         (-0.7, [0xff00ff, 0xff00ff], 0),
         (0.8, [0, 0], 0),
+        (0.8, [0, 0], 0),
         (2.3, [0x00ffff, 0x00ffff], 0),
     ] {
+        let (bottom, top) = match objects.len() {
+            3 => (0.5, 1.45),
+            4 => (1.55, 2.5),
+            _ => (0.5, 2.5),
+        };
         let mut o = GpuObject::new(
             ObjectKind::Kit,
-            [x, 0.5, 0.],
-            [x + 1.4, 2.5, 0.],
+            [x, bottom, 0.],
+            [x + 1.4, top, 0.],
             indices.len() as u32,
             12,
             vertices.len() as i32,
@@ -64,8 +70,8 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
         for (i, color) in colors.into_iter().enumerate() {
             let l = x + i as f32 * 0.7;
             let r = l + 0.7;
-            let corners = [[l, 0.5, 0.], [r, 0.5, 0.], [r, 2.5, 0.], [l, 2.5, 0.]];
-            if objects.len() == 4 {
+            let corners = [[l, bottom, 0.], [r, bottom, 0.], [r, top, 0.], [l, top, 0.]];
+            if matches!(objects.len(), 4 | 5) {
                 // Pack the same glyph coordinates over two different fields,
                 // exactly as the native kit uploader packs a lettered face.
                 let sign = LetterCode {
@@ -73,7 +79,9 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
                     mode: 0,
                     query: 0,
                     ink: 0,
-                    field: if i == 0 { 0 } else { 8 },
+                    // The lower fields need exact division. The upper
+                    // fields can use the shared byte cache without drift.
+                    field: if objects.len() == 4 { [0, 8][i] } else { [10, 11][i] },
                     emblem: 0,
                 };
                 let uv = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
@@ -132,7 +140,7 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
         &vertices,
         &indices,
         &objects,
-        &[0, 1, 2, 3],
+        &[0, 1, 2, 3, 4],
         None,
         &[],
     )
@@ -250,7 +258,7 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
             assert_eq!(stats.consumed_serial, stats.submitted_serial);
             let n = stats.nanite;
             let v = visibility.unwrap();
-            let mut pixels = [0u32; 5];
+            let mut pixels = [0u32; 6];
             let mut seen_color = std::collections::BTreeSet::new();
             let mut sign_fields = [false; 2];
             let (rgba, z) = image.split_at(plane as usize);
@@ -262,11 +270,11 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
                     continue;
                 }
                 let panel = if let Some(([object, material, _, _], _, _)) = owner {
-                    assert!(object < 4);
+                    assert!(object < 5);
                     assert_eq!(objects[object as usize].material, material);
                     object as usize
                 } else {
-                    4
+                    5
                 };
                 pixels[panel] += 1;
                 if panel == 0 {
@@ -296,21 +304,22 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
             assert_eq!(diff, None, "final camera color/depth changed frame {frame}");
             let runtime = stats.nanite_runtime();
             if diagnostics {
-                assert_eq!(n.kit_paint_decodes, 2);
+                assert_eq!(n.kit_paint_decodes, 3);
                 assert_eq!(n.kit_paint_measured, 1);
                 assert_eq!(
                     n.kit_visible_samples,
-                    pixels[0] + pixels[1] + pixels[2] + pixels[3]
+                    pixels[0] + pixels[1] + pixels[2] + pixels[3] + pixels[4]
                 );
-                // Both paints in the first slot and the textured panel
-                // have constant RGB. The gradient and the signs resolve in the fragment.
-                assert_eq!(n.kit_compute_reads, pixels[0] + pixels[1]);
+                // Flat paint, textured panel and compatible sign fields
+                // use compute. The gradient and precision-sensitive
+                // fields retain the ordinary expression.
+                assert_eq!(n.kit_compute_reads, pixels[0] + pixels[1] + pixels[4]);
                 assert_eq!(n.kit_fragment_decodes, pixels[2] + pixels[3]);
                 assert_eq!(
                     n.kit_compute_reads + n.kit_fragment_decodes,
                     n.kit_visible_samples
                 );
-                assert_eq!(n.kit_ordinary_decodes, pixels[4]);
+                assert_eq!(n.kit_ordinary_decodes, pixels[5]);
                 assert_eq!(n.kit_audit_measured, 1);
                 assert_eq!(n.kit_entered, n.kit_visible_samples);
                 assert_eq!(n.kit_completed, n.kit_entered);

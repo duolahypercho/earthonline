@@ -416,11 +416,62 @@ impl Shading {
     }
 }
 
+// The channel cache decodes UNORM8. A sign uses explicit division by
+// 255 instead. Share only colors whose components round identically
+// under both division and reciprocal multiplication. Other fields keep
+// the original shader expression, even on a GPU that happens to agree.
+fn sign_paint(field: usize) -> u32 {
+    let rgb = eo_kit::clutter::sign_field_tint(field);
+    if rgb.iter().any(|&v| f32::from(v) / 255.0 != f32::from(v) * (1.0 / 255.0)) {
+        return u32::MAX;
+    }
+    u32::from_le_bytes([rgb[0], rgb[1], rgb[2], 0])
+}
+
 fn source() -> String {
+    // Use the camera's own letter decoder and eo-kit's source palette.
+    // Material selection and glyph sampling remain in the camera shader.
+    let draw = crate::wgsl!("../../draw.wgsl");
+    let code = &draw[draw.find("struct SgnCode {").expect("letter code")..];
+    let decode = code.find("fn sgn_decode(").expect("letter decoder");
+    let code = &code[..decode + code[decode..].find("\n}").expect("decoder end") + 2];
+    let fields = eo_kit::clutter::SIGN_FIELD_COUNT;
+    let palette = (0..fields)
+        .map(|i| format!("{}u", sign_paint(i)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let signs = crate::look::shader_features().facade_clutter;
     format!(
-        "{}\n{}\n{}",
+        "const SGN_FIELD_COUNT: u32 = {fields}u;\n{code}\n\
+         const FIELD_PAINT = array<u32, {fields}>({palette});\n\
+         const LETTERS_ENABLED = {signs};\n{}\n{}\n{}",
         crate::wgsl!("../../cluster_geometry/nanite_pages/visibility.wgsl"),
         super::material_source(),
         crate::wgsl!("shading.wgsl")
     )
+}
+
+#[test]
+fn nanite_shading_sign_palette_validates_with_or_without_lettering() {
+    use wgpu::naga::{front::wgsl, valid::{Capabilities, ValidationFlags, Validator}};
+
+    // Both variants need a valid material kernel even if no signs are
+    // currently resident. Check the mixed camera fixture's decisions too.
+    for enabled in [false, true] {
+        let mut features = crate::look::shader_features();
+        features.facade_clutter = enabled;
+        let shader = crate::look::with_shader_features(features, source);
+        let module = wgsl::parse_str(&shader)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&shader)));
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .unwrap();
+    }
+    for i in [0, 8] {
+        assert_eq!(sign_paint(i), u32::MAX);
+    }
+    for i in [10, 11] {
+        let [r, g, b] = eo_kit::clutter::sign_field_tint(i);
+        assert_eq!(sign_paint(i).to_le_bytes(), [r, g, b, 0]);
+    }
 }

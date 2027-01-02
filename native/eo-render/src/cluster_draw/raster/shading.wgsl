@@ -69,14 +69,34 @@ fn decode_paint(slot: u32, tri: u32, base: u32, src: u32) {
     // evaluate one corner in compute and then redo it in the fragment.
     let offset = slots[base + 3u];
     var raw = 0u;
+    var code = 0u;
     for (var i = 0u; i < 3u; i++) {
         let index = indices[src + i];
         let vertex = index + offset;
         if (select((vertex < index), (vertex > index), bitcast<i32>(offset) < 0) ||
             vertex >= arrayLength(&vertices) / 5u) { return; }
         let color = vertices[vertex * 5u + 4u];
-        if (i != 0u && color != raw) { return; }
-        raw = color;
+        let letter = vertices[vertex * 5u + 3u] & 0xff00ff00u;
+        if (i == 0u) {
+            code = letter;
+            raw = color;
+        } else if (((letter ^ code) & 0x80000000u) != 0u) {
+            return;
+        } else if ((code & 0x80000000u) != 0u) {
+            // Varying glyph UVs are expected. The packed normal code,
+            // atlas cell and palette index must agree at all corners.
+            if (letter != code || ((color ^ raw) & 0xffff0000u) != 0u) { return; }
+        } else if (color != raw) {
+            return;
+        }
+    }
+    if ((code & 0x80000000u) != 0u) {
+        // Reject invalid SNORM bytes before -128 could alias -127.
+        if (!LETTERS_ENABLED || (code >> 24u) == 128u || (code & 0xff00u) == 0x8000u) { return; }
+        let normal = unpack4x8snorm(code);
+        let decoded = sgn_decode(normal.y, normal.w, unpack4x8unorm(raw).b);
+        raw = FIELD_PAINT[decoded.field];
+        if (raw == 0xffffffffu) { return; }
     }
     decode_channel(raw & 255u);
     decode_channel((raw >> 8u) & 255u);

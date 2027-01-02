@@ -87,13 +87,6 @@ fn nanite_compare_paint(color: vec3f, resolved: vec4f) {
     }
 }
 
-// Sign fields have already been decoded by the original material shader.
-// Their vertex bytes describe the glyph and must never be used as paint.
-fn nanite_sign_paint() {
-    nanite_paint_seen = true;
-    nanite_record_fragment_decode();
-}
-
 fn nanite_finish_kit() {
     if (nanite_stamp == 0u) { return; }
     let old = atomicOr(&nanite_feedback[nanite_stamp], 0x80000000u);

@@ -720,6 +720,7 @@ fn compare_ownership(check: MaterialCheck) {
             &[
                 "active",
                 "first gradient",
+                "mixed letter code",
                 "second gradient",
                 "stale",
                 "no vertices",
@@ -736,7 +737,7 @@ fn compare_ownership(check: MaterialCheck) {
             }
             let routed = !matches!(mode, "bypass" | "overflow");
             let first_hit = matches!(mode, "active" | "second gradient");
-            let second_hit = matches!(mode, "active" | "first gradient");
+            let second_hit = matches!(mode, "active" | "first gradient" | "mixed letter code");
             if paint {
                 // The probe emits the same exact two paint values regardless
                 // of the bytes compute sees. A stale channel table would
@@ -744,6 +745,9 @@ fn compare_ownership(check: MaterialCheck) {
                 let mut input = vertices;
                 match mode {
                     "first gradient" => input[1].color = 0,
+                    // The RGB bytes still match. One lettered corner
+                    // makes them unsafe to interpret as ordinary paint.
+                    "mixed letter code" => input[1].normal = 0xff7f8100,
                     "second gradient" => input[4].color = 0,
                     "stale" => input.iter_mut().for_each(|v| v.color = 0),
                     _ => {}
@@ -901,7 +905,7 @@ fn compare_ownership(check: MaterialCheck) {
                     decoded,
                     match mode {
                         "active" | "stale" => count,
-                        "first gradient" | "second gradient" => 1,
+                        "first gradient" | "second gradient" | "mixed letter code" => 1,
                         _ => 0,
                     },
                     "{mode} split={split}"
