@@ -422,6 +422,20 @@ mod tests {
             .unwrap();
         let di = &src[section..];
         let di = &di[..di.find("// sf:end").unwrap()];
+        // Exercise the real standalone DI receiver export. A packed person's
+        // diffuse response is tripled before the Rgba8Unorm attachment store.
+        use crate::look::{ShaderFeatures, with_shader_features};
+        let features = ShaderFeatures {
+            restir_di: true,
+            physical_materials: true,
+            ..ShaderFeatures::NONE
+        };
+        let receiver = with_shader_features(features, || {
+            crate::rt_composite::receiver_wgsl("AgOut", "ag_shade(in)")
+        });
+        let compact_b = receiver.lines()
+            .find(|line| line.trim_start().starts_with("out.b ="))
+            .unwrap();
         let solar = |name: &str| src.lines().find(|l| l.contains(name)).unwrap();
         let pack = |props| {
             let raw = String::from("out.k = rtg_k;");
@@ -431,7 +445,7 @@ mod tests {
             r#"
 {sample}
 struct View {{ restir: vec4f, size: vec4f }}
-struct Out {{ n: vec4f, k: vec4f }}
+struct Out {{ n: vec4f, k: vec4f, b: vec4f }}
 var<private> rc_view: View;
 var<private> captured_k: vec2u;
 fn read_key() -> vec4f {{
@@ -440,23 +454,32 @@ fn read_key() -> vec4f {{
 var<private> test: u32;
 const RC_GLASS_ALPHA = 0.85;
 fn response(p: vec2i, level: i32) -> vec4f {{
+    if (test >= 10u) {{
+        var out: Out;
+        let rtg_b = vec4f(.25, .125, .0625, 1.);
+        {compact_b}
+        return unpack4x8unorm(pack4x8unorm(out.b));
+    }}
     return vec4f(select(vec3f(0.5), vec3f(0.), test == 7u), 1.);
 }}
 fn rc_upsample_restir(p: vec2i, vd: f32, n_full: vec3f) -> RcSample {{
     // di:proof rc_positive_tap = test != 5u;
     // di:proof rc_nearest_di = test == 2u;
     return rc_value(select(vec4f(1., 2., 3., 1.), vec4f(0.), test == 8u),
-                    select(1., 0., test == 5u || test == 6u));
+                    select(1., 0., test == 5u || test == 6u || test == 12u));
 }}
 @group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
 @compute @workgroup_size(1)
 fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     if (id.x != 0u) {{ return; }}
-    rc_view = View(vec4f(1.,1.,0.,0.), vec4f(5.,1.,10.,1.));
-    for (var i=0u; i<10u; i++) {{
+    rc_view = View(vec4f(1.,1.,0.,0.), vec4f(7.,1.,14.,1.));
+    for (var i=0u; i<14u; i++) {{
+        if (i == 11u || i == 13u) {{ continue; }}
         test = i;
+        rc_view.restir.x = select(1., 2., i >= 10u);
+        // di:proof if (i == 10u) {{ rc_counts.mode = 1u; }}
         let p = vec2i(i32(i), 0);
-        let gn = vec4f(.5, .5, 1., select(select(.67, .333, i == 3u), 1., i == 4u));
+        let gn = vec4f(.5, .5, 1., select(select(.67, 1. / 3., i == 3u || i >= 10u), 1., i == 4u));
         let rtg_k = select(vec4f(0.), vec4f(0.5, 0.25, 0.125, 0.75), i == 0u || i == 9u);
         var out: Out;
         out.n = gn;
@@ -475,6 +498,17 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         {di}
         results[i*2u] = vec4f(add, vis_csm);
     }}
+    // Full-resolution people at 10 and 12 share one response, with one rejected tap.
+    // di:proof for (var j = 0u; j < 4u; j++) {{
+    // di:proof     results[19][j] = bitcast<f32>(atomicLoad(&rc_counts.surfaces[20u+j]));
+    // di:proof     results[21][j] = bitcast<f32>(atomicLoad(&rc_counts.surfaces[26u+j]));
+    // di:proof }}
+    // di:proof for (var j = 0u; j < 3u; j++) {{
+    // di:proof     results[23][j] = bitcast<f32>(atomicLoad(&rc_counts.samples[41u+j]));
+    // di:proof     results[25][j] = bitcast<f32>(atomicLoad(&rc_counts.samples[52u+j]));
+    // di:proof }}
+    // di:proof results[23].w = f32(atomicLoad(&rc_counts.samples[33]));
+    // di:proof results[25].w = f32(atomicLoad(&rc_counts.samples[44]));
     // di:proof results[1] = vec4f(f32(atomicLoad(&rc_counts.rows[4])), f32(atomicLoad(&rc_counts.rows[14])), f32(atomicLoad(&rc_counts.rows[24])), f32(atomicLoad(&rc_counts.rows[34])));
     // di:proof results[3] = vec4f(f32(atomicLoad(&rc_counts.rows[11])), f32(atomicLoad(&rc_counts.rows[22])), f32(atomicLoad(&rc_counts.rows[20])), f32(atomicLoad(&rc_counts.rows[23])));
     // di:proof results[5] = vec4f(f32(atomicLoad(&rc_counts.glass)), f32(atomicLoad(&rc_counts.rows[29])), f32(atomicLoad(&rc_counts.rows[25])), bitcast<f32>(atomicLoad(&rc_counts.rows[28])));
@@ -504,10 +538,14 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
             .replace("textureLoad(rc_gb_b, ", "response(");
         let mut words = [0u32; BYTES as usize / 4];
         words[0] = 2;
-        words[INPUT..INPUT + 7].copy_from_slice(&[3, 0.2f32.to_bits(), 0, 0.6f32.to_bits(), 0, 0.4f32.to_bits(), 0]);
+        let pixels = [2u32, 6, 4, 10, 12];
+        words[INPUT] = pixels.len() as u32;
+        for (i, x) in pixels.into_iter().enumerate() {
+            words[INPUT + 1 + i * 2] = (x as f32 / 14.).to_bits();
+        }
         crate::metal_energy_tests::read_grid_with_input(
             kernel,
-            10,
+            14,
             1,
             mark.then_some((BINDING, bytemuck::cast_slice(&words))),
         )
@@ -526,7 +564,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         }
         assert_eq!(
             &marked[0][4..],
-            &[2., 1., 1., 1.],
+            &[2., 1., 1., 2.],
             "lit opaque, props, cars and people"
         );
         assert_eq!(
@@ -540,7 +578,23 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
             "excluded glass, nearest, car pixel and blue channel"
         );
         let y = 0.5 * 0.2126 + 0.7152 + 1.5 * 0.0722;
-        for (actual, expected) in marked[3][4..].iter().zip([2.*y, y, y, y]) {
+        let raw = [191., 96., 48., 255.].map(|v: f32| v / 255.);
+        assert_eq!(marked[11][7], 35., "positive person");
+        assert_eq!(&marked[12][4..], &[0., 0., 0., 33.], "rejected person and zero gain");
+        assert_eq!(&marked[12][..3], &[0.; 3], "rejected lighting");
+        for row in [9, 10] {
+            for (value, expected) in marked[row][4..].iter().zip(raw) {
+                assert!((*value - expected).abs() < 1e-6, "packed response {value} vs {expected}");
+            }
+        }
+        for channel in 0..3 {
+            let gain = raw[channel] / 3.;
+            assert!((marked[11][4 + channel] - gain).abs() < 1e-6);
+            let light = gain * (channel + 1) as f32;
+            assert!((marked[10][channel] - light).abs() < 1e-6, "compact person lighting");
+        }
+        let person_y = (raw[0] * 0.2126 + 2. * raw[1] * 0.7152 + 3. * raw[2] * 0.0722) / 3.;
+        for (actual, expected) in marked[3][4..].iter().zip([2.*y, y, y, y + person_y]) {
             assert!((*actual - expected).abs() < 1e-6, "class Y {actual} vs {expected}");
         }
         assert!((marked[4][4] - (2.*y - 1.)).abs() < 0.0001);
