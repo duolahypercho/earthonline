@@ -30,6 +30,7 @@ def register(grove, enabled, slots, owners):
             and grove["worker_lost"] is False and count(grove["serial"])
             and set(grove["species"]) == set(voxel["species"]), "wrong grove route")
     totals = Counter()
+    unique = Counter()
     used = set()
     assigned = set()
     observed = {}
@@ -81,12 +82,14 @@ def register(grove, enabled, slots, owners):
             require(all_drawn <= resident and drawn == all_drawn & packed and all(
                 pairs[i][key] and (lane != "velocity" or pairs[i]["history"]) for i in all_drawn
             ), f"invalid {lane} owner")
+            unique[lane] += len(all_drawn)
             reported[lane] = sorted(drawn)
             totals[lane + "_draws"] += len(drawn)
         totals.update(triangle_fallback=len(triangles), original_fallback=len(original),
                       stale_rejections=len(stale), slot_changes=changes, admitted=len(packed))
         observed[species] = dict(**reported, slots_changed=changes,
                                  control_camera=sorted(ids(base["camera_sources"]) & triangles),
+                                 control_c0=sorted(ids(base["c0_sources"]) & triangles),
                                  original=len(original), triangles=len(triangles),
                                  shadow_only=sorted(i for i in reported["c0"] if not pairs[i]["camera"]))
     require(len(assigned) == grove["active_pairs"] and len(used) == grove["requested"]
@@ -97,7 +100,15 @@ def register(grove, enabled, slots, owners):
     for name in ("original_fallback", "triangle_fallback", "stale_rejections",
                  *(lane + "_draws" for lane in PASSES)):
         require(count(voxel[name]) and totals[name] == voxel[name], "wrong total " + name)
-    return dict(species=observed, counts=dict(totals), fallback=voxel["fallback"])
+    # The per-source masks collapse repeated draws. Check independent issue counters
+    # across both triangle and voxel owners. A caster can span several virtual pages.
+    issued = {lane: grove.get(lane + "_draws") for lane in PASSES}
+    for lane, draws in issued.items():
+        multiple_pages = lane == "virtual_page" and unique[lane] > 0
+        require(count(draws) and (draws >= unique[lane] if multiple_pages else draws == unique[lane]),
+                f"wrong {lane} submission count")
+    return dict(species=observed, counts=dict(totals), fallback=voxel["fallback"],
+                serial=grove["serial"], issued=issued)
 
 
 def common(args, enabled):
@@ -117,6 +128,7 @@ def pair(on, off):
             and all(a[k] == b[k] for k in ("settings", "poses", "commit", "requested", "reference")),
             "unmatched capture inputs")
     previous = [0, 0]
+    serials = [0, 0]
     generations = [{}, {}]
     owners = {}
     binaries = set()
@@ -138,7 +150,10 @@ def pair(on, off):
             wind = props["wind"]
             require(finite(wind["clock_s"]) and finite(wind["amplitude"]) and finite(wind["speed_norm"]),
                     "missing wind snapshot")
-            seen.append(register(props["groves"], j == 0, generations[j], owners))
+            record = register(props["groves"], j == 0, generations[j], owners)
+            require(record["serial"] > serials[j], "stale grove serial")
+            serials[j] = record["serial"]
+            seen.append(record)
             images.append(y)
             keys.append(([view[k] for k in ("camera", "weather", "size", "time_of_day")],
                          wind, common(shot["command_line"][1:-2], j == 0)))
@@ -157,8 +172,8 @@ def coverage(rows):
         wind = row["wind"]
         for species, data in row["on"]["species"].items():
             swaps += data["slots_changed"]
-            shadow += len(data["shadow_only"])
             baseline = row["off"]["species"].get(species, {})
+            shadow += len(set(data["shadow_only"]).intersection(baseline.get("control_c0", [])))
             shared = set(data["camera"]) & set(baseline.get("control_camera", []))
             if (wind["active"] and wind["amplitude"] > 0 and wind["speed_norm"] > 0
                     and shared.intersection(data["velocity"])):

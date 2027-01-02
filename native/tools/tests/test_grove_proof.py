@@ -1,10 +1,16 @@
 """Exercise grove identity, fallback and motion across fixed-light camera pairs."""
+import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from earth_perf import grove_proof as proof
+
+
+ARGS = "--shots cam --nanite-pages --nanite-lod --nanite-foliage --grove-trees --nanite-groves --sync-capture".split()
 
 
 def frame(enabled=True, source=4, gen=5):
@@ -19,7 +25,8 @@ def frame(enabled=True, source=4, gen=5):
                  species={"tea": packed}, triangle_fallback=int(not enabled), original_fallback=1,
                  stale_rejections=0, fallback="one pending", **{k+"_draws": int(enabled) for k in proof.PASSES})
     return dict(species={"tea": base}, sources=12, serial=12, slots=2, active_pairs=1,
-                worker_lost=False, parked=False, requested=2, original_fallback=1, voxels=voxel)
+                worker_lost=False, parked=False, requested=2, original_fallback=1, voxels=voxel,
+                **{k+"_draws": 1 for k in proof.PASSES})
 
 
 def check(data, enabled=True, generations=None):
@@ -54,6 +61,99 @@ class GroveTests(unittest.TestCase):
         f["voxels"]["species"]["tea"]["pairs"][0]["generation"] = 6
         self.assertRaises(ValueError, check, f)
 
+    def test_issue_counts_check_triangle_and_voxel_owners(self):
+        for enabled in (False, True):
+            for lane in proof.PASSES:
+                key = lane + "_draws"
+                for invalid in (0, True, None, 2):
+                    if lane == "virtual_page" and invalid == 2:
+                        continue
+                    with self.subTest(enabled=enabled, lane=lane, draws=invalid):
+                        f = frame(enabled)
+                        f[key] = invalid
+                        self.assertRaisesRegex(ValueError, "submission count", check, f, enabled)
+            f = frame(enabled)
+            f["virtual_page_draws"] = 3
+            self.assertEqual(check(f, enabled)["issued"]["virtual_page"], 3)
+            f["species"]["tea"]["virtual_page_sources"] = []
+            f["voxels"]["species"]["tea"]["virtual_page_sources"] = []
+            f["voxels"]["virtual_page_draws"] = 0
+            self.assertRaisesRegex(ValueError, "submission count", check, f, enabled)
+
+    def test_mixed_species_draw_each_resident_once(self):
+        data = frame()
+        fallback = frame(False, source=5)
+        base, packed = fallback["species"]["tea"], fallback["voxels"]["species"]["tea"]
+        base["pairs"][0]["slot"] = 0
+        packed["original_fallback_sources"] = [11]
+        packed["reasons"] = {"pending": 1}
+        data["species"]["oak"] = base
+        data["voxels"]["species"]["oak"] = packed
+        data.update(requested=4, original_fallback=2, active_pairs=2)
+        data["voxels"].update(original_fallback=2, triangle_fallback=1)
+        for lane in proof.PASSES:
+            data[lane + "_draws"] = 2
+        result = check(data)
+        self.assertEqual(result["issued"]["camera"], 2)
+        self.assertEqual(result["counts"]["camera_draws"], 1)
+        data["camera_draws"] = 3
+        self.assertRaisesRegex(ValueError, "submission count", check, data)
+
+    def test_shadow_only_requires_matching_control_in_the_same_pose(self):
+        def side(enabled, source):
+            data = frame(enabled, source)
+            for record in (data, data["voxels"]):
+                tea = record["species"]["tea"]
+                for pair in tea["pairs"]:
+                    pair["camera"] = False
+                for lane in ("camera", "velocity"):
+                    tea[lane + "_sources"] = []
+                    record[lane + "_draws"] = 0
+            return check(data, enabled)
+
+        wind = dict(active=True, amplitude=0.1, speed_norm=0.3, clock_s=0)
+        rows = [dict(wind=wind, on=side(True, i), off=side(False, j)) for i, j in [(4, 5), (5, 4)]]
+        report = proof.coverage(rows)
+        self.assertEqual(report["shadow_only"], 0)
+        self.assertIn("shadow-only draws", report["gaps"])
+        rows[0]["off"] = side(False, 4)
+        report = proof.coverage(rows)
+        self.assertEqual(report["shadow_only"], 1)
+        self.assertNotIn("shadow-only draws", report["gaps"])
+
+    def test_stale_grove_serial_is_rejected_independently_on_either_capture(self):
+        def pose(_run, i):
+            return dict(frame=(i + 1) * proof.lights.FRAMES, camera={}, weather={}, size=[1, 1],
+                        time_of_day=12), [0.1]
+
+        def run(folder):
+            args = ARGS + [proof.SWITCHES[folder.name == "on"]]
+            return dict(common=args, settings={}, poses=[dict(name=n) for n in ("a", "b")],
+                        commit="c", requested={}, reference={}, folder=folder)
+
+        def save(folder, name, serial):
+            data = frame(folder.name == "on")
+            data["serial"] = serial
+            build = dict(commit="c", checkout_commit="c", profile="release",
+                         checkout_changed_tracked_files=0, exe_sha256="0" * 64)
+            props = dict(groves=data, wind=dict(active=True, amplitude=0.1, speed_norm=0.3, clock_s=1))
+            shot = dict(build=build, command_line=["app", *run(folder)["common"], "--out", str(folder)],
+                        nanite_foliage=dict(props=props))
+            (folder / (name + ".json")).write_text(json.dumps(shot))
+
+        with TemporaryDirectory() as tmp, patch.object(proof.lights, "plan", run), patch.object(proof.lights, "pose", pose):
+            on, off = Path(tmp) / "on", Path(tmp) / "off"
+            for folder, first in ((on, 21), (off, 12)):
+                folder.mkdir()
+                save(folder, "a", first)
+                save(folder, "b", first + 1)
+            self.assertEqual(proof.pair(on, off)["poses"][1]["off"]["serial"], 13)
+            save(off, "b", 12)
+            self.assertRaisesRegex(ValueError, "stale grove serial", proof.pair, on, off)
+            save(off, "b", 13)
+            save(on, "b", 19)
+            self.assertRaisesRegex(ValueError, "stale grove serial", proof.pair, on, off)
+
     def test_velocity_requires_camera_history(self):
         f = frame()
         f["voxels"]["species"]["tea"]["pairs"][0]["history"] = False
@@ -73,7 +173,7 @@ class GroveTests(unittest.TestCase):
         self.assertEqual(proof.coverage(rows)["moving_species"], [])
 
     def test_isolated_switch_and_prerequisites(self):
-        args = "--shots cam --nanite-pages --nanite-lod --nanite-foliage --grove-trees --nanite-groves --sync-capture".split()
+        args = ARGS
         self.assertEqual(proof.common(args+["--grove-voxels"], True),
                          proof.common(args+["--no-grove-voxels"], False))
         for flags in (args, args+["--grove-voxels", "--no-grove-voxels"],
