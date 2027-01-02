@@ -880,6 +880,44 @@ class Release(unittest.TestCase):
                     self.assertIn(str(copy.resolve()), game.call_args.args[0])
                     self.assertNotIn(str(layer), game.call_args.args[0])
 
+    def test_regional_play_uses_the_recorded_layer_and_rejects_edits(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        layer = self.root / "paths.json"
+        args = ["--play", "--planet", "--planet-clusters", "--devlogs", "--switch-report",
+                "--settings-layer", str(layer)]
+        original = b'{"schema":"eo-scoped-settings/1","at":{"world":{"geometry/footways.splines":0}}}'
+        for changed in (False, True):
+            layer.write_bytes(original)
+            report = self.root / str(changed)
+            copy = report / "capture/settings-layer.json"
+
+            def edit(root, lifetime):
+                (copy if changed else layer).write_bytes(b"{}")
+
+            def ready(cmd, cwd, env, out, folder):
+                print("Earth live READY", file=out)
+                return 0
+
+            with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build", side_effect=edit), \
+                    patch.object(proof, "play_report", side_effect=ready) as game:
+                if changed:
+                    with self.assertRaisesRegex(ValueError, "settings layer changed"):
+                        proof.execute(self.home, wrapper, self.repo, report, args)
+                    game.assert_not_called()
+                else:
+                    self.assertEqual(proof.execute(self.home, wrapper, self.repo, report, args), 0)
+                    inputs = json.loads((report / "inputs.json").read_bytes())
+                    self.assertTrue(inputs["regional_camera"])
+                    self.assertEqual(copy.read_bytes(), original)
+                    self.assertEqual(inputs["layer"]["sha256"], hashlib.sha256(original).hexdigest())
+                    self.assertIn(str(copy.resolve()), game.call_args.args[0])
+                    self.assertNotIn(str(layer), game.call_args.args[0])
+        with self.assertRaisesRegex(ValueError, "single settings layer"):
+            proof.execute(self.home, wrapper, self.repo, self.root / "duplicate", args + args[-2:])
+
     def test_capture_detects_edits_to_its_recorded_copy_before_launch(self):
         self.make_repo()
         self.git("restore", "native/input")

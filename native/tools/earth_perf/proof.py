@@ -863,11 +863,11 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             if (isinstance(clips, list) and clips
                     and all(isinstance(c, dict) and isinstance(c.get("player"), dict) for c in clips)):
                 inputs["skin_clip_evidence"] = True
-        if "--settings-layer" in args:
-            if args.count("--settings-layer") != 1:
-                raise ValueError("Capture needs a single settings layer")
-            args, layer, layer_hash = capture_plan("--settings-layer", args, root, report)
-            inputs["layer"] = dict(path=str(layer.relative_to(report)), sha256=layer_hash)
+    if task in ("--shots", "--clip", "--play") and "--settings-layer" in args:
+        if args.count("--settings-layer") != 1:
+            raise ValueError("Capture needs a single settings layer")
+        args, layer, layer_hash = capture_plan("--settings-layer", args, root, report)
+        inputs["layer"] = dict(path=str(layer.relative_to(report)), sha256=layer_hash)
     if clip_light_grid or lamp_series is not None:
         if clip_light_grid and (not inputs.get("lumen_clip_evidence") or "--light-samples" not in args
                 or "--no-light-samples" in args):
