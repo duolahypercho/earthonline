@@ -3303,13 +3303,13 @@ pub(crate) fn write_capture(ctx: &GpuContext, color: &wgpu::Texture, path: &std:
     crate::display::Frame::read(ctx, color)?.write(path)
 }
 
-/// Draw `cam` once into the offscreen target.
-fn draw(ctx: &GpuContext, renderer: &Renderer, attach: &wgpu::TextureView, resolve: Option<&wgpu::TextureView>, depth: &wgpu::TextureView, cam: &Camera) {
+/// Draw `cam` once into the offscreen target and return the submission for pacing.
+fn draw(ctx: &GpuContext, renderer: &Renderer, attach: &wgpu::TextureView, resolve: Option<&wgpu::TextureView>, depth: &wgpu::TextureView, cam: &Camera) -> wgpu::SubmissionIndex {
     renderer.update(&ctx.queue, cam);
     let mut enc = ctx.device.create_command_encoder(&Default::default());
     renderer.arm_split_finish(); // (`--split-finish`; off: nothing) the captures take the frame loops' path
     renderer.encode(&mut enc, attach, resolve, depth, None);
-    eo_render::pace::submit(&ctx.queue, renderer.finish_frame(enc)); // counted
+    eo_render::pace::submit(&ctx.queue, renderer.finish_frame(enc)) // counted
 }
 
 /// The offscreen colour target read back, tightly packed RGBA8 rows.

@@ -58,6 +58,7 @@ use eo_sky::Kind;
 use glam::DVec3;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -755,6 +756,26 @@ fn observe_grove(args: &crate::Args, raw: &[String]) -> bool {
         && crate::groves_requested(args, raw)
 }
 
+// Both phases wait for draw i-2 before starting draw i. Keep only the two
+// outstanding submissions, even for clips that run for many minutes.
+fn wait_for_slot<T>(pending: &mut VecDeque<T>, wait: impl FnOnce(T) -> Result<()>) -> Result<()> {
+    if pending.len() >= 2 {
+        wait(pending.pop_front().unwrap())?;
+    }
+    Ok(())
+}
+
+fn clip_warmup<T>(mut draw: impl FnMut() -> T, mut wait: impl FnMut(T) -> Result<()>) -> Result<()> {
+    let mut pending = VecDeque::with_capacity(2);
+    for _ in 0..64 {
+        wait_for_slot(&mut pending, &mut wait)?;
+        pending.push_back(draw());
+    }
+    // Queue order means the last completion also covers the preceding draw.
+    // Finish before starting the clip clock, without reading back a frame.
+    wait(pending.pop_back().unwrap())
+}
+
 fn cadence(seconds: f64, fps: f64) -> (usize, usize) {
     ((seconds * 60.0).round() as usize, (60.0 / fps).round().max(1.0) as usize)
 }
@@ -958,9 +979,15 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     // first pose without advancing the clip clock or the simulation.
     io.renderer.look.sky.snap_adaptation();
     io.renderer.look.sky.set_clock(base, 1.0 / 60.0);
-    for _ in 0..64 {
-        super::draw(io.ctx, io.renderer, io.attach, io.resolve, &io.targets.depth, &cam0);
-    }
+    let ctx = io.ctx;
+    let wait = |index| {
+        ctx.device.poll(eo_render::wgpu::PollType::Wait { submission_index: Some(index), timeout: None })
+            .map(|_| ()).map_err(|e| anyhow!("{e}"))
+    };
+    clip_warmup(
+        || super::draw(ctx, io.renderer, io.attach, io.resolve, &io.targets.depth, &cam0),
+        wait,
+    )?;
     let (w, h) = (io.color.width(), io.color.height());
     let (tx, rx) = std::sync::mpsc::sync_channel::<(PathBuf, Vec<u8>)>(8);
     let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
@@ -1001,7 +1028,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     // (`--film-shutter`) the blur's shutter is half a written frame
     eo_render::motion_blur::set_drawn_per_written(every as u32);
     let t0 = Instant::now();
-    let mut subs: Vec<eo_render::wgpu::SubmissionIndex> = Vec::with_capacity(frames + 1);
+    let mut subs = VecDeque::with_capacity(2);
     let (mut records, mut late_max) = (vec![], 0f64);
     let first_bound = io.renderer.frame_bounds().map_or(0, |m| m.frame);
     let mut bank_sources = std::collections::BTreeMap::new();
@@ -1046,9 +1073,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         let sampled_crowd = c.population.is_some() && shots::CrowdSamples::complete(frames + 1)
             && shots::CrowdSamples::slot(i).is_some();
         let last_measured_crowd_frame = sampled_crowd && shots::CrowdSamples::complete(i + 1);
-        if i >= 2 {
-            io.ctx.device.poll(eo_render::wgpu::PollType::Wait { submission_index: Some(subs[i - 2].clone()), timeout: None }).map_err(|e| anyhow!("{e}"))?;
-        }
+        wait_for_slot(&mut subs, wait)?;
         let work_started = sampled_crowd.then(Instant::now);
         let clip_t = i as f64 / 60.0;
         if let Some(d) = &mut drive {
@@ -1354,7 +1379,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             p.gpu_ts_resolve(&mut enc, io.renderer);
         }
         let pending_layers = layers::copy(io.ctx, &mut enc, requests)?;
-        subs.push(eo_render::pace::submit(&io.ctx.queue, [enc.finish()]));
+        subs.push_back(eo_render::pace::submit(&io.ctx.queue, [enc.finish()]));
         let lumen = lumen_sample.map(|saved| saved.read_cards(io.ctx, i)).transpose()?;
         if let (Some((rec, index)), Some(start)) = (sample, started) {
             rec.submitted(index, start);
@@ -1660,6 +1685,47 @@ mod tests {
     use super::*;
 
     const KEYS: &str = r#""keys": [{"t": 0, "eye": [0, 2, 0], "look_at": [0, 2, -1]}, {"t": 1, "eye": [0, 2, 0], "look_at": [1, 2, -1]}]"#;
+
+    #[test]
+    fn clip_warmup_limits_the_queue_and_drains_before_sampling() {
+        use std::cell::Cell;
+        let submitted = Cell::new(0);
+        let completed = Cell::new(0);
+        let mut peak = 0;
+        clip_warmup(
+            || {
+                let index = submitted.get() + 1;
+                submitted.set(index);
+                peak = peak.max(index - completed.get());
+                index
+            },
+            |index| {
+                assert!(index > completed.get() && index <= submitted.get());
+                completed.set(index);
+                Ok(())
+            },
+        ).unwrap();
+        assert_eq!((submitted.get(), completed.get(), peak), (64, 64, 2));
+    }
+
+    #[test]
+    fn clip_warmup_stops_on_a_failed_wait_including_the_final_drain() {
+        for (failed, expected_draws) in [(1, 2), (64, 64)] {
+            let mut submitted = 0;
+            let result = clip_warmup(
+                || {
+                    submitted += 1;
+                    submitted
+                },
+                |index| {
+                    anyhow::ensure!(index != failed, "submission failed");
+                    Ok(())
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(submitted, expected_draws);
+        }
+    }
 
     #[test]
     fn keyed_hour_changes_on_the_requested_tick_and_keeps_both_holds() {
