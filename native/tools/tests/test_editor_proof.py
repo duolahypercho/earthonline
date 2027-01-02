@@ -172,6 +172,27 @@ class EditorProofTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "never presented"):
             switch(initial, request, lambda: initial)
 
+    def test_light_baseline_restarts_on_a_streamed_scene_or_camera_change(self):
+        def state(frame, gen=5, camera=2, pending=0, enabled=True):
+            world = dict(active=enabled, static_generation=gen if enabled else None,
+                         observation_epoch=gen if enabled else None, reset=None)
+            tiles = dict(available=True, pending=pending, eligible=5, installed=5 - pending)
+            return dict(revision="r", presented_revision="r", presented_frame=frame, camera=camera,
+                        rendering=dict(lumen=dict(world_cache=world), rt_scene=dict(far_tiles=tiles)))
+
+        samples = iter([state(1, 2), state(98), state(172, pending=1), state(201, camera=3),
+                        state(290), state(290), state(385), state(386)])
+        stable = editor_proof.stable_light_view(lambda: next(samples), "r")
+        self.assertEqual((stable["first"], stable["frame"], stable["generation"]), (290, 386, 5))
+        control = iter([state(4, enabled=False), state(100, enabled=False)])
+        self.assertIsNone(editor_proof.stable_light_view(lambda: next(control), "r")["generation"])
+        with self.assertRaisesRegex(ValueError, "did not settle"):
+            editor_proof.stable_light_view(lambda: state(1), "r")
+        with self.assertRaisesRegex(ValueError, "presented revision"):
+            editor_proof.stable_light_view(lambda: state(1), "another")
+        with self.assertRaisesRegex(ValueError, "no static generation"):
+            editor_proof.stable_light_view(lambda: state(1, None), "r")
+
     def test_ordinary_editor_waits_for_ground_contact_without_moving_the_camera(self):
         def state(frame, y=76.155754, feet=74.5):
             return dict(revision="play-1", presented_revision="play-1", presented_frame=frame,

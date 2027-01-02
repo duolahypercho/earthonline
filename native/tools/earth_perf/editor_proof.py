@@ -67,6 +67,43 @@ def settled_camera(initial, status, *, atlas=False):
     raise ValueError(f"{label} camera did not settle before the baseline")
 
 
+def stable_light_view(status, revision):
+    """Hold the edited lens through streaming before placing the first lamp."""
+    # Ground contact can settle before the static ray scene catches up. Require
+    # a full comparison interval at one identity. The subsequent proofs still
+    # reject additional resets, even if reuse resumes after those resets.
+    start = last = None
+    previous = None
+    for _ in range(192):
+        reply = status()
+        presented(reply, revision)
+        frame = reply["presented_frame"]
+        if last is not None and frame <= last:
+            continue
+        last = frame
+        render = reply["rendering"]
+        world = render["lumen"]["world_cache"]
+        tiles = (render.get("rt_scene") or {}).get("far_tiles") or {}
+        if not tiles.get("available"):
+            return dict(state="unavailable", frame=frame, revision=revision,
+                        reason=tiles.get("fallback_reason") or "No static ray tiles")
+        generation = world["static_generation"]
+        epoch = world["observation_epoch"]
+        if world["active"] and (type(generation) is not int or type(epoch) is not int):
+            raise ValueError("Active world cache has no static generation or epoch")
+        if tiles["pending"] or world["reset"]:
+            start = previous = None
+            continue
+        key = (reply["camera"], generation, epoch, tiles["installed"], tiles["eligible"])
+        if key != previous:
+            start, previous = frame, key
+        elif frame - start >= 96:
+            return dict(state="stable", first=start, frame=frame, revision=revision,
+                        camera=reply["camera"], generation=generation, epoch=epoch,
+                        installed=tiles["installed"], eligible=tiles["eligible"])
+    raise ValueError("Static ray scene did not settle before the lamp edit")
+
+
 def local_shadow_frame(reply):
     """Keep missing and disabled results distinct from a paired native readback."""
     revision = presented(reply)
@@ -477,6 +514,8 @@ def inspect(live, report):
     presented(status(), rev)
     change(undo=returned, who=partner)
     change(undo=shifted, who=partner)
+    if {"--lumen-hit-cache", "--no-lumen-hit-cache"}.intersection(inputs["args"]):
+        release.save_json(report / "editor-static-view.json", stable_light_view(status, rev))
     observe("03-baseline")
     x, y, z = initial["placement_m"]
     change({"panel": "Point lights"})
