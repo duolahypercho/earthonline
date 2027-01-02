@@ -1010,7 +1010,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             shape = sky_road_angle(l, li.dir, smoothstep(li.cos_outer, li.cos_inner, ca),
                                    ca, li.cos_outer, true, cine, 1.0);
 // sf:SOURCE_LIGHTING+
-            if (fract(li.pad) == 0.25) { shape *= 1. - sky_street_pool.w; }
+            if (li.pad >= -1.0 && (fract(li.pad) == 0.25 || fract(li.pad) == 0.375)) { shape *= 1. - sky_street_pool.w; }
 // sf:end
         } else if (li.kind == 1u) {
             // A low beam as UN ECE R112 shapes one: the hot spot just under
@@ -1068,7 +1068,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             if (li.kind == 3u) {
                 var share = 1.0;
 // sf:SOURCE_LIGHTING+
-                if (fract(li.pad) == 0.25) { share = 1. - sky_street_pool.w; }
+                if (li.pad >= -1.0 && (fract(li.pad) == 0.25 || fract(li.pad) == 0.375)) { share = 1. - sky_street_pool.w; }
 // sf:end
                 if (li.size > 0.0 && li.dir.y < -0.99) {
                     shape = sky_road_angle(l, li.dir, shape, ca, li.cos_outer, false, cine, share);

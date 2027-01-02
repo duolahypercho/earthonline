@@ -8,6 +8,41 @@ fn function<'a>(src: &'a str, name: &str) -> &'a str {
 }
 
 #[test]
+fn direct_road_shadow_slots_preserve_only_pool_tags_and_storey_cuts() {
+    use crate::wgsl_cpu::{Shader, V};
+    let common = crate::look::sf_select(crate::wgsl!("../look_common.wgsl"));
+    let src = [
+        function(crate::wgsl!("../light_shadow.wgsl"), "ls_receiver_pad"),
+        function(&common, "lk_di_support"),
+    ].join("\n");
+    let shader = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap());
+    for kind in [0, 1, 3, 4, 11] {
+        for slot in [-1., 1., 31.] {
+            for (original, tag) in [
+                (0., 0.), (0.125, 0.), (0.25, 0.25), (0.375, 0.375),
+                (-0.75, 0.25), (-0.625, 0.375), (3.25, 0.25), (8.375, 0.375),
+                (-999.75, 0.), (-999.625, 0.),
+            ] {
+                let road = matches!(kind, 0 | 3);
+                let expected = if original < -500. && slot < 1. {
+                    original
+                } else if road {
+                    slot + tag
+                } else {
+                    slot
+                };
+                let pad = shader.call("ls_receiver_pad", vec![V::U(kind), V::F(original), V::F(slot)])
+                    .unwrap().f();
+                assert_eq!(pad, expected, "kind {kind}, input {original}, slot {slot}");
+                let allowed = shader.call("lk_di_support",
+                    vec![V::U(kind), V::F(4.), V::F(1.), V::F(0.), V::F(pad)]).unwrap();
+                assert_eq!(allowed, V::B(!(road && tag == 0.375)), "kind {kind}, pad {pad}");
+            }
+        }
+    }
+}
+
+#[test]
 fn direct_diffuse_has_one_owner_gpu() {
     for pt in [false, true] {
         let flags = ShaderFeatures {
@@ -62,10 +97,11 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     {receiver}
     let pigment = vec3f(0.25, 0.5, 0.75);
     let original = select(select(select(0u, 5u, i == 8u), 6u, i == 9u), 10u, i == 10u);
-    let kind = select(original, 3u, i >= 17u);
+    let kind = select(original, 3u, (i >= 17u && i < 22u) || i >= 25u);
     var pad = 0.;
     if (i >= 14u) {{
-        pad = array(.25, -.75, 12.25, .25, -.75, 12.25, 1., -999.75)[i - 14u];
+        pad = array(.375, -.625, 12.375, .375, -.625, 12.375, 1., -999.75,
+                    .25, -.75, 12.25, .25, -.75, 12.25, -999.625)[i - 14u];
     }}
     let li = RtLocalLight(kind, select(4., 0.1, i == 11u), 1., 0.2, pad);
     let d2_raw = select(0.001, 16., i == 12u);
@@ -80,10 +116,10 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
 "#
         );
         let rows =
-            crate::metal_energy_tests::read_grid(probe, 22, 1).expect("GPU readback required");
-        assert_eq!(rows.len(), 22);
+            crate::metal_energy_tests::read_grid(probe, 29, 1).expect("GPU readback required");
+        assert_eq!(rows.len(), 29);
         for (i, row) in rows.iter().enumerate() {
-            let ray = !pt && matches!(i, 0 | 13 | 20 | 21);
+            let ray = !pt && matches!(i, 0 | 13 | 20..=28);
             let rgb = [0.25, 0.5, 0.75];
             assert_eq!(
                 &row[..3],
@@ -459,11 +495,12 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         skyu.extra.y = select(0., 1., optics && i >= 4u);
         skyu.lamps.x = select(0., 1., optics && i < 4u);
         skyu.atmo.y = select(-.3, 0., i == 2u);
-        // The last row points straight at a bright tagged source. The
-        // ordinary rows exercise the full angular distribution as before.
-        let mapped = id.y == 4u;
-        let pad = select(0., array(.25, -.75, 1.25, 2.25, 3.25, 8.25, 32.25, 63.25)[i], mapped);
-        let c = select(array(.16, .23, .35, .48268, .66, .82, .97, 1.)[i], 1., mapped);
+        // Exercise the angular distribution on nearby lamps with or
+        // without a shadow slot. The last row is the bright handoff.
+        let handoff = id.y == 4u;
+        let near_pad = array(.25, -.75, 1.25, 2.25, 3.25, 8.25, 32.25, 63.25)[i];
+        let pad = select(near_pad, near_pad + .125, handoff);
+        let c = select(array(.16, .23, .35, .48268, .66, .82, .97, 1.)[i], 1., handoff);
         let ray = vec3f(sqrt(1.-c*c), c, 0.);
         let lean = select(vec3f(.05, -1., 0.), vec3f(0., -1., .05), i % 2u == 0u);
         let axis = select(normalize(lean), vec3f(0., -1., 0.), optics || i >= 6u);
@@ -506,7 +543,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         check_road_probe(slot, row, sky, night);
     }
     for (slot, row) in rows[32..].iter().enumerate() {
-        assert_eq!(*row, [0.; 8], "mapped road lamp still sampled at {slot}, sky={sky}, night={night}");
+        assert_eq!(*row, [0.; 8], "transition road lamp still sampled at {slot}, sky={sky}, night={night}");
     }
     for (slot, row) in rows[..16].iter().enumerate() {
         let i = slot % 8;

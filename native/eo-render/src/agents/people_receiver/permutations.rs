@@ -328,9 +328,15 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         RtLocalLight(4u, 4., -0.2, 1., 0.),
         RtLocalLight(11u, 0., -0.2, 1., 0.),
         RtLocalLight(2u, 0.11, 0., 1., 0.),
-        RtLocalLight(0u, 4., 0., 1., .25), // pool, sleeping atlas
-        RtLocalLight(0u, 4., 0., 1., -.75), // pool, no assignment
-        RtLocalLight(0u, 4., 0., 1., 1.25), // pool, allocated shadow
+        RtLocalLight(0u, 4., 0., 1., .375), // handoff, sleeping atlas
+        RtLocalLight(0u, 4., 0., 1., -.625), // handoff, no assignment
+        RtLocalLight(0u, 4., 0., 1., 1.375), // handoff, allocated shadow
+        RtLocalLight(3u, 4., 0., 1., .375),
+        RtLocalLight(3u, 4., 0., 1., -.625),
+        RtLocalLight(3u, 4., 0., 1., 3.375),
+        RtLocalLight(0u, 4., 0., 1., .25), // near, sleeping atlas
+        RtLocalLight(0u, 4., 0., 1., -.75), // near, no assignment
+        RtLocalLight(0u, 4., 0., 1., 1.25), // near, allocated shadow
         RtLocalLight(3u, 4., 0., 1., .25),
         RtLocalLight(3u, 4., 0., 1., -.75),
         RtLocalLight(3u, 4., 0., 1., 3.25),
@@ -338,6 +344,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         RtLocalLight(3u, 4., 0., 1., 3.), // ordinary shadow slot
         RtLocalLight(4u, 4., 0., 1., .25), // different emitter family
         RtLocalLight(3u, 4., 0., 1., -999.75), // separate floor cutoff
+        RtLocalLight(4u, 4., 0., 1., .375),
+        RtLocalLight(3u, 4., 0., 1., -999.625),
     );
     let li = lamps[i];
     let ag_trace_diffuse = true;
@@ -368,11 +376,11 @@ fn people_receiver_probe_variants_validate() {
 fn people_receiver_direct_emitter_ownership_matches_trace() {
     for tube in [false, true] {
         let f = ShaderFeatures { rt_interior_emitters: tube, ..profile(true, true) };
-        let rows = crate::metal_energy_tests::read_grid(ownership_probe(f), 23, 1)
+        let rows = crate::metal_energy_tests::read_grid(ownership_probe(f), 31, 1)
             .expect("native GPU adapter is required for the emitter ownership readback");
         let expected_trace = [true, true, true, false, false, false, false, false,
-            tube, tube, true, false, true, false, false, false, false, false, false, true,
-            true, true, true];
+            tube, tube, true, false, true, false, false, false, false, false, false,
+            true, true, true, true, true, true, true, true, true, true, true, true];
         assert_eq!(rows.len(), expected_trace.len());
         for (i, row) in rows.iter().enumerate() {
             let expected = if expected_trace[i] { [0., 1.] } else { [1., 0.] };

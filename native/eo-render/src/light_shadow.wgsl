@@ -836,6 +836,16 @@ fn ls_select() {
     }
 }
 
+// The atlas owns the integer part. Only road lamps keep a map tag,
+// either a nearby pool (.25) or a footprint in the handoff band (.375).
+fn ls_receiver_pad(kind: u32, original: f32, slot: f32) -> f32 {
+    // (`--lamps-stay-on-their-storey`) an unassigned lamp keeps its cutoff.
+    if (original < -500.0 && slot < 1.0) { return original; }
+    let tag = fract(original);
+    let mapped = (kind == 0u || kind == 3u) && original >= -1.0 && (tag == 0.25 || tag == 0.375);
+    return slot + select(0.0, tag, mapped);
+}
+
 /// Each frame light's spare word: a selected lamp's tile + 1, a chosen vehicle's beams' tile + 1,
 /// else -1 (no map; the surfaces' occlusion still multiplies it).
 @compute @workgroup_size(64)
@@ -875,14 +885,7 @@ fn ls_pads(@builtin(global_invocation_id) gid: vec3<u32>) {
         // the frame's lights that read a map: lamps, headlamps (stats)
         atomicAdd(&ls_lists[LS_CAND_WORD + select(1u, 2u, l.kind == 1u)], 1u);
     }
-    // (`--lamps-stay-on-their-storey`) a lamp without a map keeps its storey's cut
-    if (l.pad < -500.0 && pad < 1.0) {
-        pad = l.pad;
-    }
-    // Keep the gather's quarter-slot tag for a road pool. Visibility
-    // reads only positive integer slots. An unassigned tile remains < 0.
-    let mapped = (l.kind == 0u || l.kind == 3u) && fract(l.pad) == 0.25;
-    ls_lights[i].pad = pad + select(0.0, 0.25, mapped);
+    ls_lights[i].pad = ls_receiver_pad(l.kind, l.pad, pad);
 }
 
 // ---- the casters ----
