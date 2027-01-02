@@ -6,6 +6,8 @@
 //! places them; eo-render's `props_lib2::vegetation_models` draws them).
 
 mod palace;
+mod ground_ring;
+pub(super) use ground_ring::GroundRing;
 
 use eo_landmarks::vegetation::{Cover, Kind, Lithology, Plant, Site, Switches};
 use eo_render::props::GpuPropInstance;
@@ -502,6 +504,7 @@ pub fn park_tree_canopy_ok(x: f64, z: f64) -> bool {
 }
 
 pub struct VegGround {
+    pub(super) ground_ring: GroundRing,
     palace_lagoon: Option<eo_landmarks::plaza::Area>,
     palace_park: Option<eo_landmarks::plaza::Area>,
     pub(super) palace_width: Option<f64>,
@@ -602,7 +605,7 @@ impl VegGround {
             }
         };
         let palace_width = crate::palace_walk_width(&street);
-        VegGround { palace_lagoon, palace_park, palace_width, park, grid, street, portal_ground, land, water, switches, g3, naip, city, bedrock, presidio: presidio(), presidio_ring, paved_plazas, baker_south_z: game_xz(BAKER_STRIP_SOUTH_LAT, -122.48).1, serpentine: serpentine_bound(), tiles, farshore }
+        VegGround { ground_ring: Default::default(), palace_lagoon, palace_park, palace_width, park, grid, street, portal_ground, land, water, switches, g3, naip, city, bedrock, presidio: presidio(), presidio_ring, paved_plazas, baker_south_z: game_xz(BAKER_STRIP_SOUTH_LAT, -122.48).1, serpentine: serpentine_bound(), tiles, farshore }
     }
 
     /// Inside the Presidio: its mapped park polygon, or Baker Beach's strip.
@@ -693,6 +696,10 @@ impl VegGround {
     /// resolving SF terrain and regional farshore peaks.
     pub fn fast_height(&self, x: f64, z: f64) -> Option<f64> {
         self.grid.height(x, z).or_else(|| self.farshore_height(x, z))
+    }
+
+    pub(super) fn fine_center(&self, (x, z): (i32, i32)) -> Option<f64> {
+        self.fast_height((x as f64 + 0.5) * FINE_CELL_M, (z as f64 + 0.5) * FINE_CELL_M)
     }
 
     /// The drawn ground's height at (x, z): the detail ground where one is
@@ -1110,25 +1117,29 @@ pub fn instances(plants: &[Plant], out: &mut Vec<GpuPropInstance>, counts: &mut 
     for p in plants {
         let name = plant_name(p.kind);
         *counts.entry(name).or_insert(0) += 1;
-        let crown=match p.kind {
-            Kind::Tree(sp) | Kind::ForkedTree(sp) if p.grad[0]!=0.0 => {
-                let (h,r)=eo_landmarks::vegetation::FAR_TREE_SIZE[sp as usize];
-                Some(pack_grad([p.grad[0],r/h]))
-            }
-            _=>None,
-        };
-        out.push(GpuPropInstance {
-            pos: [p.pos[0] as f32, p.pos[1] as f32, p.pos[2] as f32],
-            yaw: p.yaw as f32,
-            scale: p.scale,
-            model: model_of(p.kind),
-            variant: (p.rank * 255.0) as u32 | if crown.is_some() {1<<30} else {0}
-                | if matches!(p.kind, Kind::Shrub(_)) && p.tip == eo_landmarks::headland::TIP_FAR_SCRUB { vm::FAR_SCRUB_BIT } else {0},
-            // the alpha byte carries the grass tip word (eo_landmarks::vegetation::meadow_tip; 255 none).
-            lamp: (pack_tint(p.tint) & 0x00ff_ffff) | ((p.tip as u32) << 24),
-            slope: p.rank,
-            pad: crown.unwrap_or_else(||pack_grad(p.grad)),
-        });
+        out.push(instance(p));
+    }
+}
+
+pub(super) fn instance(p: &Plant) -> GpuPropInstance {
+    let crown=match p.kind {
+        Kind::Tree(sp) | Kind::ForkedTree(sp) if p.grad[0]!=0.0 => {
+            let (h,r)=eo_landmarks::vegetation::FAR_TREE_SIZE[sp as usize];
+            Some(pack_grad([p.grad[0],r/h]))
+        }
+        _=>None,
+    };
+    GpuPropInstance {
+        pos: [p.pos[0] as f32, p.pos[1] as f32, p.pos[2] as f32],
+        yaw: p.yaw as f32,
+        scale: p.scale,
+        model: model_of(p.kind),
+        variant: (p.rank * 255.0) as u32 | if crown.is_some() {1<<30} else {0}
+            | if matches!(p.kind, Kind::Shrub(_)) && p.tip == eo_landmarks::headland::TIP_FAR_SCRUB { vm::FAR_SCRUB_BIT } else {0},
+        // the alpha byte carries the grass tip word (eo_landmarks::vegetation::meadow_tip; 255 none).
+        lamp: (pack_tint(p.tint) & 0x00ff_ffff) | ((p.tip as u32) << 24),
+        slope: p.rank,
+        pad: crown.unwrap_or_else(||pack_grad(p.grad)),
     }
 }
 

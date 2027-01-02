@@ -1117,6 +1117,12 @@ struct TilePack {
     fall: Vec<eo_render::props::FallTree>,
 }
 
+impl TilePack {
+    fn demand(&self) -> [usize; 3] {
+        [self.instances.len(), self.wires.len(), self.lights.len()]
+    }
+}
+
 /// Planned packs an arena had no room for. They keep their place (`Slot::Requested`) and their
 /// plan, and are tried again when an arena's use has changed: asked for anew, each would be
 /// planned again every frame and fail every frame.
@@ -1125,6 +1131,8 @@ struct Held {
     packs: Vec<(TilePack, (u32, u32))>,
     /// What the arenas (instances, wires, lights) had in use when the last pack found no room.
     used: [u32; 3],
+    /// Freeing ranges can change first-fit even if the total use is unchanged.
+    freed: bool,
     /// Said once a run.
     said: bool,
 }
@@ -1139,9 +1147,47 @@ impl Held {
         (!std::mem::replace(&mut self.said, true)).then(|| format!("props: {arena} arena full, tiles wait for room"))
     }
 
-    /// The packs to try again: all of them once the arenas' use has changed, else none.
+    fn cancel(&mut self, ring: u8, gone: &HashSet<Key>) {
+        self.packs.retain(|(p, _)| p.ring != ring || !gone.contains(&p.key));
+    }
+
+    /// Admit retries only on change and when every arena has enough aggregate
+    /// space. An oversized pack stays visible as a blocker until it is retired.
     fn again(&mut self, used: [u32; 3]) -> Vec<(TilePack, (u32, u32))> {
-        if used == self.used { vec![] } else { std::mem::take(&mut self.packs) }
+        if !std::mem::take(&mut self.freed) && used == self.used {
+            return vec![];
+        }
+        self.used = used;
+        let capacity = [INSTANCE_CAPACITY, WIRE_CAPACITY, LIGHT_CAPACITY];
+        let mut retry = vec![];
+        for entry in std::mem::take(&mut self.packs) {
+            let need = entry.0.demand();
+            if (0..3).all(|i| need[i] <= capacity[i].saturating_sub(used[i]) as usize) {
+                retry.push(entry);
+            } else {
+                self.packs.push(entry);
+            }
+        }
+        retry
+    }
+
+    fn blockers(&self, arenas: [&eo_render::kit::RangeAlloc; 3]) -> String {
+        let mut rows = vec![];
+        for (pack, _) in self.packs.iter().take(4) {
+            for ((name, need), arena) in ["instances", "wires", "lights"].into_iter().zip(pack.demand()).zip(arenas) {
+                let cause = if need > arena.capacity as usize {
+                    "oversized"
+                } else if need > (arena.capacity - arena.used) as usize {
+                    "full"
+                } else if arena.first_fit(need as u32).is_none() {
+                    "fragmented"
+                } else {
+                    continue;
+                };
+                rows.push(format!("ring {} {:?} {name} {cause}: need {need}, used {}/{}", pack.ring, pack.key, arena.used, arena.capacity));
+            }
+        }
+        rows.join(", ")
     }
 }
 
@@ -2216,7 +2262,20 @@ impl PropsRuntime {
                     let veg = veg_grid.map(|g| {
                         let land = eo_data::LandCover::load(&paths).map_err(|e| eprintln!("vegetation: land cover not read ({e:#}); classes from the greens only")).ok();
                         let cuts = vegetation::portal_ground(world.structures.as_ref()).cloned();
-                        Arc::new(vegetation::VegGround::new(g, world.street.clone(), cuts, land, veg_water, veg_farshore, veg_switches, &paths.repo_root, park.clone().filter(|_| site_vegetation), palace_garden))
+                        let mut ground = vegetation::VegGround::new(g, world.street.clone(), cuts.clone(), land, veg_water, veg_farshore, veg_switches, &paths.repo_root, park.clone().filter(|_| site_vegetation), palace_garden);
+                        if ground.switches.ground_cover && let Some(park) = park.as_ref() {
+                            // A dry centre passes the fine pump's land test. Keep
+                            // uncertain cells and water margins on the original route.
+                            let mut ring = vegetation::GroundRing::default();
+                            let terrain = |k| ground.fine_center(k).filter(|&h| h > eo_water::SEA_LEVEL_Y + 0.3).map(|h| h as f32);
+                            for (tile, rows) in park.flower_tiles() {
+                                ring.index(tile, rows, &lib.models, terrain, |p| {
+                                    cuts.as_ref().is_none_or(|roads| roads.terrain_cut_at(p.pos[0], p.pos[2]).is_none())
+                                });
+                            }
+                            ground.ground_ring = ring;
+                        }
+                        Arc::new(ground)
                     });
                     // (`--tree-impostors`) the set's layout and the forms' sizes, where the library's street trees carry their camera end
                     let ti_facts = (ti_on && lib.models.iter().any(|m| m.cast[2] != 0))
@@ -2447,8 +2506,8 @@ impl PropsRuntime {
                         continue;
                     };
                     let epoch = (veg_epoch(), eo_props::ground_plants::areas::revision());
-                    let pack = match ring {
-                        RING_FINE => cook_fine(&world, facts.veg.as_deref(), key),
+                    let mut pack = match ring {
+                        RING_FINE => cook_fine(&world, &facts, key),
                         RING_MID => hill_rock::cook_mid(facts.veg.as_deref(), key),
                         _ => cook(&world, &source, &junctions, key, &p2, &facts),
                     };
@@ -2459,7 +2518,16 @@ impl PropsRuntime {
                             let s = world.js.spec(&c.car.spec)?;
                             Some((c.car.pos, c.y as f64, c.car.yaw, [s.length * veh_scale, s.width * veh_scale, s.height * veh_scale]))
                         });
+                        // Static ground plants retain their collision tile. Append after
+                        // all breakable slots, then submit only the street draw owners.
+                        let street_n = pack.instances.len();
+                        if let (Some(veg), Some(park)) = (&facts.veg, &facts.park) {
+                            let rows = park.flower_tile(key);
+                            pack.instances.extend(veg.ground_ring.owned(key).iter().enumerate()
+                                .filter(|(_, owned)| **owned).map(|(i, _)| vegetation::instance(&rows[i])));
+                        }
                         ps.publish(key, &pack.instances, cars, |x, z| world.ground(x, z));
+                        pack.instances.truncate(street_n);
                     }
                     in_flight.fetch_sub(1, Ordering::SeqCst);
                     if tx.send((pack, epoch)).is_err() {
@@ -2524,7 +2592,8 @@ impl PropsRuntime {
             open.push("evicting".into());
         }
         if !self.held.packs.is_empty() {
-            open.push(format!("{} packs wait for room in an arena", self.held.packs.len()));
+            let why = self.held.blockers([&self.alloc, &self.wire_alloc, &self.light_alloc]);
+            open.push(format!("{} packs wait for room in an arena ({why})", self.held.packs.len()));
         }
         if self.veg_epoch != veg_epoch() {
             open.push(format!("veg epoch {} of {}", self.veg_epoch, veg_epoch()));
@@ -2810,6 +2879,7 @@ impl PropsRuntime {
             if n > 0 {
                 renderer.write(&ctx.queue, Target::PropInstances, at as u64 * 48, bytemuck::cast_slice(&vec![EMPTY; n as usize]));
                 self.alloc.free(at, n);
+                self.held.freed = true;
             }
             self.yards_bounds = None;
             self.rt_yards.clear();
@@ -2920,12 +2990,14 @@ impl PropsRuntime {
                 gone.push(k);
             }
             let gone_set: HashSet<Key> = gone.iter().copied().collect();
+            self.held.cancel(0, &gone_set);
             for k in &gone_set {
                 self.outbox.cancel(*k);
             }
             uploads.cancel(|tag| tag & TAG_PROPS == 0 || tag & (eo_render::kit::TAG_KIT | eo_render::street::TAG_STREET | (1 << 60) | (1 << 61) | TAG_FINE | TAG_MID | TAG_BOATS) != 0 || !gone_set.contains(&untag(tag)));
             for k in gone {
                 if let Some(Slot::Resident { at, n, lamps, wire_at, wire_n, light_at, light_n, .. }) = self.slots.remove(&k) {
+                    self.held.freed |= n > 0 || wire_n > 0 || light_n > 0;
                     self.loose.forget(k);
                     if self.empty_instances.len() < n as usize {
                         self.empty_instances.resize(n as usize, EMPTY);
@@ -3029,7 +3101,12 @@ impl PropsRuntime {
                     // (the one that did fit too)
                     self.wire_alloc.free(wat.unwrap_or(0), if wat.is_some() { wn } else { 0 });
                     self.light_alloc.free(lat.unwrap_or(0), if lat.is_some() { ln } else { 0 });
-                    self.errors.extend(self.held.hold(pack, (epoch, drawn_from), used, "wire or light"));
+                    let name = match (wat, lat) {
+                        (None, None) => "wire and light",
+                        (None, _) => "wire",
+                        _ => "light",
+                    };
+                    self.errors.extend(self.held.hold(pack, (epoch, drawn_from), used, name));
                     continue;
                 };
                 let mut lamps = vec![];
@@ -3366,8 +3443,7 @@ impl PropsRuntime {
                 }
                 let k = (tx, tz);
                 let want = if fine {
-                    let (gx, gz) = ((tx as f32 + 0.5) * c, (tz as f32 + 0.5) * c);
-                    let gy = veg.fast_height(gx as f64, gz as f64).unwrap_or(eye.y as f64) as f32;
+                    let gy = veg.fine_center(k).unwrap_or(eye.y as f64) as f32;
                     let d = h2.sqrt().hypot((eye.y - gy).abs());
                     if d > drop {
                         false
@@ -3410,6 +3486,7 @@ impl PropsRuntime {
                 gone.push(k);
             }
             let gone_set: HashSet<Key> = gone.iter().copied().collect();
+            self.held.cancel(ring, &gone_set);
             for k in &gone_set {
                 r.outbox.cancel(*k);
             }
@@ -3417,6 +3494,7 @@ impl PropsRuntime {
             for k in gone {
                 if let Some(Slot::Resident { at, n, .. }) = r.slots.remove(&k) {
                     if n > 0 {
+                        self.held.freed = true;
                         if self.empty_instances.len() < n as usize {
                             self.empty_instances.resize(n as usize, EMPTY);
                         }
@@ -3888,7 +3966,8 @@ fn veg_epoch_on(day: f64, g3: eo_landmarks::vegetation::Gg3) -> u32 {
 }
 
 /// Plant one fine cell (grass, tufts, wildflowers) as instances (worker thread).
-fn cook_fine(world: &PropsWorld, veg: Option<&vegetation::VegGround>, key: Key) -> TilePack {
+fn cook_fine(world: &PropsWorld, facts: &LibFacts, key: Key) -> TilePack {
+    let veg = facts.veg.as_deref();
     let t0 = Instant::now();
     let mut instances = vec![];
     let mut extra_counts: HashMap<&'static str, usize> = HashMap::new();
@@ -3950,6 +4029,14 @@ fn cook_fine(world: &PropsWorld, veg: Option<&vegetation::VegGround>, key: Key) 
     }
     // (`grass/stand.height_scale`; nothing with none set)
     eo_render::veg_family::catalog::plant_settings::plant_cell(&mut instances);
+    // These rows kept their authored transforms in the street cook. Their roots
+    // were checked against the same portal cuts when the cells were indexed.
+    if let (Some((tile, rows)), Some(park)) = (veg.and_then(|v| v.ground_ring.rows(key)), &facts.park) {
+        let source = park.flower_tile(tile);
+        for &i in rows {
+            vegetation::instances(std::slice::from_ref(&source[i as usize]), &mut instances, &mut extra_counts);
+        }
+    }
     TilePack { key, ring: RING_FINE, instances, lives: vec![], parked: vec![], counts: HashMap::new(), ms: t0.elapsed().as_secs_f64() * 1e3, wires: vec![], lights: vec![], overhead_ms: 0.0, extra_counts, far: vec![], fall: vec![] }
 }
 
@@ -4145,7 +4232,11 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     }
     if let Some(park) = &facts.park {
         let cover = veg.is_some_and(|v| v.switches.ground_cover);
-        plants.extend(park.flower_tile(key).iter().copied().filter(|p| cover || matches!(p.kind, eo_landmarks::vegetation::Kind::Verge(f) if !f.is_plant()) || matches!(p.kind, eo_landmarks::vegetation::Kind::Hummingbird | eo_landmarks::vegetation::Kind::Mallard(_) | eo_landmarks::vegetation::Kind::WornTurf(_) | eo_landmarks::vegetation::Kind::TeaTree(_))));
+        let fine = veg.map_or(&[][..], |v| v.ground_ring.owned(key));
+        plants.extend(park.flower_tile(key).iter().enumerate()
+            .filter(|(i, _)| !fine.get(*i).copied().unwrap_or(false))
+            .map(|(_, p)| *p)
+            .filter(|p| cover || matches!(p.kind, eo_landmarks::vegetation::Kind::Verge(f) if !f.is_plant()) || matches!(p.kind, eo_landmarks::vegetation::Kind::Hummingbird | eo_landmarks::vegetation::Kind::Mallard(_) | eo_landmarks::vegetation::Kind::WornTurf(_) | eo_landmarks::vegetation::Kind::TeaTree(_))));
         for crown in park.survey_tile(key) {
             if let Some(scale) = crown.palm_scale {
                 let t = crown.stem;
@@ -5397,6 +5488,49 @@ mod tests {
         let mut fine = WindUpload { pending: Some(TAG_PROPS | TAG_FINE | tag_of(key)), slots: vec![93] };
         assert!(!fine.settle(&tags));
         assert_eq!(fine.slot(0), u32::MAX);
+    }
+
+    #[test]
+    fn held_prop_blockers_retire_without_losing_other_rings() {
+        use eo_render::kit::RangeAlloc;
+        let key = (-3, 1);
+        let pack = |ring, n| TilePack {
+            key, ring, instances: vec![EMPTY; n], lives: vec![], parked: vec![], counts: HashMap::new(), ms: 0.0,
+            wires: vec![], lights: vec![], overhead_ms: 0.0, extra_counts: HashMap::new(), far: vec![], fall: vec![],
+        };
+        let mut held = Held::default();
+        let mut arena = RangeAlloc::new(INSTANCE_CAPACITY);
+        let other = RangeAlloc::new(3);
+        let a = arena.alloc(6).unwrap();
+        let b = arena.alloc(6).unwrap();
+        let c = arena.alloc(6).unwrap();
+        arena.alloc(INSTANCE_CAPACITY - 18).unwrap();
+        let used = [arena.used, 0, 0];
+        let _ = held.hold(pack(0, 11), (1, 0), used, "instance");
+        let _ = held.hold(pack(RING_FINE, INSTANCE_CAPACITY as usize + 1), (1, 0), used, "instance");
+        let why = held.blockers([&arena, &other, &other]);
+        assert!(why.contains("instances full: need 11"));
+        assert!(why.contains("instances oversized"));
+        assert!(held.again([arena.used, 1, 1]).is_empty());
+        arena.free(a, 6);
+        arena.free(c, 6);
+        assert!(held.blockers([&arena, &other, &other]).contains("fragmented"));
+        let used = [arena.used, 0, 0];
+        let retry = held.again(used);
+        assert_eq!(retry.len(), 1);
+        let _ = held.hold(pack(0, 11), (1, 0), used, "instance");
+        assert!(held.again(used).is_empty());
+        // Same use, now contiguous. The oversized fine cell still cannot fit.
+        assert_eq!(arena.alloc(6), Some(a));
+        arena.free(b, 6);
+        assert_eq!(arena.first_fit(11), Some(b));
+        held.freed = true;
+        assert_eq!(held.again([arena.used, 0, 0]).len(), 1);
+        assert!(held.again([0, 0, 0]).is_empty());
+        held.cancel(0, &HashSet::from([key]));
+        assert_eq!(held.packs.len(), 1);
+        held.cancel(RING_FINE, &HashSet::from([key]));
+        assert!(held.packs.is_empty());
     }
 
     /// A full arena keeps a planned tile and tries it again only once its use has changed.

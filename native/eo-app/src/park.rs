@@ -763,6 +763,10 @@ impl Preview {
         ))
     }
 
+    pub(crate) fn flower_tiles(&self) -> impl Iterator<Item = ((i32, i32), &[eo_landmarks::vegetation::Plant])> {
+        self.flowers.iter().map(|(&key, rows)| (key, rows.as_slice()))
+    }
+
     pub fn flower_tile(&self, key: (i32, i32)) -> &[eo_landmarks::vegetation::Plant] {
         self.flowers.get(&key).map_or(&[], Vec::as_slice)
     }
