@@ -206,6 +206,11 @@ fn owned_source(mut src: String, paint_counts: bool) -> String {
             "vcol = resolved_kit_paint.rgb;",
             "vcol = resolved_kit_paint.rgb; nanite_compare_paint(in.color, resolved_kit_paint);",
         );
+        // Lettered signs decode a field color instead of their UV bytes.
+        // Credit only the branch that actually computed the paint.
+        const SIGN_PAINT: &str =
+            "vcol = pow(SGN_FIELDS[min(sgn.field, SGN_FIELD_COUNT - 1u)] / 255.0, vec3<f32>(2.2));";
+        original = original.replacen(SIGN_PAINT, &format!("{SIGN_PAINT} nanite_sign_paint();"), 1);
         original.push_str(
             r#"
 fn shade(in: VOut) -> vec4<f32> {

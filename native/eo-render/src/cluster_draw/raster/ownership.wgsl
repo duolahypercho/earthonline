@@ -68,6 +68,13 @@ fn nanite_compare_paint(color: vec3f, resolved: vec4f) {
     }
 }
 
+// Sign fields have already been decoded by the original material shader.
+// Their vertex bytes describe the glyph and must never be used as paint.
+fn nanite_sign_paint() {
+    nanite_paint_seen = true;
+    nanite_record_fragment_decode();
+}
+
 fn nanite_finish_kit() {
     if (nanite_stamp == 0u) { return; }
     let old = atomicOr(&nanite_feedback[nanite_stamp], 0x80000000u);
@@ -78,6 +85,10 @@ fn nanite_finish_kit() {
     atomicAdd(&nanite_feedback[7], 1u);
     if (!nanite_paint_seen) { atomicAdd(&nanite_feedback[11], 1u); }
 // END PAINT FEEDBACK
+}
+
+fn nanite_record_fragment_decode() {
+    nanite_record_paint(select(3u, 4u, nanite_paint_key == 0u));
 }
 
 // Alpha marks an exact compute hit, separately from the RGB result.
@@ -100,6 +111,6 @@ fn nanite_kit_paint(color: vec3f) -> vec4f {
             }
         }
     }
-    nanite_record_paint(select(3u, 4u, nanite_paint_key == 0u));
+    nanite_record_fragment_decode();
     return vec4f(pow(color, vec3f(2.2)), 0.);
 }

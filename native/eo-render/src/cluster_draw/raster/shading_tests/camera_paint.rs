@@ -1,6 +1,7 @@
 //! Native camera, city material shader and final color attachment. Two
 //! paints share a slot, a textured kit occupies another, a gradient must
-//! stay interpolated, and an ordinary draw has no visibility slot.
+//! stay interpolated, signs carry UVs instead of paint in RGB, and an
+//! ordinary draw has no visibility slot.
 use crate::{
     CityClasses, DEPTH_FORMAT, GpuContext, GpuOptions, KitUpload, Renderer, RendererInit,
     authored::{F_TEXTURED, GpuMaterial},
@@ -10,6 +11,7 @@ use crate::{
     read_mapped,
     scene::{GpuObject, ObjectKind, Vertex},
 };
+use eo_kit::clutter::LetterCode;
 use glam::Vec3;
 
 #[test]
@@ -43,15 +45,16 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
     let mut indices = Vec::new();
     let mut objects = Vec::new();
     for (x, colors, material) in [
-        (-3.8, [0x0000ff, 0x00ff00], 0),
-        (-1.9, [0xff0000, 0xff0000], 1),
-        (0., [0xff00ff, 0xff00ff], 0),
-        (1.9, [0x00ffff, 0x00ffff], 0),
+        (-3.7, [0x0000ff, 0x00ff00], 0),
+        (-2.2, [0xff0000, 0xff0000], 1),
+        (-0.7, [0xff00ff, 0xff00ff], 0),
+        (0.8, [0, 0], 0),
+        (2.3, [0x00ffff, 0x00ffff], 0),
     ] {
         let mut o = GpuObject::new(
             ObjectKind::Kit,
             [x, 0.5, 0.],
-            [x + 1.8, 2.5, 0.],
+            [x + 1.4, 2.5, 0.],
             indices.len() as u32,
             12,
             vertices.len() as i32,
@@ -59,15 +62,36 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
         o.material = material;
         objects.push(o);
         for (i, color) in colors.into_iter().enumerate() {
-            let l = x + i as f32 * 0.9;
-            let r = l + 0.9;
-            vertices.extend(
-                [[l, 0.5, 0.], [r, 0.5, 0.], [r, 2.5, 0.], [l, 2.5, 0.]].map(|pos| Vertex {
+            let l = x + i as f32 * 0.7;
+            let r = l + 0.7;
+            let corners = [[l, 0.5, 0.], [r, 0.5, 0.], [r, 2.5, 0.], [l, 2.5, 0.]];
+            if objects.len() == 4 {
+                // Pack the same glyph coordinates over two different fields,
+                // exactly as the native kit uploader packs a lettered face.
+                let sign = LetterCode {
+                    cell: 0,
+                    mode: 0,
+                    query: 0,
+                    ink: 0,
+                    field: if i == 0 { 0 } else { 8 },
+                    emblem: 0,
+                };
+                let uv = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+                for (pos, [u, v]) in corners.into_iter().zip(uv) {
+                    let [r, g, cell, ny, nw] = sign.bytes(u, v);
+                    vertices.push(Vertex {
+                        pos,
+                        normal: u32::from_le_bytes([0, ny, 127, nw]),
+                        color: u32::from_le_bytes([r, g, cell, 0]),
+                    });
+                }
+            } else {
+                vertices.extend(corners.map(|pos| Vertex {
                     pos,
                     normal: 0x007f0000,
                     color,
-                }),
-            );
+                }));
+            }
             if objects.len() == 3 {
                 // One changed corner in both triangles of this quad.
                 let start = vertices.len() - 4;
@@ -104,9 +128,15 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
         debug_ids: false,
         blend_first_object: objects.len() as u32,
     };
-    let mesh =
-        cluster_geometry::cook_nanite_cached(&vertices, &indices, &objects, &[0, 1, 2], None, &[])
-            .unwrap();
+    let mesh = cluster_geometry::cook_nanite_cached(
+        &vertices,
+        &indices,
+        &objects,
+        &[0, 1, 2, 3],
+        None,
+        &[],
+    )
+    .unwrap();
     assert!(mesh.page_report.applied && mesh.page_report.nanite_groups);
     let camera = Camera::new(Vec3::new(0., 1.5, 4.), 0., 0., W as f32 / H as f32);
     let size = wgpu::Extent3d {
@@ -141,8 +171,12 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
     });
     let mut reference = Vec::new();
     for cooked in [None, Some(mesh)] {
-        let mut r = CityClasses::with(true, || {
-            Renderer::from_init_with_clusters(&ctx, &init, None, None, cooked).unwrap()
+        let mut features = crate::look::shader_features();
+        features.facade_clutter = true;
+        let mut r = crate::look::with_shader_features(features, || {
+            CityClasses::with(true, || {
+                Renderer::from_init_with_clusters(&ctx, &init, None, None, cooked).unwrap()
+            })
         });
         r.set_keep_depth(true);
         r.set_occlusion(false);
@@ -216,8 +250,9 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
             assert_eq!(stats.consumed_serial, stats.submitted_serial);
             let n = stats.nanite;
             let v = visibility.unwrap();
-            let mut pixels = [0u32; 4];
+            let mut pixels = [0u32; 5];
             let mut seen_color = std::collections::BTreeSet::new();
+            let mut sign_fields = [false; 2];
             let (rgba, z) = image.split_at(plane as usize);
             for (i, hit) in hits.chunks_exact(8).enumerate() {
                 let depth = f32::from_le_bytes(z[4 * i..4 * i + 4].try_into().unwrap());
@@ -227,18 +262,29 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
                     continue;
                 }
                 let panel = if let Some(([object, material, _, _], _, _)) = owner {
-                    assert!(object < 3);
+                    assert!(object < 4);
                     assert_eq!(objects[object as usize].material, material);
                     object as usize
                 } else {
-                    3
+                    4
                 };
                 pixels[panel] += 1;
                 if panel == 0 {
                     seen_color.insert([rgba[4 * i], rgba[4 * i + 1], rgba[4 * i + 2]]);
+                } else if panel == 3 {
+                    // Both faces have the same UVs and a zero blue byte.
+                    // Check that the actual red and blue fields made it to the camera.
+                    let (red, blue) = (rgba[4 * i], rgba[4 * i + 2]);
+                    sign_fields[0] |= red > blue;
+                    sign_fields[1] |= blue > red;
                 }
             }
             assert!(pixels.iter().all(|&n| n > 100), "{pixels:?}");
+            assert_eq!(
+                sign_fields,
+                [true, true],
+                "sign field paints must reach camera color"
+            );
             assert!(
                 seen_color.len() > 1,
                 "flat paints must both reach camera color"
@@ -252,16 +298,19 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
             if diagnostics {
                 assert_eq!(n.kit_paint_decodes, 2);
                 assert_eq!(n.kit_paint_measured, 1);
-                assert_eq!(n.kit_visible_samples, pixels[0] + pixels[1] + pixels[2]);
+                assert_eq!(
+                    n.kit_visible_samples,
+                    pixels[0] + pixels[1] + pixels[2] + pixels[3]
+                );
                 // Both paints in the first slot and the textured panel
-                // have constant RGB. Only the gradient needs local decode.
+                // have constant RGB. The gradient and the signs resolve in the fragment.
                 assert_eq!(n.kit_compute_reads, pixels[0] + pixels[1]);
-                assert_eq!(n.kit_fragment_decodes, pixels[2]);
+                assert_eq!(n.kit_fragment_decodes, pixels[2] + pixels[3]);
                 assert_eq!(
                     n.kit_compute_reads + n.kit_fragment_decodes,
                     n.kit_visible_samples
                 );
-                assert_eq!(n.kit_ordinary_decodes, pixels[3]);
+                assert_eq!(n.kit_ordinary_decodes, pixels[4]);
                 assert_eq!(n.kit_audit_measured, 1);
                 assert_eq!(n.kit_entered, n.kit_visible_samples);
                 assert_eq!(n.kit_completed, n.kit_entered);
