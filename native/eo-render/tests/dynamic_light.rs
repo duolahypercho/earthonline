@@ -1476,6 +1476,15 @@ fn di_probe_pair(i: u32, u: f32, inv_q: f32, draws: f32, overflow: bool) {
 }
 "#;
     let d = &ctx.device;
+    // Supermarket + interior PBR compiles the room check for both emitter
+    // modes. The zeroed Look has no active rooms in this numerical fixture.
+    let look = d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("DI emitter look"),
+        size: eo_render::look::LOOK_UNIFORM_BYTES as u64,
+        usage: wgpu::BufferUsages::UNIFORM,
+        mapped_at_creation: false,
+    });
+    let interiors = eo_render::interior_volumes::create_buffer(d);
     let result = d.create_buffer(&wgpu::BufferDescriptor {
         label: Some("DI emitter numerical result"), size: 28 * 16,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
@@ -1513,8 +1522,13 @@ fn di_probe_pair(i: u32, u: f32, inv_q: f32, draws: f32, overflow: bool) {
             entry_point: Some("check_di_emitters"), compilation_options: Default::default(), cache: None,
         });
         let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None, layout: &pipe.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry { binding: 31, resource: result.as_entire_binding() }],
+            label: Some("DI emitter scene inputs and results"),
+            layout: &pipe.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: look.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 18, resource: interiors.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 31, resource: result.as_entire_binding() },
+            ],
         });
         let mut enc=d.create_command_encoder(&Default::default());
         {
