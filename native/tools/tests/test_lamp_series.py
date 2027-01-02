@@ -120,6 +120,7 @@ class Editor:
         self.events = []
         self.first_person = False
         self.rewrite = lambda reply: None
+        self.first_counters = False
 
     def request(self, live, actor, op, args, timeout):
         self.frame += 1
@@ -138,8 +139,19 @@ class Editor:
             self.first_person = args["input"]["first_person"]
         elif op == "earth_assets":
             data["assets"] = [k for k in ("person/b", "person/a") if k.startswith(args["prefix"])]
-        elif op == "earth_apply":
-            changes = args["changes"]
+        elif op in ("earth_apply", "earth_frame"):
+            if op == "earth_frame" and "lamp_edit" not in args:
+                changes = None
+            else:
+                edit = args.get("lamp_edit", args)
+                if edit.get("actor", actor) != actor:
+                    raise AssertionError("Wrong lamp actor")
+                changes = edit["changes"]
+        elif op == "earth_events":
+            data = dict(gap=False, events=[event for event in self.events if event["id"] > args["after"]])
+        else:
+            raise AssertionError(op)
+        if op in ("earth_frame", "earth_apply") and changes is not None:
             for key, value in changes.items():
                 if value is None:
                     del self.values[key]
@@ -149,21 +161,42 @@ class Editor:
             rev = f"session-{change}"
             self.events.append(dict(id=change, fields=list(changes), actor=actor, presented_frame=self.frame))
             data = dict(actor=actor, applied=copy.deepcopy(changes), change=change, presentation="presented")
-        elif op == "earth_frame":
+        if op == "earth_frame":
+            first = data
             rendering, samples = lighting(self.frame+100, self.history, self.values.get("light.light_1"))
             rendering["lamp_series"] = dict(frame=self.frame, revision=rev, samples=samples, player=player,
                                             values=copy.deepcopy(series.scope(dict(values=self.values))))
             png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", *series.SIZE)
             data = dict(native_frame=args["native_frame"], camera=camera, editor_panel=None, viewport=series.SIZE,
                         rendering=rendering, image=dict(data=base64.b64encode(png).decode()))
-        elif op == "earth_events":
-            data = dict(gap=False, events=self.events)
-        else:
-            raise AssertionError(op)
+            if first:
+                data["first_edit"] = dict(first, presented_frame=self.frame, revision=rev, presented_revision=rev)
+                if self.first_counters:
+                    self.stage(data, samples, first["change"])
         data.update(presented_frame=self.frame, revision=rev, presented_revision=rev)
         if len(self.events) == 2 and op == "earth_frame":
             self.rewrite(data)
         return data
+
+
+    def stage(self, data, samples, change):
+        person, light = self.values.get(series.RECEIVER), self.values.get("light.light_1")
+        active = light and light["candela"]
+        rows = {k: dict(state="no_receiver_evaluation" if person else "no_receiver_target",
+                        visits=0, outside=0, blocked=0, admitted=0, positive=0, peak_rgb=0)
+                for k in light_receipts.LAMP_RECEIVERS}
+        if person:
+            rows["people"].update(state="no_staged_lamp", visits=1)
+            if active:
+                rows["people"].update(state="positive", admitted=1, positive=1, peak_rgb=1)
+        samples["lamp_receivers"] = dict(frame=samples["frame"], change=change, state="recorded",
+            feet=person["position"] if person else None, source_slot=4 if active else None,
+            point_range=light["position"] + [light["range"]] if active else None, receivers=rows)
+        route = data["rendering"]["gpu_passes"]["restir_receivers"]
+        route["history_validation"] = "fresh_shadow_share" if self.history else "fresh_only"
+        if not self.history:
+            for tap in samples["di_clip"]["taps"]:
+                tap["raw"][3] = -2 if tap["ranks"] else -1
 
 
 class Series(unittest.TestCase):
@@ -183,6 +216,90 @@ class Series(unittest.TestCase):
         with patch.object(series.game, "request", editor.request):
             series.inspect(self.root / "live", self.root)
         return json.loads((self.root / "lamp-series.json").read_text())
+
+    def verified_script(self, history=True, counters=True):
+        self.inputs.update(commits={"app": "1"*40}, args=(
+            "--play --devlogs --scene-light-capture --light-samples --restir-di --restir-ordered-proposals "
+            "--restir-final-visibility --restir-split-direct --lamp-pick-fresh --no-smooth-time"
+        ).split() + ["--lamp-shadow-history" if history else "--no-lamp-shadow-history"])
+        editor = Editor(history)
+        editor.first_counters = counters
+        return self.run_script(editor)
+
+    def test_first_frames_match_the_journal_and_independent_fresh_control(self):
+        root = self.root
+        run = self.verified_script()
+        for edit, first, later in zip(run["edits"], run["first_frames"], run["frames"]):
+            self.assertEqual((edit["presented_frame"], edit["revision"], run["actor"]),
+                             (first["presented_frame"], first["revision"], first["actor"]))
+            self.assertLess(first["presented_frame"], later["presented_frame"])
+            self.assertLess(first["light_samples"]["frame"], later["light_samples"]["frame"])
+            self.assertNotEqual(first["file"], later["file"])
+        self.root = root / "reference"
+        grid = self.root / "capture/light-grid.json"
+        grid.parent.mkdir(parents=True)
+        grid.write_bytes((root / "capture/light-grid.json").read_bytes())
+        self.verified_script(history=False)
+        result = series.verify_first(root, self.root)
+        self.assertEqual(result["gaps"], [])
+        for step in result["steps"][3:5]:
+            self.assertEqual(step["counts"]["cleared"], 1)
+        self.assertEqual(series.verify_first(self.root)["frames"][-1]["stages"]["state"], "recorded")
+
+    def test_first_unavailable_counters_are_a_gap_and_older_runs_are_settled_only(self):
+        run = self.verified_script(counters=False)
+        self.assertIn("01-on_receivers_not_recorded", series.verify_first(self.root)["gaps"])
+        del run["first_frames"]
+        (self.root / "lamp-series.json").write_text(json.dumps(run))
+        self.assertEqual(len(light_receipts.verify_lamp_series(self.root)["frames"]), 6)
+        with self.assertRaisesRegex(ValueError, "Missing first"):
+            series.verify_first(self.root)
+
+    def test_first_rejects_changed_image_receiver_stale_source_and_afterglow(self):
+        run = self.verified_script()
+        for change in (
+            lambda rows: rows[0].update(actor="other"),
+            lambda rows: rows[0].update(presented_frame=run["frames"][0]["presented_frame"]),
+            lambda rows: rows[1].update(sha256="0"*64),
+            lambda rows: rows[1]["light_samples"]["lamp_receivers"].update(change=1),
+            lambda rows: rows[2]["light_samples"]["di_clip"]["sources"]["0"].update(matches_previous=True),
+            lambda rows: rows[3]["light_samples"]["di_clip"]["taps"][0].update(kept=[1]*4),
+            lambda rows: rows[4]["light_samples"]["di_clip"]["taps"][0].update(carried=[1]*4),
+            lambda rows: rows[-1]["light_samples"].update(frame=run["frames"][-1]["light_samples"]["frame"]),
+        ):
+            data = copy.deepcopy(run)
+            change(data["first_frames"])
+            (self.root / "lamp-series.json").write_text(json.dumps(data))
+            with self.subTest(line=change.__code__.co_firstlineno):
+                with self.assertRaises(ValueError):
+                    series.verify_first(self.root)
+
+    def test_clean_followup_cannot_replace_delayed_or_replayed_first_frame(self):
+        for tweak in (dict(replayed=True), dict(presented_frame=1)):
+            editor = Editor()
+            editor.rewrite = lambda r: r["first_edit"].update(tweak) if "first_edit" in r else None
+            with self.assertRaises(ValueError):
+                self.run_script(editor)
+            self.assertFalse((self.root / "lamp-series.json").exists())
+
+    def test_lost_first_image_cleans_only_an_attributed_change_without_a_retry(self):
+        for ours in (True, False):
+            editor = Editor()
+            baseline = copy.deepcopy(editor.values)
+            attempts = []
+
+            def lose_image(reply):
+                if "first_edit" in reply:
+                    attempts.append(reply["presented_frame"])
+                    if not ours:
+                        editor.events[-1]["actor"] = "another_writer"
+                    raise ValueError("image transfer failed")
+
+            editor.rewrite = lose_image
+            with self.assertRaisesRegex(ValueError, "image transfer failed"):
+                self.run_script(editor)
+            self.assertEqual(len(attempts), 1)
+            self.assertEqual(editor.values == baseline, ours)
 
     def test_walk_move_blackout_delete_and_restore(self):
         editor = Editor()

@@ -92,6 +92,7 @@ enum Command {
         revision: Option<String>,
         #[serde(default)]
         native_frame: bool,
+        lamp_edit: Option<LampEdit>,
     },
     Memory {},
     Logs {
@@ -119,6 +120,65 @@ enum Action {
     Preview,
     Undo,
     Redo,
+}
+
+/// One private lamp proof can ask for the very submission which applies an
+/// edit. It must follow the normal apply, ownership and event journal path.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LampEdit {
+    actor: String,
+    request: String,
+    changes: Patch,
+}
+
+impl LampEdit {
+    fn apply(&self, revision: Option<&str>, isolated: bool, seen: &Receipts) -> Result<Command> {
+        ensure!(isolated, "first lamp frame requires an isolated native lamp series");
+        let revision = revision.context("first lamp frame needs a pinned scene")?;
+        ensure!(!seen.iter().any(|(a, r, _, _)| a == &self.actor && r == &self.request),
+            "cannot recapture an already submitted lamp edit");
+        let target = self.changes.get("object.receiver").context("missing lamp receiver")?;
+        ensure!(self.changes.len() <= 2
+            && self.changes.keys().all(|k| k == "object.receiver" || k.starts_with("light."))
+            && (target.is_null() || (target["asset"].as_str().is_some_and(|s| s.starts_with("person/"))
+                && target["clip"] == "walk")), "expected one walking receiver and optional point light");
+        Ok(Command::Edit {
+            actor: self.actor.clone(),
+            action: Action::Apply,
+            revision: revision.to_owned(),
+            request: self.request.clone(),
+            changes: Some(self.changes.clone()),
+            id: None,
+        })
+    }
+}
+
+#[test]
+fn lamp_first_frame_requires_pinned_isolated_unreplayed_staging() {
+    let mut edit = LampEdit {
+        actor: "only".into(),
+        request: "edit".into(),
+        changes: Patch::from([
+            ("object.receiver".into(), json!({"asset":"person/1-a","clip":"walk"})),
+            ("light.study".into(), Value::Null),
+        ]),
+    };
+    let mut seen = Receipts::new();
+    assert!(edit.apply(None, true, &seen).is_err());
+    assert!(edit.apply(Some("scene-1"), false, &seen).is_err());
+    let cmd = edit.apply(Some("scene-1"), true, &seen).unwrap();
+    assert!(matches!(cmd, Command::Edit {
+        actor, action: Action::Apply, revision, request, changes: Some(fields), id: None
+    } if actor == "only" && request == "edit" && revision == "scene-1" && fields == edit.changes));
+    edit.changes.remove("light.study");
+    edit.changes.insert("hour".into(), json!(7));
+    assert!(edit.apply(Some("scene-1"), true, &seen).is_err());
+    edit.changes.remove("hour");
+    edit.changes.insert("object.receiver".into(), Value::Null);
+    assert!(edit.apply(Some("scene-1"), true, &seen).is_ok());
+    seen.push_back(("only".into(), "edit".into(), String::new(), Value::Null));
+    assert!(edit.apply(Some("scene-2"), true, &seen).is_err());
 }
 
 struct Request {
@@ -167,7 +227,7 @@ fn nanite_survey_requires_a_paired_request_and_the_current_pending_copy() {
     };
     let status = |include_features| request(Command::Status { actor: "editor".into(), include_features });
     let unrelated = [status(false), request(Command::Features {}),
-        request(Command::Frame { revision: None, native_frame: true })];
+        request(Command::Frame { revision: None, native_frame: true, lamp_edit: None })];
     assert!(!paired_nanite_survey(&unrelated, 42, "view-7", || panic!("unexpected survey")));
     let pending = [status(true)];
     assert!(!paired_nanite_survey(&pending, 42, "view-8", || panic!("stale request")));
@@ -799,14 +859,25 @@ impl Session {
                 json!({"next":self.scene.version,"gap":self.scene.events.front().is_some_and(|e|e["id"].as_u64().unwrap()>n.saturating_add(1))||n>self.scene.version,
                     "events":self.scene.events.iter().filter(|e|e["id"].as_u64().unwrap()>n).collect::<Vec<_>>()})
             }
-            Command::Frame { revision, .. } => {
+            Command::Frame { revision, native_frame, lamp_edit } => {
                 ensure!(
                     revision
                         .as_ref()
                         .is_none_or(|r| *r == self.scene.revision()),
                     "scene changed, refresh revision"
                 );
-                json!({})
+                if let Some(edit) = lamp_edit {
+                    let isolated = *native_frame && self.pending.is_empty() && self.lamp_proof_session()
+                        && !frozen && !self.paused() && self.drawer.page(&self.scene).is_none()
+                        && renderer.planet_scene().is_none() && renderer.light_samples.get().is_some();
+                    let apply = edit.apply(revision.as_deref(), isolated, &self.seen)?;
+                    let receipt = self.execute(&apply, renderer, frozen, position, camera, planet_view)?;
+                    // begin() pins this command as the last one in the batch.
+                    // upload() and capture() now see the new revision together.
+                    json!({"first_edit":receipt})
+                } else {
+                    json!({})
+                }
             }
             Command::Edit {
                 actor,
@@ -1167,7 +1238,11 @@ impl Session {
     }
 
     pub(super) fn lamp_series_requested(&self) -> bool {
-        self.driver_frame_requested() && self.enabled && self.timed_test()
+        self.driver_frame_requested() && self.lamp_proof_session()
+    }
+
+    fn lamp_proof_session(&self) -> bool {
+        self.offscreen && self.enabled && self.timed_test()
             && std::env::var("EO_EDITOR_CHECK").as_deref() == Ok("1")
             && std::env::var("EO_LAMP_SERIES").as_deref() == Ok("1")
     }
@@ -1506,6 +1581,12 @@ impl Session {
             } else {
                 p.data["presented_frame"] = json!(frame);
                 p.data["presented_revision"] = json!(self.scene.revision());
+                if let Command::Frame { lamp_edit: Some(edit), .. } = &p.request.command {
+                    // Cache only the normal edit receipt for idempotency. The
+                    // native image and samples belong solely to this request.
+                    present_edit(&self.scene, &mut self.seen, &edit.actor, &edit.request,
+                        &mut p.data["first_edit"], frame);
+                }
             }
             city_stream::attach(
                 &mut city_sample, &p.request.command, &mut p.data,

@@ -116,7 +116,7 @@ type Payload = (serde_json::Value, Arc<Vec<u8>>);
 type Preview = Mutex<Option<(Instant, Payload)>>;
 
 fn matches_frame(command: &Command, data: &serde_json::Value) -> bool {
-    let Command::Frame { revision, native_frame } = command else {
+    let Command::Frame { revision, native_frame, lamp_edit: None } = command else {
         return false;
     };
     *native_frame == (data["native_frame"] == true)
@@ -143,6 +143,30 @@ fn shared_frame_cache_separates_native_and_ordinary_requests() {
     assert!(serde_json::from_value::<Command>(json!({
         "op":"reload", "actor":"alice", "action":"preview_frame", "native_frame":true
     })).is_err());
+}
+
+#[test]
+fn lamp_first_frame_bypasses_shared_preview_in_both_directions() {
+    let (mut client, server) = UnixStream::pair().unwrap();
+    writeln!(client, "{}", json!({
+        "op":"frame", "revision":"ab-7", "native_frame":true,
+        "lamp_edit":{"actor":"editor", "request":"edit", "changes":{"object.receiver":null}}
+    })).unwrap();
+    let (tx, rx) = mpsc::sync_channel::<Request>(1);
+    let original = json!({"revision":"ab-7", "native_frame":true});
+    let cache = Mutex::new(Some((Instant::now(), (original.clone(), Arc::default()))));
+    let worker = thread::spawn(move || {
+        let req = rx.recv().unwrap();
+        assert!(matches!(req.command, Command::Frame { lamp_edit: Some(_), .. }));
+        req.reply.send(Ok(Reply {
+            data: json!({"revision":"ab-8", "native_frame":true}), image: None,
+        })).unwrap();
+    });
+    let (reply, _) = execute(&server, &tx, &cache).unwrap();
+    drop(tx);
+    worker.join().unwrap();
+    assert_eq!(reply["revision"], "ab-8");
+    assert_eq!(cache.lock().unwrap().as_ref().unwrap().1.0, original);
 }
 
 fn serve(mut stream: UnixStream, tx: &mpsc::SyncSender<Request>, preview: &Preview) -> Result<()> {
@@ -179,7 +203,9 @@ fn execute(
             Arc::default(),
         ));
     }
-    let mut cached = if matches!(command, Command::Frame { .. }) {
+    // A first-frame edit must reach the render thread exactly once. Its
+    // response must not become the settled frame for the new revision.
+    let mut cached = if matches!(command, Command::Frame { lamp_edit: None, .. }) {
         let guard = preview
             .lock()
             .map_err(|_| anyhow::anyhow!("preview unavailable"))?;

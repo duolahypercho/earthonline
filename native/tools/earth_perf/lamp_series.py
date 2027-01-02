@@ -7,6 +7,7 @@ zero candela, remove deletes it and restore removes the staged receiver.
 import base64
 import copy
 import math
+from pathlib import Path
 import re
 import struct
 import uuid
@@ -118,11 +119,12 @@ def same_values(actual, expected):
     return type(actual) is type(expected) and actual == expected
 
 
-def read_frame(reply, edit, expected, initial, history, previous, grid, gaps):
+def read_frame(reply, edit, expected, initial, history, previous, grid, gaps, *, first=False):
     rev = editor_proof.presented(reply, edit["revision"])
     frame = reply["presented_frame"]
-    require(frame > edit["presented_frame"] and reply.get("native_frame") is True
-            and reply["viewport"] == SIZE, "Missing fresh native image")
+    require(frame == edit["presented_frame"] if first else frame > edit["presented_frame"],
+            "Wrong lamp edit presentation")
+    require(reply.get("native_frame") is True and reply["viewport"] == SIZE, "Missing fresh native image")
     editor_proof.check_panel(reply["editor_panel"], None)
     rendering = reply["rendering"]
     shot = rendering.get("lamp_series")
@@ -148,7 +150,7 @@ def read_frame(reply, edit, expected, initial, history, previous, grid, gaps):
     route = rendering["gpu_passes"]["restir_receivers"]
     row = dict(light_samples=samples, restir_receivers=route)
     observed = light_receipts.motion_frame(row, SIZE, history, previous, step, gaps, uv=grid)
-    row.update(revision=rev, presented_revision=reply["presented_revision"], presented_frame=frame,
+    row.update(actor=edit["actor"], revision=rev, presented_revision=reply["presented_revision"], presented_frame=frame,
                values=shot["values"], camera=camera, player=player, viewport=SIZE,
                eye_offset_m=[a-b for a, b in zip(camera["eye_m"], player["feet"])])
     if RECEIVER in expected and expected[RECEIVER].get("live_pose"):
@@ -182,6 +184,104 @@ def lamp_support(row, plan, index, gaps):
     if active and len(hits) != 1:
         gaps.add(f"{index:02d}-{row['action']}_ambiguous_source" if hits else
                  f"{index:02d}-{row['action']}_source_not_sampled")
+
+
+def first_evidence(row, sample, key, asset_details, prior, index, gaps):
+    """Check the exact edit submission, including history that a later frame could hide."""
+    values, action = row["values"], row["action"]
+    name = f"{index:02d}-{action}"
+    lamp, person = values.get(key), values.get(RECEIVER)
+    actor = light_receipts.lamp_actor(row, person, asset_details)
+    stages = light_receipts.lamp_stages(row, lamp, person)
+    if stages["state"] != "recorded":
+        gaps.add(name + "_receivers_" + stages["reason"])
+    elif person:
+        lane = "hero_skin" if actor["hero_skin"] else "people"
+        if not stages["receivers"][lane]["visits"]:
+            gaps.add(name + "_no_actor_evaluation")
+    if person and person.get("live_pose") and not actor["hero_skin"]:
+        gaps.add(name + "_actor_" + actor.get("reason", "no_skin_draw"))
+
+    ranks = row["sampled_ranks_at_position"]
+    if action in ("on", "move") and len(ranks) == 1 and (not prior or
+            struct.pack("<3f", *lamp["position"]) != struct.pack("<3f", *prior["position"])):
+        # The submitted position did not exist on the immediately preceding
+        # draw. A valid carry cannot come from the other lamps in a mixed tap.
+        di = row["light_samples"]["di_clip"]
+        if di["history"]:
+            require(not di["sources"][str(ranks[0])]["matches_previous"]
+                    and all(t["carry"] == 0 and t["age"] <= 1 for t in sample["taps"] if ranks[0] in t["ranks"]),
+                    name + " inherited history on first lamp presentation")
+    return dict(action=action, frame=row["presented_frame"], editor_actor=row["actor"],
+                revision=row["revision"], change=row["change"], file=row["file"], sha256=row["sha256"],
+                lamp=lamp, sampled_ranks=ranks, actor=actor, stages=stages)
+
+
+def native_png(data):
+    require(data[:24] == b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", *SIZE),
+            "Expected a native viewport PNG")
+    return light_receipts.digest(data)
+
+
+def first_run(folder):
+    """Bind every first frame to the existing checked plan, journal and settled rows."""
+    settled = light_receipts.lamp_run(folder)
+    report, inputs, run, settled_samples = settled
+    root, key = Path(folder), run["lamp"]
+    grid = lumen_receipts.clip_grid(root, inputs)
+    rows = run.get("first_frames")
+    require(isinstance(rows, list) and len(rows) == len(run["edits"]), "Missing first lamp presentations")
+    frames, samples, gaps = [], [], set()
+    previous, prior = None, None
+    for i, (row, edit, later) in enumerate(zip(rows, run["edits"], run["frames"])):
+        editor_proof.presented(row, edit["revision"])
+        require(row["actor"] == edit["actor"] and row["presented_frame"] == edit["presented_frame"]
+                and all(same_values(row[k], later[k]) for k in ("action", "change", "camera", "player",
+                                                               "viewport", "values", "eye_offset_m")),
+                "Mismatched first lamp presentation, edit or scene")
+        name = f"{i:02d}-{row['action']}-first.png"
+        require(row["file"] == name and row["sha256"] == native_png((root / name).read_bytes()),
+                "Changed first lamp viewport")
+        serial = row["light_samples"]["frame"]
+        step = serial - previous["serial"] if previous else 1
+        require(type(serial) is int and serial > 0 and step > 0 and serial < settled_samples[i]["serial"]
+                and row["light_samples"]["di_clip"]["state"] == "measured", "Stale first lighting samples")
+        sample = light_receipts.motion_frame(row, SIZE, run["history"], previous, step, gaps, uv=grid)
+        later_sample = settled_samples[i]
+        delta = later_sample["serial"] - serial
+        require((sample["dispatch"] + delta) % 2**32 == later_sample["dispatch"]
+                and (sample["parity"] + delta) % 2 == later_sample["parity"], "Stale first dispatch or bank")
+        expected = dict(action=row["action"], light_samples=row["light_samples"])
+        lamp_support(expected, run["resolved_plan"], i, gaps)
+        require(all(row[k] == expected[k] for k in ("lamp_position", "sampled_ranks_at_position",
+                                                   "sampled_ranks_at_prior_positions")), "Stale first lamp support")
+        frames.append(first_evidence(row, sample, key, run["asset_details"], prior, i, gaps))
+        samples.append(sample)
+        previous, prior = later_sample, later["values"].get(key)
+    require(run["first_gaps"] == sorted(gaps), "First lamp gaps differ")
+    return light_receipts.LampRun(dict(commit=report["commit"], camera=report["camera"], asset=run["asset"],
+                                       frames=frames, gaps=sorted(gaps), state="partial" if gaps else "observed"),
+                                  inputs, dict(run, frames=rows), samples)
+
+
+def verify_first(folder, against=None):
+    """Check one first-frame sequence or pair it with the fresh-shadow reference."""
+    history = first_run(folder)
+    if against is None:
+        return history.report
+    reference = first_run(against)
+    require(light_receipts.lamp_pair_plan(folder, history, True)
+            == light_receipts.lamp_pair_plan(against, reference, False)
+            and history.run["actor"] != reference.run["actor"], "Unmatched first-frame lamp controls")
+    gaps = set(history.report["gaps"] + reference.report["gaps"])
+    steps, cells = [], {}
+    for i in range(len(history.samples)):
+        step, cells = light_receipts.lamp_pair_step(i, history, reference, cells, gaps)
+        steps.append(step)
+    return dict(state="partial" if gaps else "observed", gaps=sorted(gaps), steps=steps,
+                history=history.report, reference=reference.report,
+                scope="First draw of each edit at the selected DI cells. A different lamp can still support "
+                      "a receiver. Unsampled pixels, mesh identity and later frames are outside this check.")
 
 
 def select_person(request, plan, revision):
@@ -241,11 +341,36 @@ def inspect(live, report):
     asset, asset_details, frame = select_person(request, plan, rev)
     expected = scope(initial)
     require({RECEIVER, key}.isdisjoint(expected), "Staging fields in use")
-    previous = None
+    previous = pending = None
     rows, trace, gaps = [], [], set()
+    first_frames, first_gaps = [], set()
+
+    def capture(reply, *, first):
+        issues = first_gaps if first else gaps
+        row, observed = read_frame(reply, edit, expected, initial, history, previous, grid, issues, first=first)
+        name = f"{i:02d}-{action}" + ("-first.png" if first else ".png")
+        png = base64.b64decode(reply["image"]["data"], validate=True)
+        row.update(action=action, file=name, sha256=native_png(png), change=edit["change"])
+        lamp_support(row, plan, i, issues)
+        if first:
+            prior = rows[-1]["values"].get(key) if rows else None
+            first_evidence(row, observed, key, asset_details, prior, i, issues)
+        (report / name).write_bytes(png)
+        (first_frames if first else rows).append(row)
+        return observed
+
     try:
         for i, (action, patch) in enumerate(patches(plan, asset, key)):
-            edit = request("apply", revision=rev, request=uuid.uuid4().hex, changes=patch)
+            pending = dict(expected)
+            for field, value in patch.items():
+                if value is None:
+                    del pending[field]
+                else:
+                    pending[field] = value
+            first = request("frame", revision=rev, native_frame=True,
+                            lamp_edit=dict(actor=actor, request=uuid.uuid4().hex, changes=patch))
+            edit = first.get("first_edit")
+            require(isinstance(edit, dict), "Missing first lamp edit receipt")
             next_rev = editor_proof.presented(edit)
             require(edit.get("actor") == actor and same_values(edit.get("applied"), patch)
                     and edit.get("presentation") == "presented" and not edit.get("superseded")
@@ -253,13 +378,9 @@ def inspect(live, report):
                     and type(edit.get("change")) is int and edit["change"] > int(rev.rsplit("-", 1)[1])
                     and next_rev == f"{rev.rsplit('-', 1)[0]}-{edit['change']}",
                     "Unattributed, superseded or stale lamp series edit")
-            rev = next_rev
-            for field, value in patch.items():
-                if value is None:
-                    del expected[field]
-                else:
-                    expected[field] = value
+            rev, expected, pending = next_rev, pending, None
             trace.append({k: edit[k] for k in ("actor", "change", "revision", "applied", "presented_frame")})
+            previous = capture(first, first=True)
             if plan.get("live_pose") and RECEIVER in expected:
                 # The simulation feed is asynchronous. Use status presentations,
                 # never repeat a capture to conceal a failed or absent claim.
@@ -269,23 +390,24 @@ def inspect(live, report):
                     target = ready["rendering"]["placed_poses"].get(RECEIVER)
                     if target and target.get("reason") != "waiting_for_pose":
                         break
-            reply = request("frame", revision=rev, native_frame=True)
-            row, previous = read_frame(reply, edit, expected, initial, history, previous, grid, gaps)
-            frame = row["presented_frame"]
-            name = f"{i:02d}-{action}.png"
-            png = base64.b64decode(reply["image"]["data"], validate=True)
-            require(png[:24] == b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", *SIZE),
-                    "Expected a native viewport PNG")
-            (report / name).write_bytes(png)
-            row.update(action=action, file=name, sha256=light_receipts.digest(png), change=edit["change"])
-            lamp_support(row, plan, i, gaps)
-            rows.append(row)
+            previous = capture(request("frame", revision=rev, native_frame=True), first=False)
+            frame = rows[-1]["presented_frame"]
     finally:
-        # On a failed readback, remove only our still-owned placements.
-        cleanup = {k: None for k in (key, RECEIVER) if k in expected}
-        if cleanup:
+        # A failed image transfer can lose the acknowledgement after an
+        # accepted edit. Confirm ownership without requesting a replacement.
+        if pending is not None or not {key, RECEIVER}.isdisjoint(expected):
             current = status()
-            if current["revision"] == rev and same_values(scope(current), expected):
+            if pending is not None and current["revision"] != rev:
+                session, after = rev.rsplit("-", 1)
+                journal = request("events", after=int(after))
+                events = journal["events"]
+                if (journal["gap"] is False and len(events) == 1 and events[0]["actor"] == actor
+                        and not events[0].get("superseded") and events[0].get("presented_frame")
+                        and sorted(events[0]["fields"]) == sorted(patch)
+                        and journal["revision"] == current["revision"] == f"{session}-{events[0]['id']}"):
+                    rev, expected = current["revision"], pending
+            cleanup = {k: None for k in (key, RECEIVER) if k in expected}
+            if cleanup and current["revision"] == rev and same_values(scope(current), expected):
                 request("apply", revision=rev, request=uuid.uuid4().hex, changes=cleanup)
     journal = request("events", after=trace[0]["change"] - 1)
     editor_proof.presented(journal, rev)
@@ -293,5 +415,7 @@ def inspect(live, report):
     release.save_json(report / "lamp-series.json", dict(
         actor=actor, lamp=key, receiver=RECEIVER, asset=asset, asset_details=asset_details, history=history,
         floor_y_m=floor, resolved_plan=plan, frames=rows, edits=trace, events=events, gaps=sorted(gaps),
-        scope="Ranks match sampled point lights by f32 position and range. The list lacks persistent emitter "
+        first_frames=first_frames, first_gaps=sorted(first_gaps),
+        scope="First frames are the presentation recorded by each edit. Later frames allow pose delivery. "
+              "Ranks match sampled point lights by f32 position and range. The list lacks persistent emitter "
               "IDs. Unsampled cells, intervening submissions and receiver mesh identity remain unverified."))
