@@ -2,6 +2,7 @@
 //! Camera packets are transient. Other views can still draw exact source
 //! triangles when the camera is elsewhere or a refinement page is missing.
 pub(crate) mod source;
+mod uploads;
 
 use super::{Cooked, faces, hierarchy};
 use crate::scene::GpuObject;
@@ -295,6 +296,7 @@ fn view_plane(view:u32, k:u32)->vec4f {
 /// Keep the source frame with each list, including a zero result.
 #[derive(Default)]
 pub(crate) struct Observed {
+    uploads: uploads::Registry,
     sun: Option<(u64, u32, [u32; 3], u32, bool)>,
     probe: Option<(u64, u32, u32, u32, bool)>,
     sun_sources: Option<Vec<serde_json::Value>>,
@@ -303,6 +305,12 @@ pub(crate) struct Observed {
 }
 
 impl Observed {
+    pub(crate) fn reset(&mut self) {
+        // Discarding the feedback ring does not evict models or cancel queued uploads.
+        self.uploads.discard_history();
+        *self = Self { uploads: std::mem::take(&mut self.uploads), ..Self::default() };
+    }
+
     /// Only the diagnostic copy learns about count-emulated faces. The
     /// original plan still controls sampling, clearing and bound recovery.
     pub(crate) fn record_submitted(
@@ -344,7 +352,7 @@ impl Observed {
             self.sun = Some((m.frame, mask, trimmed, read(15), within));
             self.sun_sources = serial.map(|s| (0..3)
                 .filter(|&c| mask & (1 << c) != 0)
-                .map(|c| source::read(s, true, c as u32, drawn[c], read))
+                .map(|c| self.uploads.identify(m.frame, source::read(s, true, c as u32, drawn[c], read)))
                 .collect());
         }
         if let Some((_, face, drawn)) = m.probe
@@ -353,7 +361,7 @@ impl Observed {
             let read = |lane| word(crate::FB_PROBE, lane);
             let within = read(10) <= read(0) && read(0) <= drawn;
             self.probe = Some((m.frame, face, read(10), read(11), within));
-            self.probe_sources = serial.map(|s| source::read(s, false, face, drawn, read));
+            self.probe_sources = serial.map(|s| self.uploads.identify(m.frame, source::read(s, false, face, drawn, read)));
         }
     }
 

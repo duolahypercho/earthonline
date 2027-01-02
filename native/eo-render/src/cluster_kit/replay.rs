@@ -614,6 +614,16 @@ fn model_signature(material: u32, vertices: &[Vertex], indices: &[u32]) -> Optio
     Some(hash.finalize().into())
 }
 
+impl crate::authored::ModelUpload {
+    /// Bounded list diagnostics need the same ordered geometry digest even
+    /// when this submission has no camera pages or worker registration.
+    pub(crate) fn secondary_signature(&self, part: usize, base: u32) -> Option<[u8; 32]> {
+        let object = self.objects.get(part)?;
+        let indices = model_indices(object, &self.indices, base)?;
+        model_signature(object.material, &self.vertices, indices)
+    }
+}
+
 impl ModelPages {
     pub(crate) fn cook(
         upload: &crate::authored::ModelUpload, base: u32,
@@ -1619,6 +1629,28 @@ mod tests {
         up.indices[0] = 0;
         up.vertices[0].normal = 26 << 24;
         assert!(export(&up, true).is_none(), "animated sibling");
+    }
+
+    #[test]
+    fn secondary_upload_matches_the_camera_binding_and_rejects_different_geometry() {
+        let mut up = streamed_model();
+        let budget = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pages = ModelPages::cook(&up, 900, &Default::default(), &budget, register_model).unwrap();
+        let digest = pages.binding(1).unwrap().0.signature;
+        // The control moves the addresses but has no page cook of its own.
+        up.objects[1].first_index = 103;
+        up.objects[1].base_vertex = 43;
+        assert_eq!(up.secondary_signature(1, 100), Some(digest));
+        up.indices.swap(3, 4);
+        assert_ne!(up.secondary_signature(1, 100), Some(digest));
+        up.indices.swap(3, 4);
+        up.vertices[0].color ^= 1;
+        assert_ne!(up.secondary_signature(1, 100), Some(digest));
+        up.vertices[0].color ^= 1;
+        up.objects[1].material += 1;
+        assert_ne!(up.secondary_signature(1, 100), Some(digest));
+        up.indices[3] = u32::MAX;
+        assert_eq!(up.secondary_signature(1, 100), None);
     }
 
     #[test]

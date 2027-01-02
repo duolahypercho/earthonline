@@ -1037,7 +1037,7 @@ impl DrawBounds {
 
     fn reset(&mut self) {
         self.feedback.discard_through(self.frame);
-        self.secondary = Default::default();
+        self.secondary.reset();
         self.opaque.reset();
         self.blend.reset();
         for s in &mut self.shadow {
