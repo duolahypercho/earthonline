@@ -11,7 +11,7 @@ use std::sync::{
 };
 
 const LIMIT: usize = 16;
-const TAP: usize = 3 + LIMIT * 8;
+const TAP: usize = 3 + LIMIT * 10;
 pub(super) const BYTES: u64 = (3 + 32 * TAP) as u64 * 4;
 pub(super) const READBACK: u64 = BYTES + receiver_counts::BYTES;
 
@@ -111,7 +111,7 @@ pub(crate) fn instrument(mut src: String, class: u32) -> String {
         + src[start..]
             .find("    return out;")
             .expect("G-buffer return");
-    src.insert_str(at, &format!("    cl_export(out.n, {class}u);\n"));
+    src.insert_str(at, &format!("    cl_export(out.n, out.b, {class}u);\n"));
     src.push('\n');
     src.push_str(include_str!("clustered.wgsl"));
     src
@@ -133,6 +133,8 @@ pub(crate) fn composite(source: String) -> String {
             atomicStore(&rc_counts.samples[off+2u], bitcast<u32>(d));
             atomicStore(&rc_counts.samples[off+3u], n_cl.x | (n_cl.y << 10u) | (n_cl.z << 20u));
             let response_cl = textureLoad(rc_gb_b, p, 0);
+            atomicStore(&rc_counts.samples[off+8u], pack2x16float(response_cl.xy));
+            atomicStore(&rc_counts.samples[off+9u], pack2x16float(response_cl.zw));
             for (var j = 0u; j < 4u; j++) {
                 atomicStore(&rc_counts.samples[off+4u+j], bitcast<u32>(response_cl[j]));
             }
@@ -233,10 +235,9 @@ pub(super) fn decode(bytes: &[u8], frame: u64, uv: &[[f32; 2]], size: [u32; 2]) 
                 "wrong clustered winner"
             );
         }
-        let mut candidates = tap[3..]
-            .chunks_exact(8)
-            .take(seen)
-            .filter(|row| row[0] == winner[2] && row[7] == winner[3]);
+        let mut candidates = tap[3..].chunks_exact(10).take(seen).filter(|row| {
+            row[0] == winner[2] && row[7] == winner[3] && row[8..10] == winner[8..10]
+        });
         let first = candidates.next();
         let state = match winner[0] {
             0 => "no_composite_sample",
@@ -306,7 +307,7 @@ mod tests {
         let (draw, saved) = values.split_at_mut(BYTES as usize / 4);
         // The hidden candidate is brighter, appears first and has the same normal.
         draw[5] = 2;
-        draw[6..14].copy_from_slice(&[
+        draw[6..16].copy_from_slice(&[
             0.3f32.to_bits(),
             1,
             1,
@@ -315,8 +316,10 @@ mod tests {
             0,
             0,
             77,
+            0x3c00,
+            0,
         ]);
-        draw[14..22].copy_from_slice(&[
+        draw[16..26].copy_from_slice(&[
             0.6f32.to_bits(),
             2,
             1,
@@ -325,9 +328,11 @@ mod tests {
             0,
             0,
             77,
+            0x3c00,
+            0,
         ]);
         saved[..3].copy_from_slice(&[2, 72, 0]);
-        saved[receiver_counts::SAMPLES..][..8].copy_from_slice(&[
+        saved[receiver_counts::SAMPLES..][..10].copy_from_slice(&[
             2,
             44,
             0.6f32.to_bits(),
@@ -335,6 +340,8 @@ mod tests {
             1f32.to_bits(),
             0,
             0,
+            0,
+            0x3c00,
             0,
         ]);
         values
@@ -352,13 +359,19 @@ mod tests {
         assert_eq!(tap["full_xy"], json!([4, 4]));
         assert_eq!(tap["class"], "props");
         assert_eq!(tap["contribution_rgb"], json!([1., 0., 0.]));
-        values[14] = 0.1f32.to_bits();
+        values[16] = 0.1f32.to_bits();
         assert_eq!(
             read(&values).unwrap()["samples"][0]["state"],
             "no_matching_fragment"
         );
-        values[14] = 0.6f32.to_bits();
-        values[6] = values[14];
+        values[16] = 0.6f32.to_bits();
+        values[6] = values[16];
+        values[14] = 0; // Equal depth and normal, different stored diffuse response.
+        assert_eq!(
+            read(&values).unwrap()["samples"][0]["state"],
+            "accepted_lit"
+        );
+        values[14] = 0x3c00;
         assert_eq!(
             read(&values).unwrap()["samples"][0]["state"],
             "ambiguous_fragment"
@@ -379,8 +392,8 @@ mod tests {
             (base + 1, 73),
             (3, 5),
             (winner + 1, 45),
-            (18, f32::NAN.to_bits()),
-            (16, 0),
+            (20, f32::NAN.to_bits()),
+            (18, 0),
         ] {
             let mut values = packet();
             values[offset] = bad;
@@ -397,6 +410,41 @@ mod tests {
             assert_eq!(tap["state"], state);
             assert!(tap.get("contribution_rgb").is_none());
         }
+    }
+
+    #[test]
+    fn clustered_reference_gpu_preserves_the_operand_and_selects_the_requested_pixel() {
+        let src = include_str!("clustered.wgsl")
+            .replace("@group(1) @binding(33)", "@group(0) @binding(1)")
+            + r#"
+@group(0) @binding(0) var<storage, read_write> result: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x != 0u) { return; }
+    cl_start(vec4f(4.5, 4.5, .25, 1.));
+    cl_inside = cl_index != 0u;
+    cl_submitted = true;
+    cl_scale = 1.;
+    let base = cl_operand(vec3f(.5, .25, .125), vec3f(4.), false, true);
+    _ = cl_operand(vec3f(20.), vec3f(3.), false, false);
+    _ = cl_operand(vec3f(2.), vec3f(.5), true, true);
+    cl_base += cl_interior * .5;
+    let scale = cl_gain(.25);
+    cl_export(vec4f(.5, 1., .5, .67), vec4f(.25,1.,0.,0.), 2u);
+    result[0] = vec4f(base, scale);
+    result[1] = vec4f(f32(atomicLoad(&cl_probes.taps[0].seen)),
+        f32(cl_probes.taps[0].records[2]), bitcast<f32>(cl_probes.taps[0].records[4]),
+        f32(atomicLoad(&cl_probes.taps[1].seen)));
+}"#;
+        let words = controls(&[[0.5, 0.5], [0.25, 0.75]], [10, 10], 72);
+        let result = crate::metal_energy_tests::read_grid_with_input(
+            src,
+            1,
+            1,
+            Some((1, bytemuck::cast_slice(&words))),
+        )
+        .expect("GPU readback required");
+        assert_eq!(result[0], [0.5, 0.25, 0.125, 0.25, 1., 2., 2.5, 0.]);
     }
 
     #[test]

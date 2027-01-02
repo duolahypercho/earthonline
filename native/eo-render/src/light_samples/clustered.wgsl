@@ -5,7 +5,7 @@ struct ClTap {
     x: u32,
     y: u32,
     seen: atomic<u32>,
-    records: array<u32, 128>, // 16 rows of eight words
+    records: array<u32, 160>, // 16 rows of ten words
 }
 struct ClProbes {
     count: u32,
@@ -50,12 +50,12 @@ fn cl_gain(s: f32) -> f32 {
     return s;
 }
 
-fn cl_export(n: vec4f, cls: u32) {
+fn cl_export(n: vec4f, response: vec4f, cls: u32) {
     if (cl_index == 0u || !cl_submitted || n.a < 0.5 || n.a > 0.8) { return; }
     let i = cl_index - 1u;
     let row = atomicAdd(&cl_probes.taps[i].seen, 1u);
     if (row >= 16u) { return; }
-    let b = 8u * row;
+    let b = 10u * row;
     cl_probes.taps[i].records[b] = bitcast<u32>(cl_depth);
     cl_probes.taps[i].records[b+1u] = cls;
     cl_probes.taps[i].records[b+2u] = cl_terms;
@@ -65,4 +65,6 @@ fn cl_export(n: vec4f, cls: u32) {
     }
     let normal = vec3u(round(clamp(n.xyz, vec3f(0.), vec3f(1.)) * 1023.));
     cl_probes.taps[i].records[b+7u] = normal.x | (normal.y << 10u) | (normal.z << 20u);
+    cl_probes.taps[i].records[b+8u] = pack2x16float(response.xy);
+    cl_probes.taps[i].records[b+9u] = pack2x16float(response.zw);
 }
