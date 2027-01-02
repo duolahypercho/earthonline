@@ -46,6 +46,7 @@ pub const Q_CLOUD_SHADOW: u32 = 32;
 
 pub(crate) mod glass_history;
 mod lamp_pools;
+mod room_lights;
 #[cfg(test)]
 mod district_test;
 #[cfg(test)]
@@ -1820,11 +1821,9 @@ struct State {
     /// Whether any local light is lit this frame (street lamps, vehicle lamps or
     /// a bore's lamps, with the lights on): the lit fog has nothing to scatter otherwise.
     lights_live: bool,
-    lamp_points: std::sync::Arc<Vec<crate::probe_grid::LampPoint>>,
     editor_sources: Option<std::sync::Arc<[GpuLight]>>,
     /// (`--idle-lamp-maps-rest`) this frame's gather numbers, and the shop records that get maps.
     map_sources: Option<crate::lamp_maps_rest::Sources>,
-    practicals: Vec<crate::lamp_maps_rest::Practical>,
     /// Whether any luminaire sprite emitter is active (street lamps or bore lamps).
     sprites_live: bool,
     /// Street lamps only, using the values uploaded for this frame.
@@ -1859,15 +1858,8 @@ struct State {
     shops: Option<(wgpu::Buffer, u32)>,
     /// (lab) the lamps as the game last wrote them, for `lab_lamp_off`.
     lab_shops: Vec<crate::shop_lights::GpuShopLight>,
-    /// (`--indoor-white`) each room lamp's place, colour and candela.
-    room_lamps: Vec<([f32; 3], [f32; 3], f32)>,
-    /// (`--supermarket`) `shops` holds the market's practicals (a light open all day aimed
-    /// down: shop_lights.rs `is_interior`), lit and gathered without `--shop-light`.
-    has_interior_shops: bool,
-    interior_shadow_lights: Option<InteriorShadowLights>,
-    /// (`--garage-lights`) `shops` holds the garages' luminaires (garage_lights.rs `ENTRY_KIND`):
-    /// gathered with or without the shop windows', lit at all hours.
-    has_garage_lights: bool,
+    /// Probe outputs, white balance, gather membership and shadow candidates.
+    room_lights: room_lights::RoomLights,
     /// (`--lamp-kinds`) where the shop records that give lamps stand, whether a resident props tile
     /// holds a bore's lamp (until the app says: maybe), and the frames in a row the light list
     /// could hold interior tubes alone.
@@ -2979,10 +2971,8 @@ impl SkyGpu {
                 cpu_meter_read: false,
                 dive: false,
                 lights_live: false,
-                lamp_points: Default::default(),
                 editor_sources: None,
                 map_sources: None,
-                practicals: Vec::new(),
                 sprites_live: false,
                 far_lamps_live: false,
                 shops_live: false,
@@ -2999,10 +2989,7 @@ impl SkyGpu {
                 photo: 0,
                 shops: None,
                 lab_shops: Vec::new(),
-                room_lamps: Vec::new(),
-                has_interior_shops: false,
-                interior_shadow_lights: InteriorShadowLights::for_features(crate::look::shader_features()),
-                has_garage_lights: false,
+                room_lights: room_lights::RoomLights::new(InteriorShadowLights::for_features(crate::look::shader_features())),
                 lamp_records: Default::default(),
                 tunnel_prop_lamps: true,
                 tube_frames: 0,
@@ -3066,14 +3053,14 @@ impl SkyGpu {
     /// (`--idle-lamp-maps-rest`) whether [a lamp, a headlight] can get a map this frame.
     pub(crate) fn lamp_maps_why(&self) -> [&'static str; 2] {
         let s = self.state.lock().unwrap();
-        s.map_sources.map_or(["no-gather"; 2], |m| crate::lamp_maps_rest::why(&m, s.tunnel_prop_lamps, &s.practicals))
+        s.map_sources.map_or(["no-gather"; 2], |m| crate::lamp_maps_rest::why(&m, s.tunnel_prop_lamps, &s.room_lights.practicals))
     }
 
     /// The shadow pass also serves nearby, individually mapped practicals
     /// by day. Keep the local light and fog switches independent.
     pub(crate) fn shadow_lights_on(&self, lamp_maps: bool) -> bool {
         let s = self.state.lock().unwrap();
-        shadow_sources_on(s.opts.lights, s.lights_live, lamp_maps, s.interior_shadow_lights.as_ref())
+        shadow_sources_on(s.opts.lights, s.lights_live, lamp_maps, s.room_lights.shadows.as_ref())
     }
 
     /// Whether daytime 3D froxel sun shafts (`--god-rays` + `--shafts`, sun > -4 deg) are active
@@ -3604,7 +3591,7 @@ impl SkyGpu {
         if self.editor_count.swap(0, Ordering::Relaxed) != 0 {
             self.state.lock().unwrap().editor_sources = None;
             self.signal_count.store(0, Ordering::Relaxed);
-            self.clear_editor_hold(queue);
+            self.clear_light_hold(queue);
         }
         if crate::look::shader_features().night_sky {
             // (`--night-sky`) the glow the street lamps give the sky: their centre, spread and flux
@@ -3653,7 +3640,7 @@ impl SkyGpu {
         self.lamp_count.store(city + n, Ordering::Relaxed);
         self.editor_count.store(n, Ordering::Relaxed);
         self.signal_count.store(0, Ordering::Relaxed);
-        self.clear_editor_hold(queue);
+        self.clear_light_hold(queue);
     }
 
     pub(crate) fn editor_sources(&self) -> Option<std::sync::Arc<[GpuLight]>> {
@@ -3662,7 +3649,7 @@ impl SkyGpu {
         if state.opts.lights { state.editor_sources.clone() } else { None }
     }
 
-    fn clear_editor_hold(&self, queue: &wgpu::Queue) {
+    fn clear_light_hold(&self, queue: &wgpu::Queue) {
         // Word 3 lets lights_rank retain a populous list for one empty frame.
         // A deliberate edit is never a dropout, even when every source goes away.
         queue.write_buffer(&self.counter, 3 * 4, &0u32.to_ne_bytes());
@@ -3814,7 +3801,7 @@ impl SkyGpu {
     /// their hours. An empty set binds the stand-in and gathers nothing.
     /// (`--indoor-white`) the colour of the lamps about `eye` (indoor_white.rs `lamps_colour`).
     pub(crate) fn lamps_about(&self, eye: [f32; 3], inside: impl Fn([f32; 3]) -> bool) -> Option<[f32; 3]> {
-        crate::indoor_white::lamps_colour(&self.state.lock().unwrap().room_lamps, eye, inside)
+        self.state.lock().unwrap().room_lights.colour(eye, inside)
     }
 
     pub fn set_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
@@ -3852,25 +3839,17 @@ impl SkyGpu {
 
     /// The lamps as last written, for what is lit by them (probe_grid.rs `LampPoint`).
     pub(crate) fn lamp_points(&self) -> std::sync::Arc<Vec<crate::probe_grid::LampPoint>> {
-        self.state.lock().unwrap().lamp_points.clone()
+        self.state.lock().unwrap().room_lights.points.clone()
     }
 
     fn write_shop_lights(&self, queue: &wgpu::Queue, lights: &[crate::shop_lights::GpuShopLight]) {
         let mut s = self.state.lock().unwrap();
-        s.lamp_points = std::sync::Arc::new(lights.iter().map(crate::probe_grid::LampPoint::of).collect());
-        s.has_interior_shops = lights.iter().any(|l| crate::shop_lights::gathers_interior(l, self.source_lighting));
-        s.practicals = crate::lamp_maps_rest::practicals(lights);
-        // (`--indoor-white`) the rooms' lamps, for the eye's white at night
-        s.room_lamps = lights.iter().filter(|l| crate::shop_lights::gathers_interior(l, self.source_lighting)).map(|l| (l.pos, l.colour, l.candela)).collect();
+        s.room_lights.replace(lights, self.source_lighting);
         // (`--light-by-cause`) a whole new list: anything can have changed
         crate::light_by_cause::everywhere(crate::light_by_cause::LAMP);
         if s.lamp_records.replace(lights, self.source_lighting) {
             s.tube_frames = 0;
         }
-        if let Some(index) = &mut s.interior_shadow_lights {
-            index.replace(lights);
-        }
-        s.has_garage_lights = lights.iter().any(|l| l.kind == crate::garage_lights::ENTRY_KIND || l.kind == crate::garage_lights::DECK_ENTRY_KIND);
         s.shops = (!lights.is_empty()).then(|| {
             let b = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("sky-shop-lights"),
@@ -3909,20 +3888,25 @@ impl SkyGpu {
             return;
         }
         let mut s = self.state.lock().unwrap();
-        let end = first.saturating_add(lights.len() as u32);
-        if s.shops.as_ref().is_some_and(|(_, count)| end <= *count) && s.lamp_records.write(first, lights, self.source_lighting) {
-            s.tube_frames = 0;
+        let Some(end) = (first as usize).checked_add(lights.len()) else { return };
+        let source = self.source_lighting;
+        let State { shops, room_lights, lamp_records, lab_shops, tube_frames, .. } = &mut *s;
+        let Some((buf, _)) = shops.as_ref().filter(|(_, count)| end <= *count as usize) else { return };
+        if room_lights.patch(first, lights, source) {
+            self.clear_light_hold(queue);
         }
-        if let Some((buf, count)) = &s.shops {
-            if end <= *count {
-                for l in lights {
-                    let (at, reach) = (glam::Vec3::from_array(l.pos), glam::Vec3::splat(l.range.max(0.0)));
-                    crate::light_by_cause::note(crate::light_by_cause::LAMP, at - reach, at + reach);
-                }
-                let offset = u64::from(first) * std::mem::size_of::<crate::shop_lights::GpuShopLight>() as u64;
-                queue.write_buffer(buf, offset, bytemuck::cast_slice(lights));
-            }
+        if lamp_records.write(first, lights, source) {
+            *tube_frames = 0;
         }
+        if let Some(entries) = lab_shops.get_mut(first as usize..end) {
+            entries.copy_from_slice(lights);
+        }
+        for l in lights {
+            let (at, reach) = (glam::Vec3::from_array(l.pos), glam::Vec3::splat(l.range.max(0.0)));
+            crate::light_by_cause::note(crate::light_by_cause::LAMP, at - reach, at + reach);
+        }
+        let offset = u64::from(first) * std::mem::size_of::<crate::shop_lights::GpuShopLight>() as u64;
+        queue.write_buffer(buf, offset, bytemuck::cast_slice(lights));
     }
 
     /// The last gather's frame list (as many as it kept) and every light
@@ -4591,7 +4575,7 @@ impl SkyGpu {
         // (`--shop-light`, `--neon-lights`) the shop windows' and glowing neon signs' lights, once
         // placed: lit with the rooms behind kit glass (rooms.rs `drive`'s dusk), at the lamps' units per candela.
         // (`--supermarket`) the market's practicals are gathered with or without `--shop-light`.
-        let shop_n = s.shops.as_ref().filter(|_| (o.shop_light > 0 || o.neon_lights || s.has_interior_shops || s.has_garage_lights) && o.lights).map(|(_, n)| *n).unwrap_or(0);
+        let shop_n = s.shops.as_ref().filter(|_| (o.shop_light > 0 || o.neon_lights || s.room_lights.has_interior() || s.room_lights.has_garage()) && o.lights).map(|(_, n)| *n).unwrap_or(0);
         let shop_k = if shop_n > 0 && (o.shop_light > 0 || o.neon_lights) { lamp_k * crate::rooms::drive_ramp(f.model.sun.altitude_deg, f.hour, crate::rooms::dusk_ramp()).0[0] as f64 } else { 0.0 };
         let shop_bits = if shop_n > 0 && o.shop_light > 0 { crate::shop_lights::SKY_SHOPS | if o.shop_light >= 2 { crate::shop_lights::SKY_SHOPS_FAR } else { 0 } } else { 0 };
         // (`--supermarket`, `--interior-volumes`, `--gas-station`) interior practicals (`interior_k`), lit day and
@@ -4604,7 +4588,7 @@ impl SkyGpu {
         } else {
             eo_sky::night::mean_beam(&terms.weather)
         };
-        let gather_interior = shop_n > 0 && s.has_interior_shops;
+        let gather_interior = shop_n > 0 && s.room_lights.has_interior();
         let (indoor_units, night_units) = if gather_interior || (self.source_lighting && o.lights) {
             let day_g = eo_sky::night::key_on_ground(f) * eff_beam + eo_sky::night::ground_fill(f, eo_sky::night::SIDEWALK_ENV);
             let day_k = 0.022 * (0.45 + 0.55 * day_g).max(0.75);
@@ -4638,9 +4622,9 @@ impl SkyGpu {
         // (lighting, `--lit-fog`) any local light lit this frame.
         s.lights_live = lamps_on > 0.0 || editor_scale > 0.0 || veh > 0.0 || bore_units > 0.0 || (o.neon_lights && shop_k > 0.0);
         s.sprites_live = lamps_on > 0.0 || bore_units > 0.0;
-        s.shops_live = shop_k > 0.0 || interior_k > 0.0 || (shop_n > 0 && s.has_garage_lights);
+        s.shops_live = shop_k > 0.0 || interior_k > 0.0 || (shop_n > 0 && s.room_lights.has_garage());
         let interiors_only = !s.lights_live && shop_n > 0;
-        if let Some(index) = &mut s.interior_shadow_lights {
+        if let Some(index) = &mut s.room_lights.shadows {
             index.live = interiors_only && index.visible(cam, interior_k as f32, interior_night_k as f32);
         }
         s.rain_live = rate > 0.0;
@@ -5267,7 +5251,7 @@ impl SkyGpu {
         }
         // (`--shop-light`, `--neon-lights`) the shop windows' & neon signs' lights, after every other (the frame list's cap drops them first).
         // (`--supermarket`) and the market's practicals, with or without the windows'.
-        if let Some((_, n)) = s.shops.as_ref().filter(|(_, n)| *n > 0 && (s.opts.shop_light > 0 || s.opts.neon_lights || s.has_interior_shops || s.has_garage_lights)) {
+        if let Some((_, n)) = s.shops.as_ref().filter(|(_, n)| *n > 0 && (s.opts.shop_light > 0 || s.opts.neon_lights || s.room_lights.has_interior() || s.room_lights.has_garage())) {
             pass.set_pipeline(&self.lights_pipes[4]);
             pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
         }
