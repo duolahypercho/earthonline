@@ -138,11 +138,29 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
             usage,
         })
     };
+    // Reserve a separate, off-centre blocker just in front of the wide
+    // positive-X panel. It is not submitted until the mixed coverage case.
+    let mut arena = vertices.clone();
+    let mut elements = indices.clone();
+    let blocker = RtGeom {
+        base_vertex: arena.len() as u32,
+        first_index: elements.len() as u32,
+        vertex_count: 4,
+        index_count: 6,
+        kind: kind as u32,
+        material: 0,
+    };
+    let lo = Vec3::new(1.9, 0.64, 0.1);
+    let hi = Vec3::new(1.9, 1.14, 0.54);
+    for (y, z) in [(lo.y, lo.z), (hi.y, lo.z), (hi.y, hi.z), (lo.y, hi.z)] {
+        arena.push(Vertex { pos: [lo.x, y, z], normal: 127, color: 0x123456 });
+    }
+    elements.extend([0, 1, 2, 0, 2, 3]);
     let vb = upload(
-        bytemuck::cast_slice(&vertices),
+        bytemuck::cast_slice(&arena),
         B::STORAGE | B::BLAS_INPUT | B::VERTEX,
     );
-    let ib = upload(bytemuck::cast_slice(&indices), B::STORAGE | B::BLAS_INPUT);
+    let ib = upload(bytemuck::cast_slice(&elements), B::STORAGE | B::BLAS_INPUT);
     let leaf_indices = upload(bytemuck::cast_slice(&leaf_stream), B::INDEX);
     let mut uniform = vec![0f32; look::LOOK_UNIFORM_BYTES / 4];
     uniform[2] = 1.;
@@ -223,6 +241,19 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
         usage: B::COPY_SRC | B::COPY_DST,
         mapped_at_creation: false,
     });
+    fn assert_same(phase: &str, reference: &[[f32; 4]], actual: &[[f32; 4]]) {
+        assert_eq!(reference.len(), actual.len());
+        for (i, (a, b)) in reference.iter().zip(actual).enumerate() {
+            assert_eq!(a[3] >= 0., b[3] >= 0., "{phase} coverage {i}");
+            assert!((a[3] - b[3]).abs() < 1e-5, "{phase} depth {i} {a:?} {b:?}");
+            for k in 0..3 {
+                assert!(
+                    (a[k] - b[k]).abs() < 0.001,
+                    "{phase} material {i} {a:?} {b:?}"
+                );
+            }
+        }
+    }
     let mut cold_raster = [0; 2];
     for phase in ["cold", "warm", "replaced"] {
         if phase == "replaced" {
@@ -244,6 +275,7 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
         let direct = covered["raster_hits"].as_u64().unwrap();
         assert_eq!(direct > 0, phase == "cold");
         if phase == "cold" {
+            assert_eq!(pass["last_cold_batch"]["isolated_pages"], SIDES);
             assert_eq!(covered["covered_texels"], 864);
             cold_raster = [direct, covered["confirmed_hits"].as_u64().unwrap()];
         }
@@ -261,16 +293,58 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
             .unwrap();
         assert_eq!(direct + retraced + reused, u64::from(RES * RES * SIDES));
         eprintln!("native multiview {phase} raster={direct} ray={retraced} reused={reused}");
-        for (i, (a, b)) in ray.iter().zip(values(ctx, &actual)).enumerate() {
-            assert_eq!(a[3] >= 0., b[3] >= 0., "{phase} coverage {i}");
-            assert!((a[3] - b[3]).abs() < 1e-5, "{phase} depth {i} {a:?} {b:?}");
-            for k in 0..3 {
-                assert!(
-                    (a[k] - b[k]).abs() < 0.001,
-                    "{phase} material {i} {a:?} {b:?}"
-                );
-            }
+        assert_same(phase, &ray, &values(ctx, &actual));
+    }
+    // A local static occluder cannot force ray validation on the whole
+    // page. Its own covered texels must still reject the rear triangle.
+    if !building {
+        let sample = |scene: &RtScene| {
+            scene.invalidate_lumen_surface_cache();
+            let mut enc = d.create_command_encoder(&Default::default());
+            scene.update(&mut enc, Vec3::ZERO);
+            scene.observe_lumen_surface_cache(&mut enc);
+            assert!(scene.lumen_surface_cache_counters(&mut enc, &counters, 0));
+            let data = read_pages(d, &mut enc, scene);
+            q.submit([enc.finish()]);
+            let stats = scene.lumen_surface_cache_report(Some(&read_buffer(ctx, &counters)));
+            (values(ctx, &data), stats)
+        };
+        let key = RtKey::Cell(1, 0);
+        scene.add(key, vec![blocker], lo, hi);
+        let (first, control) = sample(&scene);
+        assert_eq!(control["cards"], 2 * SIDES);
+        assert_eq!(control["multiview"]["active"], false);
+        let pixel = ((RES + 8) * RES + 11) as usize;
+        assert!(ray[pixel][3] >= 0. && first[pixel][3] < 0., "other owner wins");
+        scene.register_nanite_cards(Some(&export), &[object], std::slice::from_ref(&cell));
+        let (mixed, current) = sample(&scene);
+        assert_eq!(current["cards"], control["cards"]);
+        let batch = &current["multiview"]["last_cold_batch"];
+        assert_eq!(batch["mixed_pages"], SIDES);
+        let hits = &current["counters"]["multiview"];
+        for field in ["raster_hits", "confirmed_hits", "ray_fallbacks"] {
+            assert!(hits[field].as_u64().unwrap() > 0, "{field} {hits}");
         }
+        assert_same("partially obstructed", &first, &mixed);
+
+        // Move the same blocker into the source BLAS, but keep it out of
+        // the Nanite export. No direct raster ownership is possible now.
+        scene.remove(key);
+        let mut partial = cell.clone();
+        partial.1.push(blocker);
+        scene.add(partial.0, partial.1.clone(), partial.2, partial.3);
+        let (first, control) = sample(&scene);
+        assert_eq!(control["multiview"]["active"], false);
+        assert!(first[pixel][3] >= 0. && first[pixel][3] < ray[pixel][3], "near geometry wins");
+        scene.register_nanite_cards(Some(&export), &[object], &[partial]);
+        let (actual, current) = sample(&scene);
+        assert_eq!(current["cards"], control["cards"]);
+        assert_eq!(current["multiview"]["last_cold_batch"]["partial_pages"], SIDES);
+        let hits = &current["counters"]["multiview"];
+        assert_eq!(hits["raster_hits"], 0);
+        assert!(hits["confirmed_hits"].as_u64().unwrap() > 0);
+        assert!(hits["ray_fallbacks"].as_u64().unwrap() > 0);
+        assert_same("incomplete source", &first, &actual);
     }
     if crate::rt_scene::lumen_evidence::enabled() {
         // Trace the same triangle before and after retiring a streamed cut.
@@ -369,7 +443,12 @@ fn read_pages(@builtin(global_invocation_id) id: vec3u) {
         let hit = rt_hit(o, d, 0., 12.);
         _ = lc_surface(hit, o + hit.t*d, 1., bitcast<f32>(lc.settings.w));
     }
-    let t = lc.texels[id.x];
+    // Slot order can change after the second BLAS is submitted. Read
+    // the original owner's six directions through the native directory.
+    let slot = select(0u, 1u, lc.settings.x == 2u && lc.meshes[0].extent.x < 1.);
+    let area = LC_WIDTH * LC_WIDTH;
+    let page = lc.heads[slot*6u + id.x / area] - 1u;
+    let t = lc.texels[page * area + id.x % area];
     saved[id.x] = vec4f(unpack2x16float(t.material.x), unpack2x16float(t.material.y).x, t.lit_depth.w);
 }"#).into())});
     let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

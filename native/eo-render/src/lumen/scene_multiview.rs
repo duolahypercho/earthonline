@@ -13,6 +13,92 @@ const COLS: u32 = 20;
 const ROWS: u32 = PAGES.div_ceil(COLS);
 const _: () = assert!(PAGES <= 512 && crate::rt_scene::TABLE_ENTRIES <= 1 << 23);
 type View = [u32; 12];
+const _: () = assert!(RES == 16);
+
+// A card can span a whole city cell. A single overlapping owner need only
+// contest the parts of that card it can actually touch. Each bit covers a
+// 2x2 block across the full depth interval, including the 1 cm ray origins.
+// Keep the mask in the two existing spare words of the view record.
+fn isolated_blocks(
+    candidates: &[Instance],
+    slot: u32,
+    center: Vec3,
+    extent: Vec3,
+    face: u32,
+) -> u64 {
+    if !center.is_finite()
+        || !extent.is_finite()
+        || extent.min_element() <= 0.
+        || face >= super::SIDES
+    {
+        return 0;
+    }
+    let axis = (face / 2) as usize;
+    let padding = Vec3::splat(0.02) + (center.abs() + extent) * (8. * f32::EPSILON);
+    let low = center - extent;
+    let high = center + extent;
+    let mut clear = u64::MAX;
+    // Include TLAS owners outside the selected atlas. Moving instances
+    // still use the independent per-ray test before multiview resolution.
+    for other in candidates {
+        if other.slot == slot || !matches!(other.owner, Owner::Static(_)) {
+            continue;
+        }
+        let min = other.min - padding;
+        let max = other.max + padding;
+        if min.cmpgt(high).any() || max.cmplt(low).any() {
+            continue;
+        }
+        // Project the expanded box along the same cyclic axes as project().
+        // Each endpoint rounds out to its containing block.
+        let span = |a: usize| {
+            let block = |p: f32| (((p - low[a]) / extent[a] * 4.) as u32).min(7);
+            (block(min[a]), block(max[a]))
+        };
+        let (left, right) = span((axis + 1) % 3);
+        let (top, bottom) = span((axis + 2) % 3);
+        let row = (2u64 << right) - (1u64 << left);
+        for y in top..=bottom {
+            clear &= !(row << (8 * y));
+        }
+        if clear == 0 {
+            break;
+        }
+    }
+    clear
+}
+
+// These are eligibility counts from the most recent submitted cold batch.
+// Only the resolve counters tell whether a texel actually hit a triangle.
+#[derive(Default)]
+struct PageClasses {
+    partial: u32,
+    draw_limited: u32,
+    blocked: u32,
+    mixed: u32,
+    isolated: u32,
+}
+
+impl PageClasses {
+    fn classify(&mut self, source: &Source, count: usize, mask: impl FnOnce() -> u64) -> u64 {
+        if !source.complete {
+            self.partial += 1;
+            return 0;
+        }
+        if count != source.ranges.len() {
+            self.draw_limited += 1;
+            return 0;
+        }
+        let clear = mask();
+        match clear {
+            0 => self.blocked += 1,
+            u64::MAX => self.isolated += 1,
+            _ => self.mixed += 1,
+        }
+        clear
+    }
+}
+
 pub(crate) const BYTES: u64 = (COLS * ROWS * RES * RES * 20 + PAGES * 48) as u64;
 
 pub(crate) struct Source {
@@ -74,6 +160,8 @@ pub(super) struct Pass {
     pages: u32,
     total_pages: u64,
     total_draws: u64,
+    pending_classes: PageClasses,
+    last_classes: PageClasses,
 }
 
 impl Pass {
@@ -243,6 +331,8 @@ impl Pass {
             pages: 0,
             total_pages: 0,
             total_draws: 0,
+            pending_classes: PageClasses::default(),
+            last_classes: PageClasses::default(),
         }
     }
 
@@ -285,6 +375,7 @@ impl Pass {
         self.draws.clear();
         self.pages = 0;
         self.submitted = 0;
+        self.pending_classes = PageClasses::default();
     }
 
     pub(super) fn prepare(
@@ -322,16 +413,9 @@ impl Pass {
                 let xyz = |i: usize| {
                     Vec3::from_array(std::array::from_fn(|j| f32::from_bits(record[i + j])))
                 };
-                let center = xyz(0);
-                let extent = xyz(4) + Vec3::splat(0.01);
-                let isolated = source.complete
-                    && count == source.ranges.len()
-                    && !candidates.iter().any(|other| {
-                        matches!(other.owner, Owner::Static(_))
-                            && other.slot != mesh.slot
-                            && other.min.cmple(center + extent).all()
-                            && other.max.cmpge(center - extent).all()
-                    });
+                let clear = self.pending_classes.classify(source, count, || {
+                    isolated_blocks(candidates, mesh.slot, xyz(0), xyz(4), record[3] >> 16)
+                });
                 self.views.push([
                     record[0],
                     record[1],
@@ -342,9 +426,9 @@ impl Pass {
                     record[6],
                     record[3] >> 16,
                     mesh.custom,
-                    u32::from(isolated) << 31,
                     0,
-                    0,
+                    clear as u32,
+                    (clear >> 32) as u32,
                 ]);
             }
             let end = self.views.len() as u32;
@@ -397,6 +481,7 @@ impl Pass {
         }
         self.views.clear();
         self.total_draws += u64::from(self.submitted);
+        self.last_classes = std::mem::take(&mut self.pending_classes);
         self.total_pages += u64::from(self.pages);
         true
     }
@@ -408,6 +493,76 @@ impl Pass {
             "streamed_models":streamed.count(), "streamed_camera_parents":paged,
             "model_publications":self.publications,
             "pages":self.pages, "draws":self.submitted, "total_pages":self.total_pages, "total_draws":self.total_draws,
+            "last_cold_batch":(self.total_pages > 0).then(|| json!({
+                "partial_pages":self.last_classes.partial,
+                "draw_limited_pages":self.last_classes.draw_limited,
+                "blocked_pages":self.last_classes.blocked,
+                "mixed_pages":self.last_classes.mixed,
+                "isolated_pages":self.last_classes.isolated,
+            })),
             "bytes":BYTES,"fallback":(self.pages==0).then_some("no cold eligible Nanite pages")})
+    }
+}
+
+#[test]
+fn lumen_nanite_multiview_requires_every_source_range() {
+    let mut classes = PageClasses::default();
+    let partial = Source::initial(2, vec![(1, 6)]);
+    let complete = Source::initial(2, vec![(0, 6), (1, 6)]);
+    assert_eq!(classes.classify(&partial, 1, || u64::MAX), 0);
+    assert_eq!(classes.classify(&complete, 1, || u64::MAX), 0);
+    assert_eq!(classes.classify(&complete, 2, || 0), 0);
+    assert_eq!(classes.classify(&complete, 2, || 0x83), 0x83);
+    assert_eq!(classes.classify(&complete, 2, || u64::MAX), u64::MAX);
+    assert_eq!([classes.partial, classes.draw_limited, classes.blocked,
+        classes.mixed, classes.isolated], [1; 5]);
+}
+
+#[test]
+fn lumen_nanite_multiview_blocks_cover_every_static_segment() {
+    let extent = Vec3::new(2., 3., 4.);
+    let center = Vec3::new(1700., 70., -800.);
+    let own = Instance {
+        slot: 3,
+        custom: 0,
+        owner: Owner::Static(RtKey::Cell(0, 0)),
+        min: center - extent,
+        max: center + extent,
+    };
+    // A blocker need not be in the selected mesh set.
+    let blocker = Instance {
+        slot: MESHES + 1,
+        owner: Owner::Static(RtKey::Cell(1, 0)),
+        ..own
+    };
+    for face in 0..super::SIDES {
+        let axis = face as usize / 2;
+        let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+        let side = if face % 2 == 0 { -1. } else { 1. };
+        let mask = |others: &[Instance]| isolated_blocks(others, own.slot, center, extent, face);
+        assert_eq!(mask(&[own]), u64::MAX);
+        assert_eq!(mask(&[blocker]), 0);
+        let mut both = Vec::new();
+        let mut occupied = 0;
+        for y in 0..RES {
+            for x in 0..RES {
+                let mut p = center;
+                p[a] += ((x as f32 + 0.5) * 2. / RES as f32 - 1.) * extent[a];
+                p[b] += ((y as f32 + 0.5) * 2. / RES as f32 - 1.) * extent[b];
+                p[axis] += side * (extent[axis] + 0.01);
+                let tiny = Instance { min: p, max: p, ..blocker };
+                let bit = 1u64 << (x / 2 + 8 * (y / 2));
+                assert_eq!(mask(&[own, tiny]), !bit, "face {face} pixel {x}/{y}");
+                if (x, y) == (0, 0) || (x, y) == (15, 13) {
+                    both.push(Instance { slot: blocker.slot + y, ..tiny });
+                    occupied |= bit;
+                }
+            }
+        }
+        assert_eq!(mask(&both), !occupied);
+        let mut offset = Vec3::ZERO;
+        offset[axis] = 3. * extent[axis];
+        let far = Instance { min: blocker.min + offset, max: blocker.max + offset, ..blocker };
+        assert_eq!(mask(&[own, far]), u64::MAX);
     }
 }

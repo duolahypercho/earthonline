@@ -4,7 +4,7 @@
 struct View {
     center: vec3f, page: u32,
     extent: vec3f, side: u32,
-    owner: u32, isolated: u32, pad: vec2u,
+    owner: u32, pad: u32, clear_blocks: vec2u,
 }
 @group(0) @binding(0) var<storage, read> views: array<View>;
 @group(0) @binding(1) var<storage, read> vertices: array<u32>;
@@ -15,6 +15,7 @@ struct Pixel {
     @location(0) @interpolate(flat) tile: vec2u,
     @location(1) @interpolate(flat) ids: vec2u,
     @location(2) bary: vec2f,
+    @location(3) @interpolate(flat) clear_blocks: vec2u,
 }
 @vertex fn project(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Pixel {
     let view = views[i & 511u];
@@ -32,12 +33,17 @@ struct Pixel {
     let clip = (xy + 1. + 2.*vec2f(tile)) / vec2f(f32(LC_COLS), f32(LC_ROWS)) - 1.;
     let bary = vec2f(select(0.,1., v % 3u == 1u), select(0.,1., v % 3u == 2u));
     return Pixel(vec4f(clip.x, -clip.y, depth, 1.), tile,
-        vec2u((geom + 1u) | view.isolated, v / 3u), bary);
+        vec2u(geom + 1u, v / 3u), bary, view.clear_blocks);
 }
 @fragment fn identify(p: Pixel) -> @location(0) vec4u {
     // Interior projections can cut through a mesh. Never spill beyond a tile.
     if (any(vec2u(p.pos.xy) / LC_RES != p.tile)) { discard; }
-    return vec4u(p.ids, bitcast<vec2u>(p.bary));
+    // A bit certifies a complete, unobstructed 2x2 region. The resolve
+    // still checks barycentrics, depth and moving occlusion independently.
+    let block = (vec2u(p.pos.xy) % LC_RES) / 2u;
+    let bit = block.x + 8u * block.y;
+    let clear = (p.clear_blocks[bit / 32u] & (1u << (bit % 32u))) != 0u;
+    return vec4u(p.ids.x | select(0u, 0x80000000u, clear), p.ids.y, bitcast<vec2u>(p.bary));
 }
 // lc:resolve
 @group(1) @binding(0) var lc_triangles: texture_2d<u32>;
