@@ -218,8 +218,27 @@ pub(super) fn first_pixel(
     };
     let [geometry, shaded] = [true, false].map(|draw_geometry| {
         q.write_texture(pixel_copy(), background, Default::default(), size);
-        let result = stage(d, (n * 8) as u64);
+        // Keep each 8-byte snapshot in its own pitched row, including the
+        // untouched background. Adjacent one-pixel copies with an implicit
+        // pitch on Metal gave an impossible blend for the first triangle.
+        let pitch = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let result = stage(d, (n + 1) as u64 * u64::from(pitch));
+        let snapshot = |enc: &mut wgpu::CommandEncoder, rank: usize| {
+            enc.copy_texture_to_buffer(
+                pixel_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &result,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: rank as u64 * u64::from(pitch),
+                        bytes_per_row: Some(pitch),
+                        rows_per_image: Some(1),
+                    },
+                },
+                size,
+            );
+        };
         let mut enc = d.create_command_encoder(&Default::default());
+        snapshot(&mut enc, 0);
         for (i, row) in rows.iter().enumerate() {
             {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -260,27 +279,37 @@ pub(super) fn first_pixel(
                     pass.draw(0..3, slot..slot + 1);
                 }
             }
-            enc.copy_texture_to_buffer(
-                pixel_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &result,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: (i * 8) as u64,
-                        ..Default::default()
-                    },
-                },
-                size,
-            );
+            snapshot(&mut enc, i + 1);
         }
         q.submit([enc.finish()]);
-        bytemuck::pod_collect_to_vec::<u8, [u32; 2]>(&read_mapped(&rig.ctx, &result).unwrap())
+        read_mapped(&rig.ctx, &result)
+            .unwrap()
+            .chunks_exact(pitch as usize)
+            .map(|r| bytemuck::pod_read_unaligned::<[u32; 2]>(&r[..8]))
+            .collect::<Vec<_>>()
     });
+    let seed = bytemuck::pod_read_unaligned::<[u32; 2]>(background);
+    if geometry[0] != seed || shaded[0] != seed {
+        eprintln!(
+            "scalp replay invalid background expected={seed:08x?} geometry={:08x?} hardware={:08x?}",
+            geometry[0], shaded[0]
+        );
+        return;
+    }
+    let (geometry, shaded) = (&geometry[1..], &shaded[1..]);
+    eprintln!(
+        "scalp replay seed={seed:08x?} rank0 geometry={:08x?} hardware={:08x?} over={:08x?}",
+        geometry[0],
+        shaded[0],
+        &rows[0][2..4]
+    );
     let mut changed = false;
     for (i, row) in rows.iter().enumerate() {
         let over = [row[2], row[3]];
         if geometry[i] != shaded[i] || shaded[i] != over {
+            let previous = if i == 0 { seed } else { geometry[i - 1] };
             eprintln!(
-                "scalp replay first differing prefix rank={i} place={} section={} triangle={} src_rgba32={:08x?} geometry={:08x?} hardware={:08x?} over={over:08x?}",
+                "scalp replay first differing prefix rank={i} place={} section={} triangle={} src_rgba32={:08x?} previous={previous:08x?} geometry={:08x?} hardware={:08x?} over={over:08x?}",
                 row[1],
                 row[1] >> 3,
                 row[1] & 7,
