@@ -1022,6 +1022,8 @@ fn read_cards(@builtin(global_invocation_id) id: vec3u) {
                     let frame = |x: Option<f32>, warm: bool| {
                         let eye = Vec3::X * 0.2;
                         let agents = x.map(|x| RtAgentInstance {
+                            // Keep one identity while it crosses the receiver and leaves it.
+                            card_actor: Some(crate::agents::CardActor::Vehicle(0)),
                             pos: [x, 0., -2.5],
                             rot: [0., 0., 0., 1.],
                             model: 1,
