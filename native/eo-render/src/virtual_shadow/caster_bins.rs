@@ -5,6 +5,107 @@ use super::super::{BIN_BYTES, COMMANDS, SLOTS, cull_source, page_limits};
 use crate::scene::{BLEND_BIT, GpuObject, ObjectKind};
 use wgpu::{BufferUsages as U, util::DeviceExt};
 
+// Use the actual two-level receiver, its depth comparisons and the ordinary
+// cascade reference. Only the disabled far, blend and soft branches are stubbed.
+fn receiver_source() -> String {
+    let common = include_str!("../look_common.wgsl");
+    let layout = common.split_once("struct InteriorVolume").unwrap().0;
+    let light = include_str!("../look_light.wgsl");
+    let cascade = &light[light.find("fn lk_cascade(").unwrap()..];
+    let cascade = &cascade[..cascade.find("\n}").unwrap() + 2];
+    let receiver = &light[light.find("fn lk_virtual_page(").unwrap()..light.find("fn lk_shadow(").unwrap()];
+    let opts = crate::look::LookOptions {
+        virtual_shadow_maps: true, vsm_compact_receivers: false, nature: 0, ..Default::default()
+    };
+    let features = crate::look::ShaderFeatures::of(&opts, false, false, false);
+    let old = crate::sun_rule::CLIP_SCOPED.replace(Some(false));
+    let receiver = crate::look::with_shader_features(features, || crate::look::sf_select(receiver));
+    crate::sun_rule::CLIP_SCOPED.set(old);
+    [layout, r#"
+        @group(0) @binding(0) var<uniform> look: Look;
+        @group(0) @binding(1) var lk_shadow_map: texture_depth_2d_array;
+        @group(0) @binding(2) var lk_shadow_cmp: sampler_comparison;
+        @group(0) @binding(3) var<storage, read_write> visibility: array<vec4f>;
+        struct TestFrame { copy_step: vec4f }
+        var<private> frame: TestFrame;
+        const SF_Z_STABILIZE = false;
+        const LK_SHADOW_CASCADES = true;
+        const LK_SHADOW_FAR = false;
+        const LK_SHADOW_BLEND = false;
+        const LK_SHADOW_SOFT = false;
+        const SF_SOFT_SHADOWS = false;
+        const SF_RT_SHADOWS = false;
+        const LK_SUN_PRE = false;
+        const LX_BIT_CASCADE_BLEND = 1u;
+        const LK_CASCADE_BLEND_BAND = 0.1;
+        fn lk_lx_on(bit: u32) -> bool { return false; }
+        fn lk_regional_view() -> bool { return false; }
+        fn lk_far_on() -> bool { return false; }
+        fn lk_far_shadow(w: vec3f, n: vec3f) -> f32 { return -2.; }
+        fn lk_soft_resolves(c: i32, d: f32) -> bool { return false; }
+        fn lk_cascades_soft(c: i32, w: vec3f, n: vec3f, d: f32) -> f32 { return -2.; }
+        fn lk_smooth(a: f32, b: f32, x: f32) -> f32 { return smoothstep(a, b, x); }
+    "#, cascade, &receiver, r#"
+        @compute @workgroup_size(3)
+        fn check_receiver(@builtin(global_invocation_id) id: vec3u) {
+            let w = vec3f(0.25 + 2. * f32(id.x), 0.25, 0.);
+            let n = vec3f(0., 1., 0.);
+            visibility[id.x] = vec4f(lk_virtual_page(w, n, false, 0u),
+                lk_cascade(0, w, n, false), lk_shadow_ex(w, n, false), 1.);
+        }
+    "#].join("\n")
+}
+
+#[test]
+fn vsm_caster_limit_receiver_validates_without_adapter() {
+    let src = receiver_source();
+    let module = wgpu::naga::front::wgsl::parse_str(&src)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+    wgpu::naga::valid::Validator::new(
+        wgpu::naga::valid::ValidationFlags::all(),
+        wgpu::naga::valid::Capabilities::all(),
+    ).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+    let (rows, at) = super::super::tests::receiver_layout(&src);
+    assert_eq!(rows * 16, crate::look::LOOK_UNIFORM_BYTES);
+    assert_eq!(at("lx") * 16, crate::look::LOOK_LX_OFFSET);
+}
+
+// Three cells address the same slots as the real C0 binning below. Give
+// the page atlas and ordinary cascade opposite depth results so even one
+// unintended sample of a truncated page disagrees with the reference.
+fn receiver_inputs(d: &wgpu::Device, src: &str) -> (wgpu::Buffer, wgpu::Texture, wgpu::Sampler) {
+    let (count, at) = super::super::tests::receiver_layout(src);
+    let mut rows = vec![[0f32; 4]; count];
+    rows[at("key_dir")] = [0., 1., 0., 1.];
+    rows[at("cam_fwd")][0] = 1.;
+    rows[at("cascade_split")] = [8., 20., 40., 35.];
+    rows[at("cascade_vp")][0] = 0.02;
+    rows[at("cascade_vp") + 1][1] = 0.02;
+    rows[at("cascade_vp") + 2][2] = 1. / 400.;
+    rows[at("cascade_vp") + 3] = [0., 0., 0.5, 1.];
+    rows[at("cascade_bias")][2] = 0.25;
+    let lx = &mut rows[at("lx")..];
+    lx[59] = [32., 0., 2., 4.];
+    lx[60][0] = 1.;
+    lx[61][1] = 1.;
+    lx[63][0] = 0x841 as f32; // slot 0, 3, 7
+    let uniform = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None, usage: U::UNIFORM | U::COPY_DST, contents: bytemuck::cast_slice(&rows),
+    });
+    let atlas = d.create_texture(&wgpu::TextureDescriptor {
+        label: None, size: wgpu::Extent3d { width: 128, height: 128, depth_or_array_layers: 4 },
+        mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let cmp = d.create_sampler(&wgpu::SamplerDescriptor {
+        mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear,
+        compare: Some(wgpu::CompareFunction::LessEqual), ..Default::default()
+    });
+    (uniform, atlas, cmp)
+}
+
 #[test]
 fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
     let options = crate::GpuOptions::default();
@@ -29,6 +130,20 @@ fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
     });
     let buffer = |size, usage| d.create_buffer(&wgpu::BufferDescriptor {
         label: None, size, usage, mapped_at_creation: false,
+    });
+    let src = receiver_source();
+    let (look, atlas, cmp) = receiver_inputs(d, &src);
+    let receiver = pipeline("check_receiver", src);
+    let visibility = buffer(3 * 16, U::STORAGE | U::COPY_SRC);
+    let array = atlas.create_view(&Default::default());
+    let receivers = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None, layout: &receiver.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: look.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&array) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&cmp) },
+            wgpu::BindGroupEntry { binding: 3, resource: visibility.as_entire_binding() },
+        ],
     });
     let cap = COMMANDS as usize;
     let count = 2 * cap + 1;
@@ -132,7 +247,7 @@ fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
             let counts = buffer(64, U::STORAGE | U::COPY_SRC);
             let bins = buffer(BIN_BYTES, U::STORAGE | U::COPY_SRC);
             let draws = buffer(SLOTS as u64 * u64::from(COMMANDS) * crate::DRAW_ARGS_BYTES, U::STORAGE | U::COPY_SRC);
-            let read = buffer(4 + BIN_BYTES + draws.size(), U::COPY_DST | U::MAP_READ);
+            let read = buffer(4 + BIN_BYTES + draws.size() + visibility.size(), U::COPY_DST | U::MAP_READ);
             let mut enc = d.create_command_encoder(&Default::default());
             let mut run = |pipe: &wgpu::ComputePipeline, first: u32, buffers: &[&wgpu::Buffer], workgroups| {
                 let entries: Vec<_> = buffers.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry {
@@ -147,13 +262,38 @@ fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
             run(&sun, 0, &[&c0, &objs, &groups, &commands, &counts], (count as u32).div_ceil(64));
             let (workgroups, limit) = page_limits(count as u32, compact, Some(total));
             run(&bin, 1, &[&objs, &commands, &counts, &pages, &draws, &bins], workgroups);
+            // No CPU readback or second submission between binning and shading.
+            super::super::publish_overflow(&mut enc, &bins, &look);
+            for (base_array_layer, lit) in [(0, compact), (3, !compact)] {
+                let view = atlas.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer, array_layer_count: Some(1), ..Default::default()
+                });
+                drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &view, depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(if lit { 1. } else { 0.25 }),
+                            store: wgpu::StoreOp::Store,
+                        }), stencil_ops: None,
+                    }),
+                    ..Default::default()
+                }));
+            }
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&receiver);
+                pass.set_bind_group(0, &receivers, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            enc.copy_buffer_to_buffer(&visibility, 0, &read, 4 + BIN_BYTES + draws.size(), visibility.size());
             enc.copy_buffer_to_buffer(&counts, 0, &read, 0, 4);
             enc.copy_buffer_to_buffer(&bins, 0, &read, 4, BIN_BYTES);
             enc.copy_buffer_to_buffer(&draws, 0, &read, 4 + BIN_BYTES, draws.size());
             ctx.queue.submit([enc.finish()]);
             let data: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
             assert_eq!(data[0], total);
-            let (bins, draws) = data[1..].split_at(BIN_BYTES as usize / 4);
+            let (bins, contents) = data[1..].split_at(BIN_BYTES as usize / 4);
+            let (draws, samples) = contents.split_at(draws.size() as usize / 4);
             let mut overflow = 0;
             for (slot, wanted) in expected.iter().enumerate() {
                 assert_eq!(bins[slot] as usize, wanted.len(), "compact={compact} slot={slot}");
@@ -170,7 +310,17 @@ fn vsm_caster_bins_match_world_intervals_and_isolate_overflow_gpu() {
                     assert_eq!(&actual, wanted, "compact={compact} slot={slot}");
                 }
             }
-            assert_eq!(bins[SLOTS] & 0xff, overflow);
+            let mask = if overflow == 0 { 0 } else { 1f32.to_bits() | overflow };
+            assert_eq!(bins[SLOTS], mask, "overflow must survive the copy into a float uniform");
+            let c0 = u32::from(compact) as f32;
+            for (&(slot, _), sample) in live.iter().zip(samples.chunks_exact(4)) {
+                let [page, reference, shaded, wrote] = <[u32; 4]>::try_from(sample).unwrap().map(f32::from_bits);
+                let rejected = expected[slot].len() > cap;
+                assert_eq!([reference, wrote], [c0, 1.]);
+                assert_eq!(page, if rejected { -1. } else { 1. - c0 });
+                assert_eq!(shaded, if rejected { reference } else { 1. - c0 },
+                    "compact={compact} slot={slot} pressure={pressure}");
+            }
             assert_eq!(bins[SLOTS + 1], if terrain_distance.is_some() { 1 << 7 } else { 0 });
             assert_eq!(overflow, u32::from(pressure == cap - 1));
             let classes = if classify { [1, 9, 1, 0x81] } else { [0, 0, 0, 0x89] };

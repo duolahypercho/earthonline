@@ -74,6 +74,12 @@ fn page_limits(objects: u32, compact: bool, bound: Option<u32>) -> (u32, u32) {
     (input.div_ceil(64), output)
 }
 
+// The GPU publishes rejection before any receiver can sample the partial
+// list. CPU confirmation of cache writes is a separate, delayed operation.
+fn publish_overflow(enc: &mut wgpu::CommandEncoder, bins: &wgpu::Buffer, look: &wgpu::Buffer) {
+    enc.copy_buffer_to_buffer(bins, SLOTS as u64 * 4, look, TABLE_OFFSET + 4, 4);
+}
+
 fn cull_source() -> String {
     format!(
         "{}\n{}",
@@ -868,9 +874,7 @@ impl Renderer {
                 pass.set_bind_group(0, &bg, &[]);
                 pass.dispatch_workgroups(cull_groups, 1, 1);
             }
-            // Same-submit rejection: a partial page cannot reach a receiver
-            // while the CPU is waiting for the counters to come back.
-            enc.copy_buffer_to_buffer(&maps.bins, 32, self.look.look_buffer(), TABLE_OFFSET + 4, 4);
+            publish_overflow(enc, &maps.bins, self.look.look_buffer());
         } else {
             lighting::empty_span(enc, ts, lighting::Q_VSM_CULL, "sun pages cached");
         }
@@ -1626,6 +1630,17 @@ mod tests {
         outside: u32,
     }
 
+    pub(super) fn receiver_layout(src: &str) -> (usize, impl Fn(&str) -> usize) {
+        let module = naga::front::wgsl::parse_str(src).unwrap();
+        let (fields, bytes) = module.types.iter().find_map(|(_, ty)| {
+            if ty.name.as_deref() == Some("Look")
+                && let naga::TypeInner::Struct { members, span } = &ty.inner
+            { Some((members.clone(), *span)) } else { None }
+        }).unwrap();
+        let at = move |name: &str| fields.iter().find(|m| m.name.as_deref() == Some(name)).unwrap().offset as usize / 16;
+        (bytes as usize / 16, at)
+    }
+
     // Dispatch the production feedback shader with one opaque depth sample.
     // Its unprojected position is eight metres in front of the camera,
     // in the fine/coarse blend band and in cell 36 of each level.
@@ -1636,13 +1651,7 @@ mod tests {
             .expect("a GPU adapter is required");
         let d = &ctx.device;
         let src = source();
-        let module = naga::front::wgsl::parse_str(&src).unwrap();
-        let (fields, bytes) = module.types.iter().find_map(|(_, ty)| {
-            if ty.name.as_deref() == Some("Look")
-                && let naga::TypeInner::Struct { members, span } = &ty.inner
-            { Some((members, *span)) } else { None }
-        }).unwrap();
-        let at = |name: &str| fields.iter().find(|m| m.name.as_deref() == Some(name)).unwrap().offset as usize / 16;
+        let (row_count, at) = receiver_layout(&src);
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("receiver vote check"), source: wgpu::ShaderSource::Wgsl(src.into()),
         });
@@ -1681,7 +1690,7 @@ mod tests {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         });
         for (i, p) in probes.iter().enumerate() {
-            let mut rows = vec![[0f32; 4]; bytes as usize / 16];
+            let mut rows = vec![[0f32; 4]; row_count];
             rows[at("key_dir")][3] = p.strength;
             rows[at("cam_fwd")][0] = 1.;
             rows[at("inv_view_proj") + 3] = [8., 0., 0., 1.];
