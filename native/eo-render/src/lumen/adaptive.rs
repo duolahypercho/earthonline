@@ -92,7 +92,7 @@ pub(crate) fn resolve_source(integrate: &str, waves: bool) -> String {
     s.push_str(if waves { waves::defer_declarations() } else { defer });
     s.push_str(part("resolve").replace("LA_GROUP", &GROUP[usize::from(waves)].to_string()).as_str());
     s.push_str(&receiver);
-    super::jitter::appended(s)
+    crate::rt_scene::lumen_evidence::probe::trace::resolve(super::jitter::appended(s))
 }
 
 fn buffer_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {

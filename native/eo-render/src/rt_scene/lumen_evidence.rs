@@ -36,6 +36,16 @@ thread_local! {
     static TEST_OBSERVE: Cell<bool> = const { Cell::new(false) };
 }
 
+#[cfg(test)]
+pub(crate) fn with_test_observer<R>(body: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) { TEST_OBSERVE.set(self.0); }
+    }
+    let _reset = Reset(TEST_OBSERVE.replace(true));
+    body()
+}
+
 pub fn enabled() -> bool {
     #[cfg(test)]
     if TEST_OBSERVE.get() {
@@ -204,6 +214,10 @@ fn validate_card_coverage(words: &[u32; 72], extra: &[u8], pages: u32) -> Result
 fn validate_copy(bytes: &[u8], pages: u32, before: Stamp, after: Stamp) -> Result<[u32; 72]> {
     ensure!(bytes.len() >= COUNTER_BYTES as usize, "Incomplete Lumen readback");
     let (bytes, extra) = bytes.split_at(COUNTER_BYTES as usize);
+    let (trace, extra) = probe::trace::split(extra)?;
+    if !trace.is_empty() {
+        probe::trace::report(trace)?;
+    }
     if !extra.is_empty() {
         let (_, extra) = projected::split(extra)?;
         let start = 116 * 4;
@@ -315,7 +329,8 @@ impl<'a> Candidate<'a> {
         out["gi_trace"] = self.after.unwrap().gi.into();
         out["surface_cache"] = cache.shot_report(bytes);
         if projected::bytes() != 0 {
-            let (hit, _) = projected::split(&bytes[COUNTER_BYTES as usize..])?;
+            let (_, extra) = probe::trace::split(&bytes[COUNTER_BYTES as usize..])?;
+            let (hit, _) = projected::split(extra)?;
             out["projected_height"] = projected::report(hit)?;
         }
         if !probes.is_empty() {

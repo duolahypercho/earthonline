@@ -235,3 +235,54 @@ fn lumen_final_gather_layouts_choose_one_owner_and_bind_the_native_cache() {
         }))
     }));
 }
+
+/// Exercise binding 13 with both trace formats and the actual guarded
+/// pipeline that already owns the slot. No shaders run on this device.
+#[test]
+fn lumen_probe_capture_layouts_use_only_spare_receiver_scratch() {
+    let vp = crate::camera::Camera::new(EYE, 0., 0., 1.6).view_proj_rel();
+    for (directional, lite, probes) in [
+        (false, false, false), (true, false, false),
+        (false, true, false), (true, true, false), (true, false, true),
+    ] {
+        let features = look::ShaderFeatures { surface_lighting: directional, ..play_features() };
+        let args = [
+            "--clip", "--light-samples", "--scene-light-capture", "--play-look",
+            if lite { "--lumen-lite" } else { "--no-lumen-lite" },
+            "--no-gi-contact", "--probe-aim-rays", "--lumen-adaptive-probes",
+        ];
+        crate::rt_scene::lumen_evidence::with_test_observer(|| rt_gi::with_process_args(&args, || {
+            look::with_shader_features(features, || launch(|| lumen::adaptive::with_adaptive(probes, || {
+                rt_gi::with_lumen_screen_probes(probes, || rt_gi::with_lumen_surface_cache(true, || {
+                    rt_gi::with_lumen_radiosity(directional, || {
+                        crate::radiance_cache::with_lumen_radiance_cache(true, || {
+                            let Scene { ctx, scene, .. } = scene_of(no_card(), &[[0.;16]], &look_uniform(vp), true, false, 0.);
+                            let d = &ctx.device;
+                            let cache = checked(d, "capture cache", || crate::radiance_cache::RadianceCache::new(d, &scene));
+                            let gi = checked(d, "capture pipelines", || RtGi::new_with_radiance_cache(
+                                d, &ctx.queue, &scene, Some(cache.sample_bind_group_layout())));
+                            assert_eq!(gi.lumen_lite_active(), lite);
+                            assert_eq!(gi.lumen_screen_probes_active(), probes);
+                            if probes {
+                                assert!(gi.probe_aim_built());
+                                assert!(gi.fallback_list.is_some());
+                            }
+                            let t = checked(d, "capture parities", || gi.make_targets((32,24),(65,49)));
+                            assert_eq!(t.choice.is_some(), !probes);
+                            for p in 0..2 {
+                                checked(d, "capture patch copies", || {
+                                    let taps = crate::light_samples::Samples::new(d, vec![[0.,0.],[1.,1.]]).unwrap();
+                                    let mut enc = d.create_command_encoder(&Default::default());
+                                    let raster = rt_gi::target(d, "raster", (65,49), wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::COPY_SRC);
+                                    taps.capture(&mut enc, "raster", &raster);
+                                    taps.capture_gi(&mut enc, p as u32, (65,49), [&t.gi_view,&t.z_view,&t.moments[p]], t.choice.as_ref());
+                                    let _commands = enc.finish();
+                                });
+                            }
+                        });
+                    });
+                }));
+            })));
+        }));
+    }
+}

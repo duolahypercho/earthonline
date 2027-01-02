@@ -2,6 +2,8 @@
 //! There is no extra dispatch, texture copy or binding.
 use super::*;
 
+pub(crate) mod trace;
+
 pub(crate) const START: usize = super::groom::START + super::groom::WORDS;
 pub(crate) const WORDS: usize = 4;
 

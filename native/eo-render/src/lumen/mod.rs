@@ -387,8 +387,9 @@ impl Pass {
         };
         let cull = speed::Experiment::probe_cull();
         let windows = (crate::room_window_rays::built() && source.contains("fn wr_left(")).then(|| pipeline(crate::room_window_rays::kernel(source)));
-        let trace = pipeline(source.to_owned());
-        let culled = cull.build().then(|| pipeline(window(speed::culled_trace(source.to_owned()))));
+        let measured = crate::rt_scene::lumen_evidence::probe::trace::dispatch;
+        let trace = pipeline(measured(source.to_owned()));
+        let culled = cull.build().then(|| pipeline(measured(window(speed::culled_trace(source.to_owned())))));
         let waves = crate::rt_waves::build().then(|| {
             let shared = waves::Shared { scene, frame, cache, cells };
             waves::ProbeWaves::new(d, &shared, outputs, source, cull.build(), rays, window)

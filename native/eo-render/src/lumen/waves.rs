@@ -8,7 +8,7 @@ use super::probe_share;
 use super::speed;
 use super::wide;
 use crate::lab::{leaves_out, part};
-use crate::rt_scene::RtScene;
+use crate::rt_scene::{RtScene, lumen_evidence::probe::trace::dispatch as measure_trace};
 use crate::rt_waves::{MATRIX_BYTES, RECORD_BYTES, split_query, swap};
 use std::sync::{Arc, OnceLock};
 use wgpu::util::DeviceExt;
@@ -461,8 +461,8 @@ impl ProbeWaves {
         source: &str, cull: bool, stored: &'static hit_cache::Rays, window: fn(String) -> String) -> Self {
         let layouts = [&[RAYS, MATRICES, PROBES, PROBE_GROUPS][..], &[RAYS, MATRICES, PROBES]]
             .map(|buffers| layout(d, outputs, buffers));
-        let rays = shared.pipeline(d, &layouts[0], "lumen-probe-rays", "rt_trace", &probe_rays(source, false));
-        let culled = cull.then(|| shared.pipeline(d, &layouts[0], "lumen-probe-rays-culled", "rt_trace", &window(probe_rays(source, true))));
+        let rays = shared.pipeline(d, &layouts[0], "lumen-probe-rays", "rt_trace", &measure_trace(probe_rays(source, false)));
+        let culled = cull.then(|| shared.pipeline(d, &layouts[0], "lumen-probe-rays-culled", "rt_trace", &measure_trace(window(probe_rays(source, true)))));
         let shade = shared.pipeline(d, &layouts[1], "lumen-probe-shade", "rt_wave_shade", &probe_shade(source));
         let hits = shared.cells.map(|cells| {
             hit_cache::Kernels::of(d, shared, cells, stored, outputs, &[RAYS, MATRICES, PROBES], source)
@@ -475,7 +475,7 @@ impl ProbeWaves {
     pub(super) fn rewrite_rays(&mut self, d: &wgpu::Device, shared: &Shared<'_>, outputs: &[wgpu::BindGroupLayoutEntry],
         source: &str, change: fn(String) -> String) {
         self.layouts[0] = layout(d, outputs, &[RAYS, MATRICES, PROBES, PROBE_GROUPS]);
-        self.rays = shared.pipeline(d, &self.layouts[0], "lumen-probe-rays-aimed", "rt_trace", &change(probe_rays(source, false)));
+        self.rays = shared.pipeline(d, &self.layouts[0], "lumen-probe-rays-aimed", "rt_trace", &measure_trace(change(probe_rays(source, false))));
     }
 
     /// Room for all 64 directions of every probe of `grid`. None where the

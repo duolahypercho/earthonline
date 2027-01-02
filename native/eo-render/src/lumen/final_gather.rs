@@ -17,6 +17,34 @@ pub(super) fn lite() -> bool {
         && crate::radiance_cache::native::active()
 }
 
+/// Only the selected clip path can read this witness. Probe gathers own
+/// their own support binding and report their donor key instead.
+pub(super) fn sample_choice() -> bool {
+    let f = crate::look::shader_features();
+    let args = process_args();
+    crate::rt_scene::lumen_evidence::enabled()
+        && args.iter().any(|s| s == "--clip")
+        && crate::facade::last_switch(args, "--light-samples", "--no-light-samples")
+        && f.rt_gi && !f.path_trace && !super::lumen_screen_probes_enabled()
+}
+
+/// Binding 13 is the dormant R32F variance scratch on this route. The
+/// filter computes variance inline. Nothing reads this image for shading.
+pub(super) fn record_choice(mut pass: String, lite: bool) -> String {
+    use crate::rt_waves::swap;
+    pass.push_str("\n@group(2) @binding(13) var lite_choice: texture_storage_2d<r32float, write>;\n");
+    swap(&mut pass, "// lp:clear", "textureStore(lite_choice, hp, vec4f(0.));");
+    if lite {
+        swap(&mut pass, "if(!use_field){return false;}",
+            "textureStore(lite_choice, hp, vec4f(select(1., 2., use_field)));
+    if(!use_field){return false;}");
+    } else {
+        swap(&mut pass, "// lp:store",
+            "if (vd > 0.) { textureStore(lite_choice, hp, vec4f(1.)); }");
+    }
+    pass
+}
+
 pub(super) fn specialize(raw: &str) -> String {
     let mut pass = raw.to_string();
     crate::rt_waves::swap(
@@ -121,6 +149,26 @@ mod tests {
         )
         .validate(&shader)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    }
+
+    #[test]
+    fn lumen_probe_capture_does_not_bind_live_or_guarded_variance() {
+        let f = F { rt_gi:true, ..F::NONE };
+        crate::rt_scene::lumen_evidence::with_test_observer(|| {
+            for (args, probes, expected) in [
+                (&["--play","--light-samples"][..], false, false),
+                (&["--clip"], false, false),
+                (&["--clip","--light-samples","--no-light-samples"], false, false),
+                (&["--clip","--light-samples"], true, false),
+                (&["--clip","--light-samples"], false, true),
+            ] {
+                with_process_args(args, || rt_gi::with_lumen_screen_probes(probes, || {
+                    with_shader_features(f, || assert_eq!(sample_choice(),expected));
+                    with_shader_features(F {path_trace:true,..f}, || assert!(!sample_choice()));
+                    with_shader_features(F::NONE, || assert!(!sample_choice()));
+                }));
+            }
+        });
     }
 
     #[test]

@@ -606,13 +606,7 @@ impl SurfaceCache {
             capture,
             native_cache: crate::radiance_cache::native::active(),
             visibility: residency::supported(),
-            evidence_tail_bytes: if crate::rt_scene::lumen_evidence::enabled()
-                && crate::gi_contact::requested()
-            {
-                crate::gi_contact::evidence::corner::BYTES + projected::bytes()
-            } else {
-                0
-            },
+            evidence_tail_bytes: probe::trace::tail_bytes(),
             radiosity: radiosity::lumen_radiosity_enabled()
                 .then(|| radiosity::Pipelines::new(d, &pipeline_layout)),
         });
@@ -958,7 +952,11 @@ impl SurfaceCache {
         if bytes.len() == self.sample_bytes() as usize && self.pipelines.evidence_tail_bytes != 0 {
             let (base, extra) = bytes.split_at(COUNTER_BYTES as usize);
             let mut out = self.describe(Some(base), false);
-            if out["counters"]["gi_contact"].is_object() {
+            let (trace, extra) = probe::trace::split(extra).expect("validated Lumen evidence");
+            if !trace.is_empty() {
+                out["counters"]["probe_trace"] = probe::trace::report(trace).expect("validated probe trace");
+            }
+            if !extra.is_empty() && out["counters"]["gi_contact"].is_object() {
                 out["counters"]["gi_contact"]["corners"] =
                     crate::gi_contact::evidence::corner::report(
                         &extra[extra.len() - crate::gi_contact::evidence::corner::BYTES as usize..],

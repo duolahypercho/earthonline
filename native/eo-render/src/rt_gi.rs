@@ -404,6 +404,7 @@ struct Targets {
     gi_view: wgpu::TextureView,
     z_view: wgpu::TextureView,
     moments: [wgpu::TextureView; 2],
+    choice: Option<wgpu::TextureView>,
     trace: [wgpu::BindGroup; 2],
     probes: Option<Box<lumen::Targets>>,
     fallback_list: Option<lumen::fallback_list::Targets>,
@@ -455,6 +456,7 @@ pub struct RtGi {
     has_radiance_cache: bool,
     native_cache: bool,
     lite: bool,
+    sample_choice: bool,
     restir_gather: bool,
     pub(crate) contact_compiled: bool,
     pub screen_trace: bool,
@@ -488,11 +490,18 @@ pub struct RtGi {
 
 /// The trace's shader source (compiled with ray queries).
 pub fn shader_source() -> String {
+    receiver_source(false)
+}
+
+fn receiver_source(sample_choice: bool) -> String {
     let raw = crate::wgsl!("rt_gi.wgsl");
-    if final_gather::lite() {
-        return assemble(&final_gather::specialize(raw), true, None);
+    let lite = final_gather::lite();
+    let field = lite.then(|| final_gather::specialize(raw));
+    let source = field.as_deref().unwrap_or(raw);
+    if sample_choice {
+        return assemble(&final_gather::record_choice(source.to_owned(), lite), true, None);
     }
-    assemble(raw, true, None)
+    assemble(source, true, None)
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
@@ -646,8 +655,11 @@ impl RtGi {
         }
         let support_format = if guard { wgpu::TextureFormat::Rg32Float } else { VAR_FORMAT };
         filter_entries.extend([e(13, store(support_format)), e(14, tex)]);
-        if guard {
+        let sample_choice = final_gather::sample_choice();
+        if guard || sample_choice {
             trace_entries.push(e(13, store(support_format)));
+        }
+        if guard {
             temporal_entries.extend([e(14, tex), e(18, tex)]);
         }
         if directional {
@@ -697,7 +709,7 @@ impl RtGi {
             let source = lumen_source(false, false);
             if restir_gather { restir_gather::specialize(source) } else { source }
         } else {
-            shader_source()
+            receiver_source(sample_choice)
         };
         let source = crate::room_smooth::atrous(crate::room_light_frames::temporal(source));
         let temporal_source = history.as_ref().map(|_| lumen::history::source(source.clone()));
@@ -768,6 +780,7 @@ impl RtGi {
             has_radiance_cache,
             native_cache: has_radiance_cache && crate::radiance_cache::native::active(),
             lite: has_radiance_cache && final_gather::lite(),
+            sample_choice,
             restir_gather,
             contact_compiled: screen_probes && crate::gi_contact::active(),
             screen_trace,
@@ -960,6 +973,9 @@ impl RtGi {
             if self.directional {
                 entries.push(be(6, T(&z)));
             }
+            if self.sample_choice {
+                entries.push(be(13, T(&var)));
+            }
             if let Some((pass, lp)) = self.probes.as_ref().zip(probes.as_ref()) {
                 entries.push(be(0, T(pass.read(lp))));
                 if self.probe_visibility {
@@ -1044,6 +1060,7 @@ impl RtGi {
             gi_view: out,
             z_view: z,
             moments: cnt,
+            choice: self.sample_choice.then(|| var.clone()),
             trace,
             probes,
             fallback_list,
@@ -1406,10 +1423,10 @@ impl RtGi {
                 }
             }
         }
-        if let Some(samples) = samples {
+        if let Some(samples) = samples.filter(|_| !leaves_out(part::GI_FILTER)) {
             // cur aliases filter scratch. Read the actual composite inputs and
             // this dispatch's moments after the final write, before parity flips.
-            samples.capture_gi(enc, st.frame, size_full, [&t.gi_view, &t.z_view, &t.moments[p]]);
+            samples.capture_gi(enc, st.frame, size_full, [&t.gi_view, &t.z_view, &t.moments[p]], t.choice.as_ref());
         }
         let out = (t.gi_view.clone(), t.z_view.clone());
         st.made = Some(cur);
