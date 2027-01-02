@@ -183,12 +183,44 @@ fn cutout_owners(
     Some(ids.iter().zip(counts).map(|(&id, &n)| [id, n]).collect())
 }
 
+/// Optional scene-row counts from one completed camera visibility pass.
+/// These are winners before ordinary depth, not final color ownership.
+pub struct CameraSamples {
+    pub(super) serial: u64,
+    pub(super) cutouts: Option<Vec<[u32; 2]>>,
+    patches: Option<Vec<[u32; 3]>>,
+}
+
+impl CameraSamples {
+    pub fn attach(self, cluster: &mut Value) {
+        if cluster["submitted_serial"] != self.serial || cluster["consumed_serial"] != self.serial
+            || cluster["nanite_pages"]["runtime"]["feedback"]["source_serial"] != self.serial {
+            return;
+        }
+        let runtime = &mut cluster["nanite_pages"]["runtime"];
+        if let Some(rows) = self.cutouts {
+            runtime["cutout_samples_by_scene_row"] = json!(rows);
+        }
+        if let Some(rows) = self.patches {
+            runtime["tessellated_samples_by_scene_row"] = json!(rows);
+        }
+    }
+}
+
+fn patch_owners(counts: &[u32], ids: &[[u32; 2]], expected: u32) -> Option<Vec<[u32; 3]>> {
+    if ids.is_empty() || counts.len() != ids.len()
+        || counts.iter().try_fold(0u32, |sum, &n| sum.checked_add(n))? != expected {
+        return None;
+    }
+    Some(ids.iter().zip(counts).map(|(&[row, material], &n)| [row, material, n]).collect())
+}
+
 impl super::ClusterDraw {
     /// Both live inspection and fixed captures read this table from the
     /// same counter copy. A short demand copy carries no row attribution.
-    pub(super) fn camera_cutouts(
-        &self, words: &[u32], samples: usize, n: &super::NaniteStats,
-    ) -> Option<Vec<[u32; 2]>> {
+    pub(super) fn camera_materials(
+        &self, serial: u64, words: &[u32], samples: usize, n: &super::NaniteStats,
+    ) -> Option<CameraSamples> {
         if self.counter_words != super::traversal::FEEDBACK || n.cutout_measured == 0
             || n.overflow != 0 || words.len() as u64 != self.feedback.size() / 4
         {
@@ -196,7 +228,12 @@ impl super::ClusterDraw {
         }
         let camera = self.raster.as_ref()?.dynamic()?;
         let first = super::HEADER_WORDS + self.page_count + self.counter_words + 2 * samples;
-        cutout_owners(words, first, &camera.cutout_rows, n.cutout_samples)
+        let masks = first + camera.patch_rows.len();
+        let cutouts = cutout_owners(words, masks, &camera.cutout_rows, n.cutout_samples);
+        let patches = if self.adaptive_charts {
+            patch_owners(words.get(first..masks)?, &camera.patch_rows, n.tessellated_visible_samples)
+        } else { None };
+        Some(CameraSamples { serial, cutouts, patches })
     }
 
     /// Observe only the presented camera counters already mapped. Keep
@@ -205,7 +242,7 @@ impl super::ClusterDraw {
         use super::{HEADER_WORDS, READY, traversal::FEEDBACK};
         use std::sync::atomic::Ordering;
 
-        let (serial, consumed, retired, slot, source, n, winners, cutouts) = {
+        let (serial, consumed, retired, slot, source, n, winners, materials) = {
             let stream = self.stream.lock().unwrap();
             if stream.parked || self.counter_words != FEEDBACK {
                 return None;
@@ -226,11 +263,11 @@ impl super::ClusterDraw {
             n.read(&counts);
             let (words, winners) = self.split_comparison(bytemuck::cast_slice(&view));
             let full_copy = (self.feedback.size() + self.camera_bytes()) / 4;
-            let cutouts = if r.origin.shading_active && words.len() as u64 == full_copy {
+            let materials = if r.origin.shading_active && words.len() as u64 == full_copy {
                 let end = (self.feedback.size() / 4) as usize;
-                self.camera_cutouts(words.get(..end)?, stream.samples.len(), &n)
+                self.camera_materials(serial, words.get(..end)?, stream.samples.len(), &n)
             } else { None };
-            (serial, stream.stats.consumed_serial, stream.stats.retired_through, slot, r.origin, n, winners, cutouts)
+            (serial, stream.stats.consumed_serial, stream.stats.retired_through, slot, r.origin, n, winners, materials)
         };
         let adaptive_winners = self.adaptive_charts && source.shading_active && n.cutout_measured != 0;
         Some(json!({
@@ -253,7 +290,8 @@ impl super::ClusterDraw {
             "kit_paint_decodes": source.shading_active.then_some(n.kit_paint_decodes),
             "kit_paint_samples": source.shading_active.then(|| n.kit_paint_samples()).flatten(),
             "cutout_visible_samples": (source.shading_active && n.cutout_measured != 0).then_some(n.cutout_samples),
-            "cutout_samples_by_scene_row": cutouts,
+            "cutout_samples_by_scene_row": materials.as_ref().and_then(|rows| rows.cutouts.as_ref()),
+            "tessellated_samples_by_scene_row": materials.as_ref().and_then(|rows| rows.patches.as_ref()),
             "tessellated_visible_samples": adaptive_winners.then_some(n.tessellated_visible_samples),
             "shortened_visible_samples": adaptive_winners.then_some(n.shortened_visible_samples),
             "tessellated_patches": self.adaptive_charts.then_some(n.tessellated_patches),
@@ -499,6 +537,29 @@ mod tests {
         assert!(s.nanite_runtime()["static_assembly"].is_null());
         assert!(s.accept_feedback(2, 1, frame(10)));
         assert!(s.nanite_runtime()["static_assembly"].is_null());
+    }
+
+    #[test]
+    fn nanite_patch_feedback_requires_complete_row_totals_and_the_presented_serial() {
+        let ids = [[18, 3], [29, 5]];
+        assert_eq!(patch_owners(&[0, 4], &ids, 4), Some(vec![[18, 3, 0], [29, 5, 4]]));
+        assert!(patch_owners(&[4], &ids, 4).is_none());
+        assert!(patch_owners(&[u32::MAX, 1], &ids, 0).is_none());
+        assert!(patch_owners(&[0, 1], &ids, 2).is_none());
+        let words = [99, 0, 4, 1];
+        let capture = || CameraSamples { serial: 9,
+            patches: patch_owners(&words[1..3], &ids, 4),
+            cutouts: cutout_owners(&words, 3, &[77], 1) };
+        let mut c = json!({"submitted_serial":9, "consumed_serial":9,
+            "nanite_pages":{"runtime":{"feedback":{"source_serial":8}}}});
+        let old = c.clone();
+        capture().attach(&mut c);
+        assert_eq!(c, old);
+        c["nanite_pages"]["runtime"]["feedback"]["source_serial"] = json!(9);
+        capture().attach(&mut c);
+        let r = &c["nanite_pages"]["runtime"];
+        assert_eq!(r["tessellated_samples_by_scene_row"], json!([[18,3,0],[29,5,4]]));
+        assert_eq!(r["cutout_samples_by_scene_row"], json!([[77,1]]));
     }
 
     #[test]

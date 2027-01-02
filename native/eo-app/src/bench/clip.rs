@@ -1478,10 +1478,11 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             record["virtual_shadow_maps"] = clip_shadow_interval(
                 &mut previous_pages, &mut first_draw, i, io.renderer.virtual_shadow_stats(),
             );
-            if let Some(c) = &io.renderer.cluster_draw {
-                c.capture_feedback(io.ctx);
-            }
+            let rows = io.renderer.cluster_draw.as_ref().and_then(|draw| draw.capture_materials(io.ctx));
             if let Some(mut c) = crate::cluster_scene::stats(io.renderer) {
+                if let Some(rows) = rows {
+                    rows.attach(&mut c);
+                }
                 if let Some(draw) = &io.renderer.cluster_draw
                     && let Some(sources) = draw.clip_bank_sources(&mut bank_sources)
                 {

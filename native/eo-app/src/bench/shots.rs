@@ -2225,13 +2225,10 @@ fn capture_stats(io: &Io, m: &mut Map<String, Value>) {
     m.insert("terrain_visibility".into(), r.ambient.terrain_status(r));
     m.insert("software_vehicles".into(), r.ambient.software_status(r));
     m.insert("lumen_denoiser".into(), r.reflection_filter_status());
-    let rows = io.renderer.cluster_draw.as_ref().and_then(|draw| draw.capture_cutouts(io.ctx));
+    let rows = io.renderer.cluster_draw.as_ref().and_then(|draw| draw.capture_materials(io.ctx));
     if let Some(mut c) = crate::cluster_scene::stats(io.renderer) {
-        if let Some((serial, rows)) = rows
-            && c["submitted_serial"] == serial && c["consumed_serial"] == serial
-            && c["nanite_pages"]["runtime"]["feedback"]["source_serial"] == serial
-        {
-            c["nanite_pages"]["runtime"]["cutout_samples_by_scene_row"] = json!(rows);
+        if let Some(rows) = rows {
+            rows.attach(&mut c);
         }
         m.insert("cluster_geometry".into(), c);
     }

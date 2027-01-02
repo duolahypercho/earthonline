@@ -5,7 +5,7 @@
 pub(crate) mod arena;
 pub(crate) mod brick;
 mod feedback;
-pub use feedback::PresentedFrame;
+pub use feedback::{CameraSamples, PresentedFrame};
 pub(crate) mod raster;
 pub(crate) mod regional;
 pub use raster::VisibilityView;
@@ -1018,10 +1018,16 @@ impl ClusterDraw {
     /// Camera cutout winners before ordinary city depth. Only the final
     /// accepted copy for this shot can supply counts for its static rows.
     pub fn capture_cutouts(&self, ctx: &GpuContext) -> Option<(u64, Vec<[u32; 2]>)> {
+        let sample = self.capture_materials(ctx)?;
+        sample.cutouts.map(|rows| (sample.serial, rows))
+    }
+
+    /// Consume the same diagnostic copy once for all camera materials.
+    pub fn capture_materials(&self, ctx: &GpuContext) -> Option<CameraSamples> {
         self.finish_capture(ctx, true)
     }
 
-    fn finish_capture(&self, ctx: &GpuContext, cutouts: bool) -> Option<(u64, Vec<[u32; 2]>)> {
+    fn finish_capture(&self, ctx: &GpuContext, materials: bool) -> Option<CameraSamples> {
         if self.diagnostics.load(Ordering::Relaxed) {
             let mut stream = self.stream.lock().unwrap();
             if stream.parked {
@@ -1055,7 +1061,7 @@ impl ClusterDraw {
         }
         let mut stream = self.stream.lock().unwrap();
         if stream.parked { return None; }
-        self.consume_ready(&ctx.queue, &mut stream, cutouts)
+        self.consume_ready(&ctx.queue, &mut stream, materials)
     }
 
     /// Copy completed frame feedback without stalling the render thread.
@@ -1067,7 +1073,7 @@ impl ClusterDraw {
         }
     }
 
-    fn consume_ready(&self, queue: &wgpu::Queue, stream: &mut Stream, cutouts: bool) -> Option<(u64, Vec<[u32; 2]>)> {
+    fn consume_ready(&self, queue: &wgpu::Queue, stream: &mut Stream, materials: bool) -> Option<CameraSamples> {
         let next = stream
             .reads
             .iter()
@@ -1243,8 +1249,8 @@ impl ClusterDraw {
         stats.requested_pages = requests.len() as u32;
         stats.missing_pages = missing as u32;
         stats.uploaded_pages = uploads.len() as u32;
-        if cutouts && serial == stats.submitted_serial && stats.accepted_camera_route(serial)?.shading_active {
-            return self.camera_cutouts(words, stream.samples.len(), &stats.nanite).map(|rows| (serial, rows));
+        if materials && serial == stats.submitted_serial && stats.accepted_camera_route(serial)?.shading_active {
+            return self.camera_materials(serial, words, stream.samples.len(), &stats.nanite);
         }
         None
     }

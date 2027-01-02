@@ -254,7 +254,7 @@ impl Raster {
             words.resize(capacity * 4, 0);
             words.extend(ids);
         }
-        let streamed = camera.then(|| Streamed::new(&slots, words.len(), init));
+        let streamed = camera.then(|| Streamed::new(&slots, &words, init));
         words.resize(words.len() + extra, 0);
         let material_words = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Nanite material ranges and palette"),

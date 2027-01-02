@@ -23,6 +23,7 @@ pub(in crate::cluster_draw) struct Streamed {
     opaque: Vec<bool>,
     // Static cutouts keep their scene rows when opaque stream banks move.
     pub(in crate::cluster_draw) cutout_rows: Vec<u32>,
+    pub(in crate::cluster_draw) patch_rows: Vec<[u32; 2]>,
 }
 
 fn category(kind: u32) -> u32 {
@@ -56,8 +57,31 @@ impl Streamed {
             .map_or(0, |i| (self.cutout_rows.len() - i) as u32)
     }
 
-    pub(super) fn new(slots: &[[u32; 4]], palette: usize, init: &RendererInit<'_>) -> Self {
-        Self::from_slots(slots, palette, init.objects, init.materials)
+    pub(super) fn material_offset(&self, row: u32, material: u32) -> u32 {
+        let mask = self.cutout_offset(row);
+        if mask != 0 { return mask; }
+        self.patch_rows.binary_search(&[row, material])
+            .map_or(0, |i| (self.cutout_rows.len() + self.patch_rows.len() - i) as u32)
+    }
+
+    pub(super) fn new(slots: &[[u32; 4]], words: &[u32], init: &RendererInit<'_>) -> Self {
+        let mut stream = Self::from_slots(slots, words.len(), init.objects, init.materials);
+        // Match the same checked material headers consumed by mark_faces.
+        // Stream banks cannot introduce a new static height chart.
+        stream.patch_rows = Self::patch_index(slots, words, &stream.cutout_rows);
+        stream
+    }
+
+    fn patch_index(slots: &[[u32; 4]], words: &[u32], masks: &[u32]) -> Vec<[u32; 2]> {
+        let mut rows = BTreeSet::new();
+        for (slot, header) in slots.iter().zip(words.chunks_exact(4)) {
+            if header[3] & 0x8000_0000 == 0 { continue; }
+            rows.insert([slot[0], slot[1]]);
+            if masks.binary_search(&slot[0]).is_ok() || rows.len() + masks.len() > crate::cluster_draw::MAX_SAMPLES {
+                return Vec::new();
+            }
+        }
+        rows.into_iter().collect()
     }
 
     pub(super) fn from_slots(
@@ -68,6 +92,7 @@ impl Streamed {
     ) -> Self {
         Self {
             slots: Mutex::new(slots.into()),
+            patch_rows: Vec::new(),
             cutout_rows: Self::index_cutouts(slots.iter().filter_map(|s| {
                 materials[s[1] as usize].uses_uv0_cutout().then_some(s[0])
             })),
@@ -96,6 +121,15 @@ impl Streamed {
                 .all(|&m| self.opaque.get(m as usize) == Some(&true))
             && mesh.camera_slots() <= PER_BANK
     }
+}
+
+#[test]
+fn nanite_patch_index_groups_slots_and_preserves_mask_rows() {
+    let slots = [[21, 5, 1, 0], [22, 1, 2, 0], [21, 5, 3, 0], [21, 7, 4, 0]];
+    let patch = [8, 1, u32::MAX, 0x8000_0010];
+    let headers = [patch, [0; 4], patch, patch].concat();
+    assert_eq!(Streamed::patch_index(&slots, &headers, &[22]), [[21,5], [21,7]]);
+    assert!(Streamed::patch_index(&slots, &headers, &[21]).is_empty());
 }
 
 #[cfg(test)]
@@ -132,9 +166,15 @@ impl Raster {
         let bytes = 4 * streamed.cutout_rows.len() as u64;
         if bytes > available {
             streamed.cutout_rows.clear();
+            streamed.patch_rows.clear();
             return 0;
         }
-        bytes
+        let patch_bytes = 4 * streamed.patch_rows.len() as u64;
+        if patch_bytes > available - bytes {
+            streamed.patch_rows.clear();
+            return bytes;
+        }
+        bytes + patch_bytes
     }
 
     pub(in crate::cluster_draw) fn disable_streamed(&mut self) {
@@ -213,7 +253,7 @@ impl Raster {
             .zip(kinds)
             .map(|(slot, kind)| {
                 let id = slot[0];
-                [id, kind | (u32::from(seen.insert(id)) << 8), ranges[&id], streamed.cutout_offset(id)]
+                [id, kind | (u32::from(seen.insert(id)) << 8), ranges[&id], streamed.material_offset(id, slot[1])]
             })
             .collect::<Vec<_>>();
         // The final start_ranges workgroup can cover the preceding
