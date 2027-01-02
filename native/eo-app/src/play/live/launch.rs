@@ -20,6 +20,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "nanite-pages",
             "nanite-lod",
             "nanite-city",
+            "nanite-displacement",
             "nanite-foliage",
             "nanite-groves",
             "grove-voxels",
@@ -480,6 +481,7 @@ mod tests {
             "launch_switches": {
                 "hdr":option("hdr"), "agx":option("agx"),
                 "posed-page-cull":option("posed-page-cull"),
+                "nanite-displacement":option("nanite-displacement"),
                 "grove-voxels":option("grove-voxels"),
                 "gi-contact":option("gi-contact"),
                 "vt-split-feedback":option("vt-split-feedback"),
@@ -496,6 +498,7 @@ mod tests {
             ("agx", false),
             ("lighting.pt_reference", true),
             ("posed-page-cull", false),
+            ("nanite-displacement", false),
             ("grove-voxels", true),
             ("gi-contact", true),
             ("vt-split-feedback", true),

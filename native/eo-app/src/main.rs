@@ -2082,7 +2082,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--nanite-groves" | "--no-nanite-groves"
             | "--grove-transmission" | "--no-grove-transmission"
             | "--grove-ovate" | "--no-grove-ovate" | "--grove-voxels" | "--no-grove-voxels"
-            | "--nanite-city" | "--no-nanite-city" => {}
+            | "--nanite-city" | "--no-nanite-city"
+            | "--nanite-displacement" | "--no-nanite-displacement" => {}
             "--light-field" | "--no-light-field" => {} // quality.rs `apply_light_field`
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--light-samples" | "--no-light-samples" => {}
@@ -2473,6 +2474,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --shared-geometry    Reuse city vertices and faces for virtual draws (default with virtual geometry)\n\
     --nanite-pages       Repack shared static geometry at launch. Use --no-nanite-pages for the original layout\n\
     --nanite-city        Admit visible kit, streamed models, city buildings and rigid landmarks with --nanite-pages --nanite-lod (default --no-nanite-city)\n\
+    --nanite-displacement  Cook eligible height charts with --nanite-city and UV0 maps (default on when eligible). Use --no-nanite-displacement to retain original geometry and parallax settings\n\
     --nanite-groves      Stream low grove plants with --nanite-foliage and --grove-trees (default --no-nanite-groves)\n\
     --grove-voxels       Request voxel assemblies with --nanite-groves (default --no-grove-voxels)\n\
     --grove-ovate         Use folded ovate understory blades with --nanite-groves (default --no-grove-ovate)\n\

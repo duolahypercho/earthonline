@@ -463,6 +463,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--grove-ovate".into(), "--no-grove-ovate".into()));
     registered.insert(("--grove-transmission".into(), "--no-grove-transmission".into()));
     registered.insert(("--nanite-city".into(), "--no-nanite-city".into()));
+    registered.insert(("--nanite-displacement".into(), "--no-nanite-displacement".into()));
     registered.insert(("--nanite-groves".into(), "--no-nanite-groves".into()));
     registered.insert(("--rt-player-lod".into(), "--no-rt-player-lod".into()));
     registered.insert(("--metahumans".into(), "--no-metahumans".into()));
@@ -810,6 +811,14 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    let relief = &mut status["launch_switches"]["nanite-displacement"];
+    relief["restart_required"] = json!(true);
+    relief["unit"] = json!("on/off");
+    relief["range"] = json!([0, 1]);
+    relief["default"] = json!(true);
+    relief["default_depends_on"] = json!(["nanite-city", "uv0-maps"]);
+    relief["requires"] = json!(["--nanite-city", "--uv0-maps", "one world copy", "eligible height charts"]);
+    relief["effect"] = json!("Use geometric relief on eligible Nanite city charts. Off keeps the original mesh and parallax settings.");
     status["launch_switches"]["room-diffuse"]["requires"] = json!(["interior volumes", "--lumen-hit-cache and --bounce-by-ray"]);
     status["launch_switches"]["room-diffuse"]["restart_required"] = json!(true);
     status["launch_switches"]["room-diffuse"]["default"] = json!(false);

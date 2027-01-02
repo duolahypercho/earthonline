@@ -956,7 +956,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             | "--nanite-groves" | "--no-nanite-groves"
             | "--grove-transmission" | "--no-grove-transmission"
             | "--grove-ovate" | "--no-grove-ovate" | "--grove-voxels" | "--no-grove-voxels"
-            | "--nanite-city" | "--no-nanite-city" => {}
+            | "--nanite-city" | "--no-nanite-city"
+            | "--nanite-displacement" | "--no-nanite-displacement" => {}
             "--light-field" | "--no-light-field" => {} // render-only (quality.rs `apply_light_field`)
             "--one-lawn" | "--no-one-lawn" => {}
             "--rt-contact" | "--no-rt-contact" => a.look.rt_contact = s == "--rt-contact",

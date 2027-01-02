@@ -68,6 +68,7 @@ pub(super) fn record(name: &str, item: &Value, rendering: &Value, revision: &str
             }
         }
         "nanite-pages" | "nanite-lod" => pages(&rendering["nanite_pages"], name, revision, row),
+        "nanite-displacement" => displacement(&rendering["nanite_pages"], revision, row),
         _ => {}
     }
 }
@@ -88,6 +89,70 @@ fn portraits(pack: &Value, upload: &str, agents: &Value, revision: &str, row: &m
     row["registered_models"] = json!(models);
     row["uploaded_models"] = json!(slots);
     row["initialized"] = json!(models > 0);
+}
+
+fn displacement(report: &Value, revision: &str, row: &mut Value) {
+    let charts = &report["displacement"];
+    let Some(state) = charts["state"].as_str() else { return };
+    row["displacement"] = charts.clone();
+    row["initialized"] = json!(charts["diced_assets"].as_u64().map(|n| n > 0));
+    row["scene_eligible"] = json!(charts["placed"].as_u64().map(|n| n > 0));
+    if row["resolved"] == false { return; }
+    if !report["fallback"].is_null() {
+        row["fallback"] = report["fallback"].clone();
+        return;
+    }
+    if state != "adaptive_patches" {
+        // Ordinary draws and the shared hierarchy may still use the cooked surface.
+        if state != "disabled" {
+            row["fallback"] = json!(state);
+        }
+        if !matches!(state, "ordinary_draw" | "shared_hierarchy") && row["inactive_reason"].is_null() {
+            row["inactive_reason"] = json!(state.replace('_', " "));
+        }
+        return;
+    }
+    let runtime = &report["runtime"];
+    let feedback = &runtime["feedback"];
+    if report["applied"] == true && report["nanite_lod"] == true && feedback["state"] == "measured"
+        && feedback["source_revision"] == revision && feedback["source_frame"].is_u64()
+        && runtime["tessellated_patches"].is_u64() && runtime["tessellated_triangles"].is_u64()
+    {
+        row["feedback"] = json!({
+            "revision":revision, "frame":feedback["source_frame"],
+            "tessellated_patches":runtime["tessellated_patches"],
+            "tessellated_triangles":runtime["tessellated_triangles"],
+            "pre_depth_samples":runtime["tessellated_visible_samples"],
+            "shortened_pre_depth_samples":runtime["shortened_visible_samples"],
+        });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn nanite_displacement_launch_evidence_distinguishes_cook_and_current_draw() {
+    let observe = |pages: &Value, revision: &str| {
+        let mut row = json!({"resolved":true});
+        record("nanite-displacement", &Value::Null, &json!({"nanite_pages":pages}), revision, &mut row);
+        row
+    };
+    let mut pages = json!({
+        "applied":true, "nanite_lod":true,
+        "displacement":{"state":"adaptive_patches", "placed":1, "diced_assets":1},
+        "runtime":{"feedback":{"state":"measured", "source_frame":9, "source_revision":"a-2"},
+            "tessellated_patches":3, "tessellated_triangles":8, "tessellated_visible_samples":0}
+    });
+    let active = observe(&pages, "a-2");
+    assert_eq!(active["initialized"], true);
+    assert_eq!(active["feedback"]["tessellated_triangles"], 8);
+    assert_eq!(active["feedback"]["pre_depth_samples"], 0);
+    assert!(active["feedback"]["shortened_pre_depth_samples"].is_null());
+    assert!(observe(&pages, "a-3")["feedback"].is_null());
+    pages["displacement"] = json!({"state":"height_scan_unavailable", "placed":0, "diced_assets":0});
+    let missing = observe(&pages, "a-2");
+    assert_eq!(missing["fallback"], "height_scan_unavailable");
+    assert_eq!(missing["scene_eligible"], false);
+    assert!(missing["feedback"].is_null());
 }
 
 fn pages(report: &Value, name: &str, revision: &str, row: &mut Value) {

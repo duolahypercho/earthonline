@@ -330,6 +330,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("nanite-pages", pages),
         ("nanite-lod", lod),
         ("nanite-city", lod && last_switch_in(raw, "nanite-city") == Some(true)),
+        ("nanite-displacement", crate::cluster_scene::displacement_requested(args, raw)),
         ("nanite-foliage", crate::cluster_scene::foliage_requested(args, raw)),
         ("cc0-4k", material_res == eo_assets::cc0::MATERIAL_RES_4K),
         ("sward-light", eo_render::lawn_blades::sward::light::asked(raw)),
@@ -822,6 +823,7 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("nanite-pages", &["shared-geometry"]);
     needs.insert("nanite-lod", &["nanite-pages"]);
     needs.insert("nanite-city", &["nanite-lod"]);
+    needs.insert("nanite-displacement", &["nanite-city", "uv0-maps"]);
     needs.insert("nanite-foliage", &["nanite-lod"]);
     needs.insert("rt-map-hold", &["rt-shadows"]);
     needs.insert("rt-interior-emitters", &["rt-local-lights"]);
@@ -3032,6 +3034,29 @@ mod tests {
                     "wake-feedback", "sediment", "water-transport"] {
                     assert_eq!(p[k], false, "{mode} {k}");
                 }
+            }
+        });
+    }
+
+    #[test]
+    fn nanite_displacement_override_preserves_city_and_parallax() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::nanite_displacement_override_preserves_city_and_parallax", || {
+            for mode in ["--play", "--play-look"] {
+                let mut flags = [mode, "--quality", "high", "--nanite-pages", "--nanite-lod", "--nanite-city",
+                    "--uv0-maps", "--material-parallax"].map(String::from).to_vec();
+                for (flag, expected) in [("", true), ("--no-nanite-displacement", false), ("--nanite-displacement", true)] {
+                    if !flag.is_empty() {
+                        flags.push(flag.into());
+                    }
+                    let p = profile(&flags).unwrap();
+                    let resolved = &p["resolved"];
+                    assert_eq!(resolved["nanite-displacement"], expected, "{mode} {flag}");
+                    for key in ["nanite-pages", "nanite-lod", "nanite-city", "uv0-maps", "material-parallax"] {
+                        assert_eq!(resolved[key], true, "{mode} {flag} changed {key}");
+                    }
+                }
+                flags.push("--no-uv0-maps".into());
+                assert_eq!(profile(&flags).unwrap()["resolved"]["nanite-displacement"], false);
             }
         });
     }

@@ -51,16 +51,22 @@ const MAX_PARENTS: usize = 128;
 const MAX_INDICES: usize = 1_200_000;
 const CELL_M: f32 = 256.0;
 
+/// An explicit opt-out keeps the original mesh and material. An opt-in still
+/// needs the same camera and UV0 support as an unmodified launch.
+pub(crate) fn displacement_requested(args: &Args, raw: &[String]) -> bool {
+    crate::last_switch_in(raw, "nanite-displacement") != Some(false)
+        && args.multiply == 1 && args.geometry == Geometry::Virtual && crate::uv0_maps_enabled_in(raw)
+        && ["nanite-pages", "nanite-lod", "nanite-city"].iter().all(|k| crate::last_switch_in(raw, k) == Some(true))
+        && crate::last_switch_in(raw, "shared-geometry") != Some(false)
+        && crate::last_switch_in(raw, "virtual-geometry") != Some(false)
+}
+
 /// Match static camera ownership and keep the existing triangle reservation
 /// per selected parent. Untagged charts and ordinary views retain parallax.
 pub(crate) fn configure_height_charts(
     args: &Args, raw: &[String], materials: &mut eo_render::authored::MaterialTable,
 ) {
-    if args.multiply == 1 && args.geometry == Geometry::Virtual && crate::uv0_maps_enabled_in(raw)
-        && ["nanite-pages", "nanite-lod", "nanite-city"].iter().all(|k| crate::last_switch_in(raw, k) == Some(true))
-        && crate::last_switch_in(raw, "shared-geometry") != Some(false)
-        && crate::last_switch_in(raw, "virtual-geometry") != Some(false)
-    {
+    if displacement_requested(args, raw) {
         materials.enable_height_charts((MAX_INDICES / MAX_PARENTS / 3) as u32, (MAX_INDICES / 3) as u32);
         if args.park_aaa_assets {
             materials.enable_projected_height();
@@ -575,8 +581,21 @@ mod tests {
             "--no-virtual-geometry", "--cluster-geometry", "--no-uv0-maps"] {
             raw.push(flag);
             assert_eq!(status(&raw), "disabled", "{flag}");
+            raw.push("--nanite-displacement");
+            assert_eq!(status(&raw), "disabled", "override bypassed {flag}");
+            raw.pop();
             raw.pop();
         }
+        raw.push("--no-nanite-displacement");
+        assert_eq!(status(&raw), "disabled");
+        raw.push("--nanite-displacement");
+        assert_eq!(status(&raw), "no_height_charts");
+        let args: Vec<_> = raw.iter().map(|s| s.to_string()).collect();
+        let mut multiplied = crate::parse_args_from(&args).unwrap();
+        multiplied.multiply = 2;
+        assert!(!displacement_requested(&multiplied, &args));
+        raw.push("--no-nanite-displacement");
+        assert_eq!(status(&raw), "disabled");
     }
 
     #[test]
@@ -690,6 +709,8 @@ mod tests {
             "--no-nanite-lod",
             "--nanite-city",
             "--no-nanite-city",
+            "--nanite-displacement",
+            "--no-nanite-displacement",
             "--nanite-foliage",
             "--no-nanite-foliage",
             "--grove-trees",
