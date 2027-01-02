@@ -494,7 +494,7 @@ fn direct_point_omni_and_vehicle_cones_gpu() {
         kind: LampKind::Point, dir: [0., -1., 0.], ..Default::default()
     });
     let prelude = direct_window_prelude(false, false);
-    let raster = crate::wgsl!("sky_light.wgsl");
+    let raster = crate::wgsl!("../sky_light.wgsl");
     let raster = raster.split_once("} else if (li.kind >= 2u) {").unwrap().1
         .split_once("if (li.kind == 3u)").unwrap().0;
     let probe = format!(r#"{prelude}
