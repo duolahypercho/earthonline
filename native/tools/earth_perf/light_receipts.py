@@ -2,6 +2,8 @@
 
 From native run python3 -m tools.earth_perf.light_receipts REPORT [--against REPORT].
 Fixed-light reports require a frozen camera plan and at least two named poses.
+A pair changes only --restir-di, --virtual-shadow-maps or --gi-contact.
+The last requires --devlogs and recorded GI contact corrections.
 Use --atlas-check to inspect native editor images and optionally compare a
 matching local-shadows-off editor capture via --against.
 Use --clip-check for native keyed --play-look --clip reports and --against
@@ -296,7 +298,7 @@ def inputs(path, di, routes, size, uv, frame, check):
     split = di["split_direct"]
     version = 4 if fresh else 3 if ordered and split else 2 if ordered else 1
     require(check["schema"] == di["schema"] == f"restir-shot-v{version}"
-            and ordered is routes["ordered"] and split == (routes["path"] == "split_direct")
+            and ordered is routes["ordered"] and split is (routes["path"] == "split_direct")
             and di["merged"] == (routes["source_list"] == "merged_dynamic")
             and di["final_visibility"] is routes["final_visibility"], "DI route or schema mismatch")
     require(routes["active_size"] == size == routes["allocation_size"], "DI viewport mismatch")
@@ -378,18 +380,116 @@ def receiver_contributions(di, routes, actual, frame, size):
     return record
 
 
-def lighting(folder, name, shot, frame, size, check, reference):
+def fixed_command(run, shot):
+    """Match the pinned proof request after the native launcher expands play defaults."""
+    from .grove_proof import binary
+
+    sha = binary(shot, run["commit"])
+    require(sha == run.setdefault("exe_sha256", sha), "executable changed between poses")
+    args = run["args"].copy()
+    line = shot["command_line"]
+    require(isinstance(line, list) and len(line) >= len(args) + 3
+            and all(isinstance(x, str) for x in line) and line[-2] == "--out", "missing native command")
+    for key, path in run["captures"].items():
+        args[args.index(key)+1] = str(Path(line[-1]) / path)
+    prefix = line[1:-len(args)-2]
+    require(line[-len(args)-2:-2] == args and not {"--shots", "--settings-layer", "--out"} & set(prefix),
+            "native command differs from fixed-light request")
+    # Prefixes are recorded by the engine, never inferred from the current checkout.
+    require(prefix == run.setdefault("defaults", prefix), "play defaults changed between poses")
+    return line
+
+
+def direct_route(routes, command, reference):
+    """Mirror the guards on the native split and penumbra pipelines."""
+    ownership = routes["eligible_diffuse_routes"]
+    bits = {"opaque": 1, "props": 2, "vehicles": 4, "people": 8}
+    a, b, c = [ownership[k] for k in ("clustered", "stochastic", "path_trace")]
+    require(all(map(count, (a, b, c))) and ownership["bits"] == bits and all(map(count, ownership["bits"].values()))
+            and c == 0
+            and a | b == 15 and not a & b and (not b if reference else b & 1),
+            "overlapping or missing diffuse ownership")
+    for key, bit in bits.items():
+        require(routes[key]["owner"] == ("megalights" if b & bit else "raster"),
+                f"wrong diffuse owner for {key}")
+    require(count(routes["vehicle_slots"]) and bool(routes["vehicle_slots"]) == bool(b & 4),
+            "vehicle slots disagree with diffuse ownership")
+
+    def enabled(key):
+        return not reference and flag(command, key) is True
+
+    limited = routes["history_validation"] == "fresh_only_device_limits"
+    ordered = enabled("restir-ordered-proposals") and not limited
+    visible = enabled("restir-final-visibility")
+    split = enabled("restir-split-direct") and ordered and visible
+    fresh = split and enabled("lamp-pick-fresh")
+    history = fresh and enabled("lamp-shadow-history")
+    expected = dict(ordered=ordered, final_visibility=visible, fresh_pick=fresh, shadow_history=history,
+                    tube_shadows=split and enabled("lamp-tube-shadows"),
+                    top_shadows=fresh and enabled("lamp-top-shadows"))
+    path = "clustered" if reference else "split_direct" if split else "stochastic"
+    validation = ("unavailable" if reference else "fresh_shadow_share" if history else
+                  "fresh_only" if fresh else "ordered_rank_payload" if ordered else
+                  "fresh_only_device_limits" if limited else "raw_slot_payload")
+    require(routes["path"] == path and routes["history_validation"] == validation
+            and all(routes[k] is v for k, v in expected.items()),
+            f"DI route differs from launch and device support (expected {path})")
+    require(not reference or routes["fallback_reason"] == "disabled" and routes["dispatch"] is None,
+            "reference did not disable standalone DI")
+    gaps = []
+    if limited and enabled("restir-ordered-proposals"):
+        gaps.append("fresh_only_device_limits")
+    if enabled("restir-split-direct") and not split:
+        gaps.append("split_direct_requires_ordering_and_final_visibility")
+    for key, field in (("lamp-pick-fresh", "fresh_pick"), ("lamp-shadow-history", "shadow_history"),
+                       ("lamp-tube-shadows", "tube_shadows"), ("lamp-top-shadows", "top_shadows")):
+        if enabled(key) and not expected[field]:
+            gaps.append(f"{key} prerequisites unavailable")
+    return dict(**expected, history_validation=validation, gaps=gaps)
+
+
+def contact_receipt(shot, spec, entry, compare_contact):
+    end = shot["rendering_at_shot_end"]
+    status = end["lumen"]["gi_contact"]
+    requested = flag(shot["command_line"], "gi-contact") is True
+    active, room = status["active"], end["room_contact_shade"]
+    require(status["requested"] is requested and type(active) is bool and end["gi_contact"] is active
+            and count(room) and (not active or requested and room == 0 and status["compiled"] is True),
+            "inconsistent contact shading routes")
+    if not compare_contact:
+        return dict(active=active, room_contact_shade=room, reason=status["reason"])
+
+    # An enabled switch or a submitted GI pass alone says nothing about corrections.
+    from . import lumen_receipts
+
+    gi, window = shot["rt"]["gi"], shot["rt"]["shot"]["gi"]
+    require(gi["asked"] is True and gi["live"] is True and window["frames"] == window["traced_frames"] == FRAMES
+            and gi["stats"]["gi_contact_frames"] == status["submitted_frames"]
+            and room == 0,
+            "expected traced GI without separate room contact shading")
+    require(status["compiled"] is requested and active is requested
+            and count(status["submitted_frames"]) and bool(status["submitted_frames"]) == requested
+            and status["reason"] == (None if requested else "not requested"),
+            f'GI contact route unavailable or mismatched ({status.get("reason")})')
+    saved = lumen_receipts.light(shot, spec, entry, FRAMES)
+    correction = saved["tasks"]["P-L15"]
+    require(saved["state"] == "recorded"
+            and (correction["state"] == "measured" if requested else correction["counters"] is None),
+            "missing GI correction or stale disabled evidence")
+    return dict(active=requested, correction=correction, config=gi["config"])
+
+
+def lighting(folder, name, shot, frame, size, check, run):
+    reference = run["reference"]
+    command = fixed_command(run, shot)
     direct = shot["direct_lighting"]
     routes = direct["routes"]
     active = routes["active"]
     reason = routes["fallback_reason"]
     require(active is (not reference) and (reason is None if active else isinstance(reason, str) and reason),
             f"unexpected DI state (requested={not reference}, active={active}, fallback={reason})")
+    mode = direct_route(routes, command, reference)
     ownership = routes["eligible_diffuse_routes"]
-    a, b, c = [ownership[k] for k in ("clustered", "stochastic", "path_trace")]
-    require(all(map(count, (a, b, c))) and a | b | c == 15 and not (a & b or a & c or b & c)
-            and bool(b & 1) == active and (not b if reference else not c),
-            "overlapping or missing diffuse ownership")
     probes_seen = probes(shot["light_samples"], direct["receiver_probes"], size, frame, active)
     sky = direct["sky_frame"]
     gathered = census(sky) if sky is not None else None
@@ -414,16 +514,14 @@ def lighting(folder, name, shot, frame, size, check, reference):
     di = shot["taa"].get("restir_inputs")
     actual = None
     if reference:
-        require(check["reference"] is True and not di and not data.exists()
-                and routes["path"] in ("clustered", "path_trace"), "stochastic evidence on reference")
+        require(check["reference"] is True and not di and not data.exists(), "stochastic evidence on reference")
     else:
-        require(routes["path"] in ("stochastic", "split_direct"), "unrecognized stochastic path")
         actual, sources = inputs(data, di, routes, size, UV, frame, check)
         if routes["source_list"] == "sky_frame" and gathered:
             require(actual == gathered and di["final_list"]["eligible_words"] == sky["eligible_words"],
                     "DI and shared sky support differ")
     return dict(requested=not reference, active=active, fallback=reason, path=routes["path"],
-                diffuse_classes={"clustered": a, "stochastic": b, "path_trace": c},
+                mode=mode, diffuse_classes={k: ownership[k] for k in ("clustered", "stochastic", "path_trace")},
                 source_status=direct["source_status"], sky=gathered, submitted_di=actual,
                 local_atlas=direct["local_atlas"], receiver_masks=probes_seen,
                 source_probes=dict(state="unavailable", reason=reason) if reference else sources,
@@ -467,8 +565,21 @@ def plan(folder):
     common = [a for a in args if a not in ("--restir-di", "--no-restir-di",
                                           "--virtual-shadow-maps", "--no-virtual-shadow-maps")]
     common[common.index("--shots")+1] = camera["sha256"]
+    captures = {"--shots": camera["path"]}
+    controls = args.copy()
+    controls[controls.index("--shots")+1] = camera["sha256"]
+    if "--settings-layer" in args:
+        layer = info["layer"]
+        require(layer["path"] == "capture/settings-layer.json"
+                and digest((folder / layer["path"]).read_bytes()) == layer["sha256"], "settings layer mismatch")
+        captures["--settings-layer"] = layer["path"]
+        controls[controls.index("--settings-layer")+1] = layer["sha256"]
+    require(flag(args, "megalights") is None and all(args.count(k) == 1 for k in captures)
+            and all(args.count("--"+key) + args.count("--no-"+key) <= 1 for key in CONTRASTS),
+            "ambiguous fixed-light controls")
     settings = folder / "settings.json"
     return dict(folder=folder, poses=poses, checks=checks, commit=commits[0], common=common,
+                args=args, controls=controls, captures=captures,
                 settings=digest(settings.read_bytes()) if settings.exists() else None,
                 reference=reference, requested=flag(args, "virtual-shadow-maps"))
 
@@ -494,17 +605,38 @@ def pose(run, i):
     require(len(header) == 24 and header[:8] == b"\x89PNG\r\n\x1a\n" and header[12:16] == b"IHDR"
             and list(struct.unpack(">II", header[16:])) == size, "PNG and PFM dimensions disagree")
     shadow = pages(taa["feedback"]["virtual_shadow_maps"], shot["direct_lighting"]["vsm"], run["requested"])
-    lights = lighting(folder, name, shot, frame, size, entry, run["reference"])
-    return dict(name=name, camera=key, time_of_day=shot["time_of_day"], weather=shot["weather"], size=size,
-                frame=frame, vsm=shadow, lights=lights, linear=stats), y
+    lights = lighting(folder, name, shot, frame, size, entry, run)
+    row = dict(name=name, camera=key, time_of_day=shot["time_of_day"], weather=shot["weather"], size=size,
+               frame=frame, vsm=shadow, lights=lights, linear=stats)
+    if run.get("contrast"):
+        row["gi_contact"] = contact_receipt(shot, spec, entry, run["contrast"] == "gi-contact")
+    return row, y
+
+
+CONTRASTS = ("restir-di", "virtual-shadow-maps", "gi-contact")
+
+
+def fixed_contrast(a, b):
+    changed = [k for k in CONTRASTS if flag(a["args"], k) != flag(b["args"], k)]
+    require(len(changed) == 1 and all(flag(r["args"], changed[0]) is not None for r in (a, b)),
+            "expected exactly one explicit on/off lighting contrast")
+    switch = changed[0]
+    if switch == "gi-contact":
+        require(flag(a["args"], "devlogs") is True, "GI contact contrast requires --devlogs")
+
+    def unchanged(run):
+        return [arg for arg in run["controls"] if arg not in ("--"+switch, "--no-"+switch)]
+    require(unchanged(a) == unchanged(b) and all(a[k] == b[k] for k in ("settings", "commit")),
+            "unmatched release inputs")
+    return switch
 
 
 def verify(folder, against=None):
     runs = [plan(Path(path)) for path in (folder, against) if path is not None]
-    if len(runs) == 2:
-        a, b = runs
-        require(all(a[k] == b[k] for k in ("common", "settings", "commit")), "unmatched release inputs")
-        require(a["reference"] != b["reference"] or a["requested"] != b["requested"], "no switch contrast")
+    contrast = fixed_contrast(*runs) if len(runs) == 2 else None
+    for run in runs:
+        run["contrast"] = contrast
+    gaps = set()
     previous = [0] * len(runs)
     results = []
     for i, spec in enumerate(runs[0]["poses"]):
@@ -516,6 +648,12 @@ def verify(folder, against=None):
                 previous[j] = row["frame"]
             except (KeyError, ValueError, TypeError, IndexError, OSError, EOFError) as exc:
                 raise ValueError(f'{run["folder"]}/{spec["name"]}: {exc}') from exc
+            gaps.update(row["lights"]["mode"]["gaps"])
+            vsm = row["vsm"]
+            if vsm["requested"] is True and not vsm["active"]:
+                gaps.add("VSM unavailable: " + vsm["fallback"])
+            if vsm["requested"] is False:
+                require(vsm["fallback"] == "disabled", "disabled VSM route unconfirmed")
             shots.append(row)
             images.append(image)
         result = {"shot": shots[0]}
@@ -523,17 +661,32 @@ def verify(folder, against=None):
             a, b = shots
             require(all(a[k] == b[k] for k in ("name", "camera", "time_of_day", "weather", "size")),
                     f'{a["name"]} actual camera or conditions differ')
+            require(all(runs[0][k] == runs[1][k] for k in ("defaults", "exe_sha256")),
+                    "unmatched native play defaults or executable")
+            if contrast == "gi-contact":
+                require(a["gi_contact"]["config"] == b["gi_contact"]["config"], "unmatched traced GI settings")
+            else:
+                require(a["gi_contact"] == b["gi_contact"], "unmatched contact shading routes")
+            if contrast != "restir-di":
+                require(all(a["lights"][k] == b["lights"][k]
+                            for k in ("path", "mode", "diffuse_classes", "source_status")),
+                        "unmatched DI ownership or route")
+            if contrast != "virtual-shadow-maps":
+                require(all(a["vsm"][k] == b["vsm"][k] for k in ("active", "allocated", "layout")),
+                        "unmatched VSM route")
             result["against"] = b
             x, y = images
             result["linear_difference_cd_m2"] = dict(
                 mean_absolute=sum(abs(u-v) for u, v in zip(x, y))/len(x),
                 mean_signed=(sum(x)-sum(y))/len(x))
         results.append(result)
-    return dict(commit=runs[0]["commit"], poses=results, scope=[
+    return dict(commit=runs[0]["commit"], poses=results, contrast=contrast,
+                state="partial" if gaps else "observed", gaps=sorted(gaps), scope=[
         "Fixed submitted views only. VSM depth feedback accepted during convergence can lag its draw.",
         "Light eligibility is before range and visibility. Probe masks describe four samples before filtering.",
         "Centre rays at individual receivers exclude tube jitter and filtering. They do not identify spatial winners.",
         "Receiver contributions count the saved diffuse addition before blending when instrumented.",
+        "GI contact compares saved corrections and traced controls. A shared receiver or corner is not implied.",
         "Linear differences cover the whole image. Stills cannot prove isolated lamp energy, motion or temporal noise.",
     ])
 
@@ -1674,7 +1827,10 @@ def main(argv=None):
     try:
         check = (verify_lamp_series if args.lamp_series else verify_motion if args.di_clip_check else verify_clip if args.clip_check
                  else verify_atlas if args.atlas_check else verify)
-        print(json.dumps(check(args.report, args.against), indent=2, allow_nan=False))
+        result = check(args.report, args.against)
+        print(json.dumps(result, indent=2, allow_nan=False))
+        if check is verify and args.against and result["gaps"]:
+            raise SystemExit(2)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, IndexError) as exc:
         parser.error(str(exc))
 

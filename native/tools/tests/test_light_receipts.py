@@ -11,6 +11,11 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from earth_perf import light_receipts as check
 
+if __package__:
+    from .test_lumen_receipts import observation, still
+else:
+    from test_lumen_receipts import observation, still
+
 
 def save(path, value):
     path.write_text(json.dumps(value))
@@ -22,13 +27,17 @@ def replace(path, edit):
     save(path, data)
 
 
-def fixture(root, reference=False):
+def fixture(root, reference=False, *, vsm=True, defaults=(), contact=None):
     poses = [{"name": "street", "time_of_day": 14}, {"name": "shop", "time_of_day": 22}]
     (root / "capture").mkdir(parents=True)
     camera = root / "capture/shots.json"
     save(camera, poses)
     args = ["--shots", "plan", "--play-look", "--light-samples", "--scene-light-capture",
-            "--virtual-shadow-maps", "--no-restir-di" if reference else "--restir-di"]
+            "--virtual-shadow-maps" if vsm else "--no-virtual-shadow-maps",
+            "--no-restir-di" if reference else "--restir-di"]
+    if contact is not None:
+        args.extend(["--devlogs", "--no-room-contact-shade", "--gi-contact" if contact else "--no-gi-contact"])
+    command = ["app", *defaults, "--shots", str(camera), *args[2:], "--out", str(root)]
     save(root / "inputs.json", dict(args=args, commits={"test": "a"*40},
          camera=dict(path="capture/shots.json", sha256=hashlib.sha256(camera.read_bytes()).hexdigest()),
          light_check=dict(reference=reference, frames=72, poses=["street", "shop"], probes="renderer defaults")))
@@ -69,7 +78,15 @@ def fixture(root, reference=False):
                       path="clustered" if reference else "stochastic", source_list="sky_frame",
                       eligible_diffuse_routes=dict(stochastic=0 if reference else 15,
                                                    clustered=15 if reference else 0, path_trace=0))
+        bits = dict(opaque=1, props=2, vehicles=4, people=8)
+        routes["eligible_diffuse_routes"]["bits"] = bits
+        for key in bits:
+            routes[key] = dict(owner="raster" if reference else "megalights")
+        routes.update(vehicle_slots=0 if reference else 1,
+                      history_validation="unavailable" if reference else "raw_slot_payload",
+                      shadow_history=False, tube_shadows=False, top_shadows=False)
         if reference:
+            routes.update(dispatch=None, ordered=False, fresh_pick=False, final_visibility=False)
             entry.update(reference=True)
         else:
             masks.update(nonzero_di_texel=15)
@@ -100,7 +117,26 @@ def fixture(root, reference=False):
                       local_atlas=dict(active=False, fallback_reason="disabled"),
                       source_status="standalone_inactive" if reference else "sky_frame",
                       vsm=dict(active=True, fallback_reason="projected_c0_overlap", mapped=1))
+        if not vsm:
+            direct["vsm"] = dict(active=False, fallback_reason="disabled", mapped=None)
+            taa["feedback"]["virtual_shadow_maps"] = dict(direct["vsm"], allocated=False, shot=None)
+        inactive = dict(requested=False, active=False, reason="not requested")
+        extra = dict(rendering_at_shot_end=dict(gi_contact=False, room_contact_shade=0,
+                                               lumen=dict(gi_contact=inactive)))
+        if contact is not None:
+            receipt = observation()
+            if not contact:
+                del receipt["counters"]["gi_contact"]
+            taa["lumen_evidence"] = still(receipt)
+            status = dict(requested=contact, compiled=contact, active=contact,
+                          submitted_frames=frame if contact else 0, reason=None if contact else "not requested")
+            extra.update(rendering_at_shot_end=dict(gi_contact=contact, lumen=dict(gi_contact=status),
+                                                   room_contact_shade=0),
+                         rt=dict(gi=dict(asked=True, live=True, stats=dict(gi_contact_frames=status["submitted_frames"]),
+                                         config=dict(weight=1.0)), shot=dict(gi=dict(frames=72, traced_frames=72))))
         save(root / (name+".json"), dict(name=name, file=name+".png", input=spec, weather="clear",
+            command_line=command, build=dict(commit="a"*40, checkout_commit="a"*40, profile="release",
+                checkout_changed_tracked_files=0, exe_sha256="e"*64), **extra,
             time_of_day=spec["time_of_day"], resolved=dict(eye=[i, 2, 3], yaw_rad=0, pitch_rad=0, fov_y_deg=60),
             taa=taa, light_samples=samples, light_lists=dict(gathered_by_kind={"0": 1}),
             direct_lighting=direct))
@@ -126,6 +162,100 @@ class LightingReceipts(unittest.TestCase):
         self.assertEqual(shop["shot"]["vsm"]["returned_depth_samples"]["misses"], 3)
         self.assertEqual(shop["shot"]["vsm"]["fallback"], "projected_c0_overlap")
         self.assertFalse(shop["against"]["lights"]["active"])
+
+    def test_exactly_one_explicit_switch(self):
+        csm = fixture(self.on.parent / "csm", vsm=False)
+        self.assertEqual(check.verify(csm, self.on)["contrast"], "virtual-shadow-maps")
+        self.assertEqual(check.verify(self.on, self.off)["contrast"], "restir-di")
+        for left, right in ((self.off, csm), (self.on, self.on)):
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                check.verify(left, right)
+        replace(csm / "inputs.json", lambda r: r["args"].append("--virtual-shadow-maps"))
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            check.verify(csm, self.on)
+        replace(csm / "inputs.json", lambda r: r.update(
+            args=[a for a in r["args"] if "virtual-shadow-maps" not in a]))
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            check.verify(csm, self.on)
+
+    def test_reference_requires_clustered_owners_and_no_traced_submission(self):
+        path = self.off / "shop.json"
+        old = path.read_bytes()
+        for edit in (lambda r: r.update(path="path_trace"),
+                     lambda r: r["eligible_diffuse_routes"].update(path_trace=15, clustered=0),
+                     lambda r: r["people"].update(owner="megalights"),
+                     lambda r: r.update(dispatch=0),
+                     lambda r: r.update(fallback_reason="no_live_scene")):
+            path.write_bytes(old)
+            replace(path, lambda row: edit(row["direct_lighting"]["routes"]))
+            with self.assertRaises(ValueError):
+                check.verify(self.on, self.off)
+
+    def test_active_receivers_disagree_with_recorded_command_or_owner(self):
+        old = self.path.read_bytes()
+        for edit in (lambda row: row["command_line"].remove("--restir-di"),
+                     lambda row: row["build"].update(exe_sha256="f"*64),
+                     lambda row: row["rendering_at_shot_end"].update(room_contact_shade=15),
+                     lambda row: row["direct_lighting"]["routes"]["props"].update(owner="raster"),
+                     lambda row: row["direct_lighting"]["routes"].update(vehicle_slots=0),
+                     lambda row: row["direct_lighting"]["routes"].update(shadow_history=True),
+                     lambda row: row["direct_lighting"]["routes"].update(tube_shadows=True),
+                     lambda row: row["direct_lighting"]["routes"]["eligible_diffuse_routes"]["bits"].update(props=8)):
+            self.path.write_bytes(old)
+            replace(self.path, edit)
+            with self.assertRaises(ValueError):
+                check.verify(self.on, self.off)
+
+    def test_split_requires_observed_route_or_reports_missing_support(self):
+        defaults = ["--restir-ordered-proposals", "--restir-final-visibility", "--restir-split-direct"]
+        run = fixture(self.on.parent / "limited", defaults=defaults)
+        ref = fixture(self.on.parent / "reference", defaults=defaults, reference=True)
+
+        def fallback(row):
+            row["direct_lighting"]["routes"].update(final_visibility=True, history_validation="fresh_only_device_limits")
+            row["taa"]["restir_inputs"].update(final_visibility=True)
+
+        with self.assertRaisesRegex(ValueError, "expected split_direct"):
+            check.verify(run, ref)
+        for name in ("street", "shop"):
+            replace(run / (name+".json"), fallback)
+        result = check.verify(run, ref)
+        self.assertEqual(result["state"], "partial")
+        self.assertIn("fresh_only_device_limits", result["gaps"])
+        self.assertEqual(result["poses"][0]["shot"]["lights"]["path"], "stochastic")
+        # The sidecar and route agree with each other, but cannot claim a split pipeline.
+        replace(run / "shop.json", lambda row: row["direct_lighting"]["routes"].update(path="split_direct"))
+        replace(run / "shop.json", lambda row: row["taa"]["restir_inputs"].update(split_direct=True))
+        with self.assertRaisesRegex(ValueError, "expected stochastic"):
+            check.verify(run, ref)
+
+    def test_gi_contact_needs_measured_correction_and_matched_traced_control(self):
+        on = fixture(self.on.parent / "contact", contact=True)
+        off = fixture(self.on.parent / "no-contact", contact=False)
+        result = check.verify(on, off)
+        self.assertEqual(result["contrast"], "gi-contact")
+        self.assertEqual(result["state"], "observed")
+        self.assertEqual(result["poses"][1]["shot"]["gi_contact"]["correction"]["state"], "measured")
+
+        def counters(row):
+            return row["taa"]["lumen_evidence"]["surface_cache"]["counters"]
+
+        for target, edit in (
+            (on, lambda r: counters(r).pop("gi_contact")),
+            (on, lambda r: counters(r)["gi_contact"].update(bent=0, bent_sample=None)),
+            (on, lambda r: r["taa"]["lumen_evidence"].update(shot_frame=71)),
+            (off, lambda r: counters(r).update(gi_contact=observation()["counters"]["gi_contact"])),
+            (off, lambda r: r["rendering_at_shot_end"].update(room_contact_shade=15)),
+            (off, lambda r: r["rt"]["gi"]["config"].update(weight=0)),
+            (off, lambda r: r["rt"]["shot"]["gi"].update(traced_frames=71)),
+            (off, lambda r: r["rendering_at_shot_end"]["lumen"]["gi_contact"].update(active=True)),
+        ):
+            path = target / "shop.json"
+            old = path.read_bytes()
+            replace(path, edit)
+            with self.assertRaises(ValueError):
+                check.verify(on, off)
+            path.write_bytes(old)
 
     def test_per_receiver_support_keeps_raw_identity_and_centre_visibility(self):
         lamp = dict(raw_slot=0, position=[0, 0, 0], kind=0, unshadowed_rgb=[1, 2, 3], centre_visible=False)
@@ -180,6 +310,7 @@ class LightingReceipts(unittest.TestCase):
         def attach(r):
             route = r["direct_lighting"]["routes"]
             route.update(vehicle_slots=0)
+            route["vehicles"]["owner"] = "raster"
             route["eligible_diffuse_routes"].update(stochastic=11, clustered=4)
             r["taa"]["restir_inputs"].update(receiver_contributions=receipt)
 
@@ -268,27 +399,34 @@ class LightingReceipts(unittest.TestCase):
             check.verify(self.off)
 
     def test_merged_fresh_picks_and_rehashed_incorrect_header(self):
-        shot = json.loads(self.path.read_text())
-        di = shot["taa"]["restir_inputs"]
-        source = self.on / di["file"]
-        data = source.read_bytes()
-        # One ranked input slot per frame and a single fresh tap per probe.
-        ranked = bytearray(b"".join(data[i*276:(i+1)*276] + bytes(4) for i in range(72)))
-        ranked.extend(bytes(8*4*32))
-        di.update(ordered_proposals=True, merged=True, split_direct=True, schema="restir-shot-v4")
-        direct = shot["direct_lighting"]
-        direct["source_status"] = "merged_list_requires_restir_inputs"
-        direct["routes"].update(path="split_direct", source_list="merged_dynamic", fresh_pick=True, ordered=True)
-        # Distinct raw lists cannot be interpreted as stable lamp identities.
-        di["final_list"].update(eligible=0, eligible_words=[0], eligible_by_kind={})
+        defaults = ["--restir-ordered-proposals", "--restir-split-direct",
+                    "--restir-final-visibility", "--lamp-pick-fresh"]
 
         def update():
             source.write_bytes(ranked)
             di.update(bytes=len(ranked), sha256=hashlib.sha256(ranked).hexdigest())
-            save(self.path, shot)
-            replace(self.on / "light-check.json", lambda r: r[1].update(sha256=di["sha256"], schema=di["schema"]))
+            save(path, shot)
+            replace(self.on / "light-check.json",
+                    lambda r: r[index].update(sha256=di["sha256"], schema=di["schema"]))
 
-        update()
+        for index, path in enumerate((self.on / "street.json", self.path)):
+            shot = json.loads(path.read_text())
+            shot["command_line"][1:1] = defaults
+            di = shot["taa"]["restir_inputs"]
+            source = self.on / di["file"]
+            data = source.read_bytes()
+            # One ranked input slot per frame and a single fresh tap per probe.
+            ranked = bytearray(b"".join(data[i*276:(i+1)*276] + bytes(4) for i in range(72)))
+            ranked.extend(bytes(8*4*32))
+            di.update(ordered_proposals=True, merged=True, split_direct=True, schema="restir-shot-v4",
+                      final_visibility=True)
+            direct = shot["direct_lighting"]
+            direct["source_status"] = "merged_list_requires_restir_inputs"
+            direct["routes"].update(path="split_direct", source_list="merged_dynamic", fresh_pick=True,
+                                    ordered=True, final_visibility=True, history_validation="fresh_only")
+            # Distinct raw lists cannot be interpreted as stable lamp identities.
+            di["final_list"].update(eligible=0, eligible_words=[0], eligible_by_kind={})
+            update()
         lights = check.verify(self.on)["poses"][1]["shot"]["lights"]
         self.assertEqual(lights["submitted_di"]["eligible"], 0)
         self.assertEqual(lights["sky"]["eligible"], 1)
