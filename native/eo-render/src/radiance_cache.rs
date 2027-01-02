@@ -22,6 +22,7 @@
 //! `radiance_cache_sample.wgsl` — never bound to city/prop/agent fragment
 //! pipelines so Apple Metal fragment buffer limits remain untouched.
 
+use crate::rt_gi::lumen::hit_cache::{self, EditorSources};
 use crate::rt_scene::RtScene;
 use glam::{Quat, Vec3};
 use std::collections::VecDeque;
@@ -161,7 +162,11 @@ mod motion_tests {
     }
 
     fn update(state: &mut RcRuntimeState, scene: (u64, u64, u64), power: bool) -> bool {
-        let revalidate = state.observe_source(scene, Some(power), None);
+        update_editor(state, scene, power, None)
+    }
+
+    fn update_editor(state: &mut RcRuntimeState, scene: (u64, u64, u64), power: bool, editor: EditorSources) -> bool {
+        let revalidate = state.observe_source(scene, Some(power), None, editor);
         let grid = state.native.as_mut().unwrap();
         state.motion.schedule(grid, Vec3::ZERO, MAX_ACTIVE_PROBES,
             &mut state.scratch_resets, &mut state.scratch_updates);
@@ -221,6 +226,68 @@ mod motion_tests {
         assert!(!update(&mut state, (2, 1, 0), false));
         assert!(state.scratch_resets.is_empty());
         assert_eq!(state.native.as_ref().unwrap().source.stable_frames, 1);
+    }
+
+    #[test]
+    fn lumen_radiance_cache_editor_lamp_and_undo_clear_before_the_next_gather() {
+        use crate::sky::GpuLight;
+        let lamp = GpuLight {
+            pos: [2., 4., 1.], intensity: 200., color: [1., 0.6, 0.25], range: 8.,
+            ..Default::default()
+        };
+        let off = GpuLight { intensity: 0., ..lamp };
+        let moved = GpuLight { pos: [2., 4., 6.], ..lamp };
+        let tinted = GpuLight { color: [0.5, 0.9, 1.], ..moved };
+        let mut state = runtime();
+        state.native.as_mut().unwrap().source.local = true;
+        assert!(!update(&mut state, (1, 1, 0), true));
+        assert!(update_editor(&mut state, (1, 2, 0), true, GpuLight::editor_sources(vec![off])));
+        assert!(state.scratch_resets.is_empty());
+
+        // Same camera, power, sky and geometry. A retained depth cannot
+        // distinguish these edits. The cold frame must clear all old slots.
+        let mut build = 2;
+        let changes = [vec![lamp], vec![moved], vec![tinted], vec![lamp], vec![]];
+        for (i, lights) in changes.into_iter().enumerate() {
+            let sources = GpuLight::editor_sources(lights.clone());
+            assert!(!update_editor(&mut state, (1, build, 0), true, sources.clone()));
+            let grid = state.native.as_ref().unwrap();
+            assert_eq!(grid.source.reset_reason, Some("editor lights changed"));
+            assert_eq!(grid.source.last_reset, grid.frames);
+            assert_eq!((grid.resets, grid.source.stable_frames), (i as u64 + 1, 0));
+            assert_eq!((state.scratch_resets.len(), state.motion.cells), (TOTAL_PROBES, 0));
+
+            // Reusing the upload, then publishing equal values under another
+            // revision while traffic moves, must not starve convergence.
+            assert!(!update_editor(&mut state, (1, build, 0), true, sources));
+            assert!(state.scratch_resets.is_empty());
+            build += 1;
+            let same = GpuLight::editor_sources(lights);
+            assert!(update_editor(&mut state, (1, build, 0), true, same));
+            assert!(state.scratch_resets.is_empty());
+            assert_eq!(state.native.as_ref().unwrap().source.stable_frames, 2);
+        }
+
+        // The first upload after an external reset establishes a baseline.
+        state.invalidate("world reset");
+        let initial = GpuLight::editor_sources(vec![lamp]);
+        assert!(!update_editor(&mut state, (2, 1, 0), true, initial.clone()));
+        assert_eq!(state.native.as_ref().unwrap().source.reset_reason, Some("world reset"));
+        assert!(!update_editor(&mut state, (2, 1, 0), true, initial));
+        assert!(state.scratch_resets.is_empty());
+    }
+
+    #[test]
+    fn lumen_radiance_cache_editor_lamps_leave_the_ordinary_cache_alone() {
+        use crate::sky::GpuLight;
+        let mut state = runtime();
+        state.native = None;
+        let lamp = GpuLight { intensity: 200., ..Default::default() };
+        for sources in [None, GpuLight::editor_sources(vec![lamp]), None] {
+            assert!(!state.observe_source((1, 1, 0), Some(true), None, sources));
+            assert_eq!(state.converge_frames, 0);
+            assert!(state.native.is_none());
+        }
     }
 
     #[test]
@@ -1429,9 +1496,12 @@ impl RcRuntimeState {
         self.restart(reason);
     }
 
-    fn observe_source(&mut self, generation: (u64, u64, u64), lights: Option<bool>, lighting: Option<LightingSnapshot>) -> bool {
+    fn observe_source(
+        &mut self, generation: (u64, u64, u64), lights: Option<bool>,
+        lighting: Option<LightingSnapshot>, editor: EditorSources,
+    ) -> bool {
         let Some(grid) = &mut self.native else { return false };
-        match grid.source.change(generation, lights, lighting) {
+        match grid.source.change(generation, lights, lighting, editor) {
             native::Action::CheckMotion => true,
             native::Action::Reuse => false,
             native::Action::Reset(reason) => {
@@ -1926,7 +1996,10 @@ impl RadianceCache {
         underground: bool,
         frame_idx: u32,
     ) {
-        self.encode_observed_with_look(queue, enc, camera_pos, rt_scene, look, underground, frame_idx, None);
+        let editor = if self.lumen_radiance_cache_active() {
+            hit_cache::editor_sources(look, rt_scene.regional)
+        } else { None };
+        self.encode_observed_with_look(queue, enc, camera_pos, rt_scene, look, underground, frame_idx, editor, None);
     }
 
     pub(crate) fn encode_observed_with_look(
@@ -1938,12 +2011,13 @@ impl RadianceCache {
         look: &crate::look::LookGpu,
         underground: bool,
         frame_idx: u32,
+        editor: EditorSources,
         probe_ts: crate::lighting::Ts<'_>,
     ) {
         let snap = LightingSnapshot::from_look(look, camera_pos, underground);
         native::FRAME_S.store((look.sky.frame_dt() as f32).to_bits(), std::sync::atomic::Ordering::Relaxed);
         let lights = self.lumen_radiance_cache_active().then(|| look.sky.options().lights);
-        self.encode_observed(queue, enc, camera_pos, rt_scene, frame_idx, Some(snap), None, lights, probe_ts);
+        self.encode_observed(queue, enc, camera_pos, rt_scene, frame_idx, Some(snap), None, lights, editor, probe_ts);
     }
 
     /// Interior-mutable entry point accepting an explicit [`LightingSnapshot`].
@@ -1983,7 +2057,7 @@ impl RadianceCache {
         lighting: Option<LightingSnapshot>,
         ts: Option<(&wgpu::QuerySet, u32)>,
     ) {
-        self.encode_observed(queue, enc, camera_pos, rt_scene, frame_idx, lighting, ts, None, None);
+        self.encode_observed(queue, enc, camera_pos, rt_scene, frame_idx, lighting, ts, None, None, None);
     }
 
     fn encode_observed(
@@ -1996,6 +2070,7 @@ impl RadianceCache {
         lighting: Option<LightingSnapshot>,
         ts: Option<(&wgpu::QuerySet, u32)>,
         lights: Option<bool>,
+        editor: EditorSources,
         probe_ts: crate::lighting::Ts<'_>,
     ) {
         let t0 = std::time::Instant::now();
@@ -2038,7 +2113,7 @@ impl RadianceCache {
         st.changed.append(&mut changed);
         st.changed.truncate(64);
         let before = st.native.as_ref().map_or(0, |g| g.source.local_changes);
-        let revalidate = st.observe_source(generation, lights, lighting);
+        let revalidate = st.observe_source(generation, lights, lighting, editor);
         let changed_now = st.native.as_ref().is_some_and(|g| g.source.local_changes > before);
         let mut boxes = if changed_now { std::mem::take(&mut st.changed) } else { Vec::new() };
         if let Some(grid) = &mut st.native

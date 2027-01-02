@@ -1,5 +1,6 @@
 //! Earth host interface for the opt-in native world-space probe cache.
 use super::RadianceCache;
+use crate::rt_gi::lumen::hit_cache::{EditorHistory, EditorSources};
 use crate::rt_scene::lumen_evidence::{self, Stage};
 use std::{
     cell::Cell,
@@ -249,6 +250,7 @@ struct Key {
 #[derive(Default)]
 pub(super) struct History {
     last: Option<Key>,
+    editor: EditorHistory,
     pub revalidated: u64,
     pub reset_reason: Option<&'static str>,
     pub last_reset: u64,
@@ -263,6 +265,7 @@ impl History {
     /// An external invalidation precedes the next valid source observation.
     pub(super) fn forget_source(&mut self) {
         self.last = None;
+        self.editor = EditorHistory::default();
     }
     pub(super) fn reset(&mut self, reason: &'static str, frame: u64) {
         self.reset_reason = Some(reason);
@@ -275,7 +278,9 @@ impl History {
         scene: (u64, u64, u64),
         power: Option<bool>,
         sky: Option<super::LightingSnapshot>,
+        editor: EditorSources,
     ) -> Action {
+        let edited = self.editor.change(editor);
         let (epoch, build, skin) = scene;
         let now = Key {
             epoch,
@@ -297,6 +302,11 @@ impl History {
         }
         if old.power != power {
             return Action::Reset("lamp switch");
+        }
+        // Lighting can change at exactly the same depth. The geometry
+        // guard cannot prove that held irradiance still belongs to the scene.
+        if edited {
+            return Action::Reset("editor lights changed");
         }
         match (old.sky, sky) {
             (Some(mut a), Some(mut b)) => {
@@ -425,13 +435,13 @@ mod tests {
     fn lumen_radiance_cache_local_updates_check_a_static_change_and_still_reset_the_rest() {
         use super::Action::*;
         let mut history = History { local: true, ..History::default() };
-        assert_eq!(history.change((1, 1, 0), Some(true), None), Reuse);
-        assert_eq!(history.change((2, 2, 0), Some(true), None), CheckMotion);
+        assert_eq!(history.change((1, 1, 0), Some(true), None, None), Reuse);
+        assert_eq!(history.change((2, 2, 0), Some(true), None, None), CheckMotion);
         assert_eq!(history.local_changes, 1);
-        assert_eq!(history.change((2, 2, 0), Some(true), None), Reuse);
-        assert_eq!(history.change((3, 3, 0), Some(false), None), Reset("lamp switch"));
+        assert_eq!(history.change((2, 2, 0), Some(true), None, None), Reuse);
+        assert_eq!(history.change((3, 3, 0), Some(false), None, None), Reset("lamp switch"));
         history.local = false;
-        assert_eq!(history.change((4, 4, 0), Some(false), None), Reset("static membership or replacement"));
+        assert_eq!(history.change((4, 4, 0), Some(false), None, None), Reset("static membership or replacement"));
     }
     #[test]
     fn lumen_radiance_cache_ordinary_motion_does_not_starve_the_field() {
@@ -454,7 +464,7 @@ mod tests {
             );
             let action = cache
                 .source
-                .change((1, 1 + frame, 0), Some(true), Some(sky));
+                .change((1, 1 + frame, 0), Some(true), Some(sky), None);
             assert_eq!(action, if frame == 0 { Reuse } else { CheckMotion });
             cache.step(sky.camera_pos, MAX_ACTIVE_PROBES, &mut resets, &mut work);
             if frame > 0 {
@@ -470,21 +480,21 @@ mod tests {
         assert_eq!(cache.source.revalidated, 47);
         assert!(cache.levels.into_iter().take(CASCADES).sum::<u32>() > 0);
         assert_eq!(
-            cache.source.change((2, 49, 0), Some(true), last),
+            cache.source.change((2, 49, 0), Some(true), last, None),
             Reset("static membership or replacement")
         );
         assert_eq!(
-            cache.source.change((2, 49, 0), Some(false), last),
+            cache.source.change((2, 49, 0), Some(false), last, None),
             Reset("lamp switch")
         );
         let mut day = last.unwrap();
         day.sky_luma *= 3.;
         assert_eq!(
-            cache.source.change((2, 49, 0), Some(false), Some(day)),
+            cache.source.change((2, 49, 0), Some(false), Some(day), None),
             Reset("sky change or underground transition")
         );
         assert_eq!(
-            cache.source.change((2, 49, 1), Some(false), Some(day)),
+            cache.source.change((2, 49, 1), Some(false), Some(day), None),
             CheckMotion
         );
     }

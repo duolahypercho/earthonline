@@ -400,10 +400,31 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
 
 // ---- pipelines and buffers ----
 
+pub(crate) type EditorSources = Option<Arc<[crate::sky::GpuLight]>>;
+
+/// Only city lamps enabled on secondary rays can contribute to these caches.
+pub(crate) fn editor_sources(look: &crate::look::LookGpu, regional: bool) -> EditorSources {
+    if !regional && look.options.rt_local_lights { look.sky.editor_sources() } else { None }
+}
+
+/// Each cache remembers its last update independently. A skipped update must
+/// not consume another cache's edit. Ignore revisions, traffic and DI samples.
+#[derive(Default)]
+pub(crate) struct EditorHistory(EditorSources);
+
+impl EditorHistory {
+    pub(crate) fn change(&mut self, next: EditorSources) -> bool {
+        if let (Some(a), Some(b)) = (&self.0, &next) && Arc::ptr_eq(a, b) { return false; }
+        let changed = self.0 != next;
+        self.0 = next;
+        changed
+    }
+}
+
 #[derive(Default)]
 struct World {
     owner: Option<u64>,
-    editor: Option<Arc<[crate::sky::GpuLight]>>,
+    editor: EditorHistory,
     editor_cleared: bool,
     editor_resets: u64,
     last_editor_reset: Option<WorldFrame>,
@@ -442,14 +463,8 @@ impl CellReads {
 }
 
 impl World {
-    // The scene generation deliberately ignores lights and moving actors.
-    // Compare only the enabled editor sources, never the editor revision,
-    // signal phase, moving headlights or DI's current sample.
-    fn change_editor(&mut self, next: Option<Arc<[crate::sky::GpuLight]>>) -> bool {
-        if let (Some(a), Some(b)) = (&self.editor, &next) && Arc::ptr_eq(a, b) { return false; }
-        let changed = self.editor != next;
-        self.editor = next;
-        if !changed || self.current.generation == 0 || self.editor_cleared { return false; }
+    fn change_editor(&mut self, next: EditorSources) -> bool {
+        if !self.editor.change(next) || self.current.generation == 0 || self.editor_cleared { return false; }
         self.editor_cleared = true;
         self.written = false;
         self.reads = [None; 2];
@@ -625,7 +640,7 @@ impl Cells {
         enc.clear_buffer(&self.cells, 0, None);
     }
 
-    pub(crate) fn editor_sources(&self, enc: &mut wgpu::CommandEncoder, next: Option<Arc<[crate::sky::GpuLight]>>) {
+    pub(crate) fn editor_sources(&self, enc: &mut wgpu::CommandEncoder, next: EditorSources) {
         if self.world.lock().unwrap().change_editor(next) {
             self.begun.store(false, Ordering::Relaxed);
             self.clear_answers(enc);

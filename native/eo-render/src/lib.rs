@@ -6671,11 +6671,13 @@ impl Renderer {
             // The hero bounce can read hit cells before GI begins. Revoke
             // obsolete light here for all consumers. Split DI owns primary
             // direct lighting independently of local light on secondary hits.
-            if let Some(cells) = self.rt_gi.as_ref().and_then(|gi| gi.hit_cells()) {
-                let lights = if self.planet.is_none() && self.look.options.rt_local_lights {
-                    self.look.sky.editor_sources()
-                } else { None };
-                cells.editor_sources(enc, lights);
+            let cells = self.rt_gi.as_ref().and_then(|gi| gi.hit_cells());
+            let native_field = self.radiance_cache.as_ref().is_some_and(|rc| rc.lumen_radiance_cache_active());
+            let editor = if cells.is_some() || native_field {
+                rt_gi::lumen::hit_cache::editor_sources(&self.look, self.planet.is_some())
+            } else { None };
+            if let Some(cells) = cells {
+                cells.editor_sources(enc, editor.clone());
             }
             // (`--radiance-cache`) update the 3-cascade toroidal DDGI radiance cache before
             // `rt_gi`, `rt_reflect`, and `rt_composite` sample it this frame.
@@ -6697,7 +6699,7 @@ impl Renderer {
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_RADIANCE, "radiance cache (left out)");
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_REVALIDATE, "radiance cache check (left out)");
                 } else {
-                    rc.encode_observed_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx, probe_ts);
+                    rc.encode_observed_with_look(&self.queue, enc, eye, scene, &self.look, ug.below_street, frame_idx, editor, probe_ts);
                 }
                 if let Some(w) = water {
                     // (`--one-light-cache`) probes that have not filled since a stop are not read
