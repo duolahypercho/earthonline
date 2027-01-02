@@ -807,6 +807,45 @@ class EditorLampReceipts(unittest.TestCase):
                 source_slot=10 if on else None, receivers=rows)
             frame["restir_receivers"]["fog"] = dict(owner="atmosphere", active=True, fallback_reason=None)
 
+    def test_live_draw_and_groom_must_belong_to_the_actual_staged_person(self):
+        target = dict(position=[1,2,3], asset="person/10-actor", phase=.25, live_pose=True)
+        capability = dict(model=10, strand_groom=True, live_pose=True)
+        draw = dict(model=10, agent_index=17, slot=0, pose_slot=1, mesh_slice=[12,48,0,17],
+                    position_scale=[1,2,3,1], head_distance_m=2, scheduled_strands=77, joints=55,
+                    complete_pose=True, pose_status="complete", reduced_live_mesh=False,
+                    head_in_frustum=True, body_in_frustum=True, encoded=dict(morph_skin=True,
+                    skin_cloth_indices=45, measured_scalp=True))
+        receipt = dict(state="live", model=10, agent_index=17, reason=None, feed=77,
+                       position=[1,2,3], phase=.25, strand_renderer=True, draw=draw)
+
+        def resolve(**patch):
+            return check.lamp_actor(dict(target_pose=dict(receipt, **patch)), target, capability)
+
+        accepted = resolve()
+        self.assertTrue(accepted["hero_skin"] and accepted["strands"])
+        for patch in [dict(phase=.5), dict(agent_index=18), dict(position=[1,2,4]),
+                      dict(model=9), dict(draw=dict(draw, mesh_slice=[12,48,0,18])),
+                      dict(draw=dict(draw, position_scale=[1,2,4,1]))]:
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                resolve(**patch)
+        with self.assertRaises(ValueError):
+            check.lamp_actor(dict(target_pose=receipt), None, capability)
+        for patch in [dict(reduced_live_mesh=True), dict(scheduled_strands=0),
+                      dict(encoded=dict(draw["encoded"], measured_scalp=False))]:
+            self.assertFalse(resolve(draw=dict(draw, **patch))["strands"])
+        stages = [dict(positive=2, blocked=0, outside=0, admitted=2),
+                  dict(positive=0, blocked=1, outside=0, admitted=0)]
+        frames = [dict(step=i, same_pose=True, actor=accepted, lamp=dict(position=[0,4,i], candela=1),
+                       stages=dict(receivers={lane: sample for lane in check.LAMP_RECEIVERS}))
+                  for i, sample in enumerate(stages)]
+        result = check.lamp_comparison(frames)
+        self.assertTrue(result["hero_skin"]["positive_and_blocked"])
+        self.assertTrue(result["strands"]["positive_and_blocked"])
+        self.assertFalse(result["people"]["positive_and_blocked"])
+        frames[1]["actor"] = resolve(draw=dict(draw, head_in_frustum=False))
+        self.assertFalse(check.lamp_comparison(frames)["strands"]["positive_and_blocked"])
+        self.assertFalse(check.lamp_comparison(frames)["hero_skin"]["positive_and_blocked"])
+
     def test_blocked_and_positive_are_per_receiver_with_no_promotion_of_missing_strands(self):
         replace(self.path, self.stage_record)
         rows = check.verify_lamp_series(self.root)["comparison"]

@@ -1335,6 +1335,52 @@ def lamp_stages(row, lamp, person):
     return record
 
 
+def lamp_actor(row, person, capability):
+    """Match the requested placement to the actor claimed in this native submission."""
+    target = row.get("target_pose")
+    if not person or not person.get("live_pose"):
+        require(target is None, "Unexpected or retired live actor")
+        return dict(state="ordinary" if person else "restored", hero_skin=False, strands=False)
+    require(isinstance(target, dict) and isinstance(capability, dict)
+            and count(capability.get("model")) and type(capability.get("live_pose")) is bool
+            and type(capability.get("strand_groom")) is bool, "Missing live actor evidence")
+    model = capability["model"]
+    require(person["asset"].startswith(f"person/{model}-"), "Stale actor asset registration")
+    if target.get("state") == "ordinary":
+        require(target.get("reason") and target.get("draw") is None, "Inconsistent fallback actor")
+        return dict(state="ordinary", reason=target["reason"], hero_skin=False, strands=False)
+
+    def same_xyz(left, right):
+        return xyz(left) and xyz(right) and struct.pack("<3f", *left) == struct.pack("<3f", *right)
+
+    index, draw = target["agent_index"], target["draw"]
+    require(target["state"] == "live" and target["reason"] is None and capability["live_pose"]
+            and count(target["model"]) and target["model"] == model and count(index)
+            and count(target["feed"]) and target["feed"] > 0 and type(target["strand_renderer"]) is bool
+            and same_xyz(target["position"], person["position"]) and finite(target["phase"])
+            and struct.pack("<f", target["phase"]) == struct.pack("<f", person["phase"]),
+            "Live actor placement or phase mismatch")
+    if draw is None:
+        return dict(state="live", reason="no_portrait_draw", hero_skin=False, strands=False)
+    pos, mesh = draw["position_scale"], draw["mesh_slice"]
+    require(count(draw["model"]) and draw["model"] == model and count(draw["agent_index"])
+            and draw["agent_index"] == index and isinstance(mesh, list) and len(mesh) == 4
+            and all(map(count, mesh)) and mesh[1] and mesh[3] == index
+            and isinstance(pos, list) and len(pos) == 4 and same_xyz(pos[:3], person["position"])
+            and finite(pos[3]) and pos[3] == 1 and count(draw["slot"]) and count(draw["pose_slot"])
+            and count(draw["scheduled_strands"]), "Stale live pose, mesh or agent claim")
+    encoded = draw["encoded"]
+    skin = (draw["complete_pose"] is True and draw["joints"] == 55 and draw["body_in_frustum"] is True
+            and draw["head_in_frustum"] is True and encoded["morph_skin"] is True
+            and count(encoded["skin_cloth_indices"]) and encoded["skin_cloth_indices"] > 0)
+    strands = (skin and target["strand_renderer"] and capability["strand_groom"]
+               and draw["reduced_live_mesh"] is False and draw["scheduled_strands"] > 0
+               and encoded["measured_scalp"] is True)
+    return dict(state="live", hero_skin=skin, strands=strands, model=model, feed=target["feed"],
+                agent_index=index, slot=draw["slot"], scheduled_strands=draw["scheduled_strands"],
+                pose_status=draw["pose_status"], head_distance_m=draw["head_distance_m"])
+
+
 def lamp_comparison(frames):
     """A changed actor, mixed gates or missing sample cannot prove the wall control."""
     groups = {}
@@ -1346,7 +1392,15 @@ def lamp_comparison(frames):
     for lane in LAMP_RECEIVERS:
         response = []
         for point, rows in groups.items():
-            hits = [r["stages"].get("receivers", {}).get(lane) for r in rows]
+            def observed(r):
+                actor = r["actor"]
+                if lane in ("hero_skin", "strands") and not actor[lane]:
+                    return None
+                if lane == "people" and actor["state"] != "ordinary":
+                    return None
+                return r["stages"].get("receivers", {}).get(lane)
+
+            hits = [observed(r) for r in rows]
             if all(h and h["positive"] and not h["outside"] and not h["blocked"] for h in hits):
                 state = "positive"
             elif all(h and h["blocked"] and not h["outside"] and not h["admitted"] for h in hits):
@@ -1439,12 +1493,14 @@ def verify_lamp_series(folder, against=None):
         captures.append(dict(step=i, action=action, frame=row["presented_frame"], serial=serial,
                              same_pose=same_pose, lamp=values.get(key), sampled_ranks=ranks,
                              same_surface_cells=cells,
+                             actor=lamp_actor(row, values.get(lamp_series.RECEIVER), run.get("asset_details")),
                              stages=lamp_stages(row, values.get(key), values.get(lamp_series.RECEIVER))))
     require(sorted(gaps) == run["gaps"], "Lamp evidence gaps differ")
     return dict(commit=commits[0], asset=asset, camera=camera, frames=captures, gaps=sorted(gaps),
                 comparison=lamp_comparison(captures),
                 scope="Raw DI can include other lamps. Receiver counts cover shader evaluations near the staged "
-                      "feet before blending. A winning pixel, mesh identity and physical door state remain unverified.")
+                      "feet before blending. A live claim and encoded draw establish an actor in this submission. "
+                      "A winning pixel, per-fragment mesh identity and physical door state remain unverified.")
 
 
 def main(argv=None):

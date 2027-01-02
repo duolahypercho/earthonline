@@ -38,6 +38,27 @@ class Plans(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 series.validate(p)
 
+    def test_live_pose_is_boolean_and_scoped_to_the_receiver(self):
+        for value in [1, None, "yes"]:
+            with self.assertRaises(ValueError):
+                series.validate(dict(plan(), live_pose=value))
+        p = dict(plan(), live_pose=True)
+        series.validate(p)
+        edits = list(series.patches(p, "person/b", "light.street"))
+        self.assertTrue(all(edit[series.RECEIVER]["live_pose"] for _, edit in edits[:-1]))
+        self.assertEqual(edits[-1][1], {series.RECEIVER: None})
+
+    def test_live_pose_search_uses_registered_grooms_across_catalog_pages(self):
+        def request(op, prefix, offset):
+            self.assertEqual((op, prefix), ("assets", "person/"))
+            key = f"person/{offset}-head"
+            return dict(presented_frame=offset+1, revision="a", presented_revision="a", total=2,
+                        assets=[key], next=None if offset else 1,
+                        details={key: dict(model=offset, live_pose=True, strand_groom=offset == 1)})
+        self.assertEqual(series.select_person(request, plan(), "a")[0], "person/0-head")
+        key, info, presented = series.select_person(request, dict(plan(), live_pose=True), "a")
+        self.assertEqual((key, info["model"], presented), ("person/1-head", 1, 2))
+
     def test_floor_and_resolved_heights_are_checked(self):
         with self.assertRaises(ValueError):
             series.validate(dict(plan(), relative_height=1))
@@ -188,6 +209,30 @@ class Series(unittest.TestCase):
             self.assertEqual(row["sha256"], light_receipts.digest((self.root / row["file"]).read_bytes()))
             self.assertEqual(row["change"], result["events"][i]["id"])
             self.assertEqual(row["light_samples"]["frame"], row["presented_frame"]+100)
+
+    def test_live_pose_records_ordinary_fallback_on_the_capture_frame(self):
+        editor = Editor()
+        original = editor.request
+        self.inputs["lamp_series"]["live_pose"] = True
+
+        def request(live, actor, op, args, timeout):
+            row = original(live, actor, op, args, timeout)
+            if op == "earth_assets":
+                row.update(assets=["person/7-a"], details={"person/7-a": dict(
+                    model=7, live_pose=True, strand_groom=True)})
+            if series.RECEIVER in editor.values:
+                if op == "earth_status":
+                    row["rendering"] = dict(placed_poses={series.RECEIVER: {"state": "live"}})
+                if op == "earth_frame":
+                    row["rendering"]["lamp_series"]["placed_poses"] = {
+                        series.RECEIVER: dict(state="ordinary", reason="not_selected_or_filtered")}
+            return row
+
+        editor.request = request
+        result = self.run_script(editor)
+        self.assertEqual(result["asset_details"]["model"], 7)
+        self.assertEqual(result["frames"][1]["target_pose"]["reason"], "not_selected_or_filtered")
+        self.assertNotIn("target_pose", result["frames"][-1])
 
     def test_explicit_person_history_off_and_second_move(self):
         editor = Editor(False)

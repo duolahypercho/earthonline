@@ -35,8 +35,8 @@ def person(key):
 
 def validate(plan):
     """Reject malformed or ineffective scripts before opening an editor."""
-    require(isinstance(plan, dict) and set(plan) - {"asset", "relative_height"} == {"id", "lamp", "steps"}
-            and type(plan.get("relative_height", False)) is bool
+    require(isinstance(plan, dict) and set(plan) - {"asset", "relative_height", "live_pose"} == {"id", "lamp", "steps"}
+            and type(plan.get("relative_height", False)) is bool and type(plan.get("live_pose", False)) is bool
             and isinstance(plan["id"], str) and re.fullmatch(r"[A-Za-z0-9_-]{1,48}", plan["id"])
             and ("asset" not in plan or person(plan["asset"])), "Invalid lamp id, person key or plan fields")
     lamp = plan["lamp"]
@@ -90,6 +90,8 @@ def patches(plan, asset, key):
             continue
         patch = {RECEIVER: dict(asset=asset, clip="walk", position=step["position"],
                                 yaw=step["yaw"], phase=step["phase"])}
+        if plan.get("live_pose"):
+            patch[RECEIVER]["live_pose"] = True
         if action == "move":
             lamp = dict(lamp, position=step["lamp_position"])
         if action == "off":
@@ -149,6 +151,12 @@ def read_frame(reply, edit, expected, initial, history, previous, grid, gaps):
     row.update(revision=rev, presented_revision=reply["presented_revision"], presented_frame=frame,
                values=shot["values"], camera=camera, player=player, viewport=SIZE,
                eye_offset_m=[a-b for a, b in zip(camera["eye_m"], player["feet"])])
+    if RECEIVER in expected and expected[RECEIVER].get("live_pose"):
+        poses = shot.get("placed_poses")
+        require(isinstance(poses, dict) and RECEIVER in poses, "Missing staged live pose status")
+        row["target_pose"] = poses[RECEIVER]
+    else:
+        require(RECEIVER not in shot.get("placed_poses", {}), "Stale live pose after removal")
     return row, observed
 
 
@@ -174,6 +182,32 @@ def lamp_support(row, plan, index, gaps):
     if active and len(hits) != 1:
         gaps.add(f"{index:02d}-{row['action']}_ambiguous_source" if hits else
                  f"{index:02d}-{row['action']}_source_not_sampled")
+
+
+def select_person(request, plan, revision):
+    """Use the registered model ID and its actual rig and groom capabilities."""
+    prefix = plan.get("asset", "person/")
+    offset = 0
+    choices = {}
+    while True:
+        page = request("assets", prefix=prefix, offset=offset)
+        editor_proof.presented(page, revision)
+        for key in page["assets"]:
+            if person(key):
+                choices[key] = page.get("details", {}).get(key, {})
+        after = page.get("next")
+        if "asset" in plan or not plan.get("live_pose") or after is None:
+            break
+        require(type(after) is int and offset < after <= page["total"], "Invalid person page")
+        offset = after
+    require(choices and ("asset" not in plan or plan["asset"] in choices), "Requested person unavailable")
+
+    def priority(key):
+        info = choices[key] if plan.get("live_pose") else {}
+        return info.get("live_pose") is not True, info.get("strand_groom") is not True, key
+
+    key = plan.get("asset", min(choices, key=priority))
+    return key, choices[key], page["presented_frame"]
 
 
 def inspect(live, report):
@@ -204,14 +238,10 @@ def inspect(live, report):
     floor = initial["player"]["feet"][1]
     plan = resolve_height(plan, floor)
     rev = initial["revision"]
-    catalog = request("assets", prefix=plan.get("asset", "person/"))
-    editor_proof.presented(catalog, rev)
-    people = sorted(k for k in catalog["assets"] if person(k))
-    require(people and plan.get("asset", people[0]) in people, "Requested person unavailable")
-    asset = plan.get("asset", people[0])
+    asset, asset_details, frame = select_person(request, plan, rev)
     expected = scope(initial)
     require({RECEIVER, key}.isdisjoint(expected), "Staging fields in use")
-    previous, frame = None, catalog["presented_frame"]
+    previous = None
     rows, trace, gaps = [], [], set()
     try:
         for i, (action, patch) in enumerate(patches(plan, asset, key)):
@@ -230,6 +260,15 @@ def inspect(live, report):
                 else:
                     expected[field] = value
             trace.append({k: edit[k] for k in ("actor", "change", "revision", "applied", "presented_frame")})
+            if plan.get("live_pose") and RECEIVER in expected:
+                # The simulation feed is asynchronous. Use status presentations,
+                # never repeat a capture to conceal a failed or absent claim.
+                for _ in range(12):
+                    ready = status()
+                    editor_proof.presented(ready, rev)
+                    target = ready["rendering"]["placed_poses"].get(RECEIVER)
+                    if target and target.get("reason") != "waiting_for_pose":
+                        break
             reply = request("frame", revision=rev, native_frame=True)
             row, previous = read_frame(reply, edit, expected, initial, history, previous, grid, gaps)
             frame = row["presented_frame"]
@@ -252,7 +291,7 @@ def inspect(live, report):
     editor_proof.presented(journal, rev)
     events = editor_proof.check_events(trace, journal)
     release.save_json(report / "lamp-series.json", dict(
-        actor=actor, lamp=key, receiver=RECEIVER, asset=asset, history=history,
+        actor=actor, lamp=key, receiver=RECEIVER, asset=asset, asset_details=asset_details, history=history,
         floor_y_m=floor, resolved_plan=plan, frames=rows, edits=trace, events=events, gaps=sorted(gaps),
         scope="Ranks match sampled point lights by f32 position and range. The list lacks persistent emitter "
               "IDs. Unsampled cells, intervening submissions and receiver mesh identity remain unverified."))
