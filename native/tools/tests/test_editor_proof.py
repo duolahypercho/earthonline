@@ -321,6 +321,11 @@ class EditorProofTests(unittest.TestCase):
         off = [dict(controls[0], value="Off")] + controls[1:] + [dict(source, value="0")]
         hidden = controls + [dict(label="Entries hidden", value="--no-devlogs-hud")]
         self.assertEqual(verify(off, ["--no-devlogs"], False)["state"], "disabled")
+        filtered = ["--devlogs-filter", "ui"]
+        self.assertEqual(verify(rows, ["--no-devlogs"] + filtered)["state"], "matched")
+        self.assertEqual(verify(off, filtered + ["--no-devlogs"], False)["state"], "disabled")
+        with self.assertRaises(ValueError):
+            verify(off, filtered, False)
         self.assertEqual(verify(hidden, ["--devlogs", "--no-devlogs-hud"])["state"], "hidden")
         for bad in (off, hidden, controls + [dict(source, value="0")],
                     controls + [dict(source, value="998"), event]):

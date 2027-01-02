@@ -145,8 +145,8 @@ def log_receipt(panel, args, request):
     check_panel(panel, "Logs")
     rows = panel["rows"]
     enabled = rows[0]["value"] == "On"
-    override = next((s for s in reversed(args) if s in ("--devlogs", "--no-devlogs")), None)
-    if override and enabled != (override == "--devlogs"):
+    override = next((s for s in reversed(args) if s in ("--devlogs", "--no-devlogs", "--devlogs-filter")), None)
+    if override and enabled != (override != "--no-devlogs"):
         raise ValueError("Logging does not match the launch request")
     visible = next((s for s in reversed(args) if s in ("--devlogs-hud", "--no-devlogs-hud")), None)
     if (rows[4]["label"] == "Entries hidden") != (visible == "--no-devlogs-hud"):
