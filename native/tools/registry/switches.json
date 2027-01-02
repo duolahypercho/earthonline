@@ -33803,7 +33803,8 @@
     "native/eo-app/src/models.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/play/live.rs"
+    "native/eo-app/src/play/live.rs",
+    "native/eo-app/src/window_screen.rs"
    ],
    "read": true,
    "read_by": "direct",
