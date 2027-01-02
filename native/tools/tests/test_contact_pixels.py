@@ -1,0 +1,201 @@
+"""Integration tests for the contact contrast in the existing native Lumen reader."""
+from contextlib import redirect_stdout
+from copy import deepcopy
+import io
+from pathlib import Path
+import tempfile
+import unittest
+
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
+if __package__:
+    from .test_light_receipts import clip_fixture, save
+    from .test_lumen_receipts import adaptive_clip, observation, mutate
+else:
+    from test_light_receipts import clip_fixture, save
+    from test_lumen_receipts import adaptive_clip, observation, mutate
+from earth_perf import lumen_receipts as lumen
+
+
+def fixture(root, enabled):
+    clip_fixture(root)
+    meta = lumen.read(root / "inputs.json")
+    meta["args"].extend(["--devlogs", "--light-samples", "--scene-light-capture", "--light-field",
+                         "--probe-spatial-filter", "--no-room-contact-shade",
+                         "--gi-contact" if enabled else "--no-gi-contact"])
+    save(root / "inputs.json", dict(meta, lumen_clip_evidence=True))
+    doc = lumen.read(root / "road.json")
+    doc["build"].update(commit="a"*40, exe_sha256="e"*64)
+    args = meta["args"].copy()
+    args[1] = str(root / "capture/clip.json")
+    size = [12, 8]
+    doc.update(width=size[0], height=size[1],
+               command_line=["app", "--measured-defaults", *args, "--out", str(root)])
+    for i, row in enumerate(doc["frames"]):
+        tick = row["sim_frame"]
+        item = adaptive_clip()
+        sample = item["lumen_evidence"]
+        sample.update(gi_trace=31+tick, shot_frame=tick)
+        sample["draw_submissions"]["shot_frame"] = tick
+        status = dict(active=enabled, compiled=enabled, requested=enabled, submitted_frames=27+tick if enabled else 0,
+                      reason=None if enabled else "not requested")
+        item["lumen"]["gi_contact"] = status
+        item["lumen"]["probe_sampling"] = dict(gi_frame=35+tick, adaptive=dict(requested=False, active=False),
+                                                  filter=dict(active=True), filter_mode=1)
+        if enabled:
+            c = observation()["counters"]["gi_contact"]
+            location = [6, 2] if i != 2 else [0, 0]
+            corner = dict(c["bent_sample"], pixel=location, blocker_normals=[[1, 0, 0], [0, 0, 1]],
+                          before_luma=5., after_luma=4.)
+            c["corners"] = dict(schema="eo-gi-contact-corners/1", corrected=1, bent=1, already_covered=1,
+                                bent_and_darkened=1, sample=corner)
+            sample["surface_cache"]["counters"]["gi_contact"] = c
+        stamp = dict(gi_frame=35+tick, gi_trace=31+tick, scene_frame=81+tick, active=enabled,
+                     light_field=True, room_shade_made=False, submitted_frames=status["submitted_frames"])
+        route = dict(status="recorded", active=size, contact=stamp, frame=2+tick)
+        # The only fixed probe lands at [2, 4]. The actual corner is elsewhere.
+        layers = {}
+        for key in ("raster", "normal", "environment", "gi_irradiance", "gi_depth", "display", "composite"):
+            half = key.startswith("gi_")
+            patch = dict(pixel=[1, 2] if half else [2, 4], rgba=[1., .5, .2, .9])
+            if key == "display":
+                patch["rgba"] = [((60/255+.055)/1.055)**2.4]*3 + [1.]
+            layers[key] = dict(size=[6, 4] if half else size, format="Rgba8Unorm", patches=[patch])
+        row.update(lumen_evidence=sample, lumen=item["lumen"], lumen_denoiser={},
+                   light_samples=dict(uv=[[2/12, .5]], layers=layers, frame=81+tick, gi_route=route))
+        image = Image.new("RGBA", tuple(size), (60, 60, 60, 255))
+        if enabled:
+            image.putpixel(tuple(location), [(10, 20, 30, 255), (60, 60, 60, 255), (80, 80, 80, 255)][i])
+        image.save(root / row["file"])
+    save(root / "road.json", doc)
+    return doc
+
+
+@unittest.skipIf(Image is None, "Contact PNG inspection requires Pillow")
+class ContactPixels(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.on, self.off = [Path(tmp.name) / name for name in ("on", "off")]
+        self.doc = fixture(self.on, True)
+        self.control = fixture(self.off, False)
+
+    def compare(self):
+        return lumen.verify(self.on, self.off)["comparison"][0]["contact_pixels"]
+
+    def test_exact_png_coordinates_in_both_cli_orders_with_dark_same_and_light_results(self):
+        report = self.compare()
+        self.assertEqual(report, lumen.verify(self.off, self.on)["comparison"][0]["contact_pixels"])
+        self.assertEqual(report["state"], "observed")
+        self.assertEqual([report[k] for k in ("sampled", "darker", "unchanged", "lighter")], [3, 1, 1, 1])
+        first, same, edge = report["samples"]
+        self.assertEqual(first["pixel"], [6, 2])
+        self.assertEqual(first["enabled"]["rgb8"], (10, 20, 30))
+        self.assertAlmostEqual(first["delta_luma8"], 10*.2126 + 20*.7152 + 30*.0722 - 60)
+        self.assertAlmostEqual(first["delta_local_contrast8"], -first["delta_luma8"])
+        self.assertEqual(same["delta_local_contrast8"], 0)
+        self.assertEqual(edge["enabled"]["neighbors"], 3)
+        self.assertAlmostEqual(edge["bend_deg"], 36.8698976458)
+
+    def test_stale_clocks_misaligned_and_missing_observations_never_receive_credit(self):
+        for path, value in (("light_samples.gi_route.contact.gi_trace", 30),
+                            ("light_samples.gi_route.contact.gi_frame", 34),
+                            ("light_samples.gi_route.contact.scene_frame", 80),
+                            ("light_samples.gi_route.contact.submitted_frames", 26),
+                            ("light_samples.gi_route.contact.active", False),
+                            ("light_samples.gi_route.frame", 22),
+                            ("lumen.gi_contact.requested", False),
+                            ("lumen_evidence.surface_cache.counters.gi_contact.corners.sample.pixel", [5, 2]),
+                            ("lumen_evidence.surface_cache.counters.gi_contact.corners.sample.pixel", [12, 2])):
+            changed = deepcopy(self.doc)
+            mutate(changed["frames"][0], path, value)
+            save(self.on / "road.json", changed)
+            with self.subTest(path=path, value=value), self.assertRaises(ValueError):
+                self.compare()
+
+    def test_substituted_native_png_or_stalled_contact_event_is_rejected(self):
+        path = self.off / self.control["frames"][0]["file"]
+        data = path.read_bytes()
+        with Image.open(path) as image:
+            image.putpixel((2, 4), (59, 60, 60, 255))
+            image.save(path)
+        with self.assertRaisesRegex(ValueError, "display taps disagree"):
+            self.compare()
+        path.write_bytes(data)
+        frame = self.doc["frames"][1]
+        frame["lumen"]["gi_contact"]["submitted_frames"] = 27
+        frame["light_samples"]["gi_route"]["contact"]["submitted_frames"] = 27
+        save(self.on / "road.json", self.doc)
+        with self.assertRaisesRegex(ValueError, "Stale contact submission clock"):
+            self.compare()
+
+    def test_hdr_display_taps_match_the_sdr_preview_while_preserving_the_observed_pixels(self):
+        # A neutral 1.0 HDR tap rolls to 0.875 linear and 240 in the PNG.
+        for root, doc in ((self.on, self.doc), (self.off, self.control)):
+            for frame in doc["frames"]:
+                target = frame["light_samples"]["layers"]["display"]
+                target.update(format="Rgba16Float")
+                target["patches"][0]["rgba"] = [1.]*4
+                path = root / frame["file"]
+                with Image.open(path) as image:
+                    image.putpixel((2, 4), (240, 240, 240, 255))
+                    image.save(path)
+            save(root / "road.json", doc)
+        report = self.compare()
+        self.assertEqual(report["samples"][0]["enabled"]["rgb8"], (10, 20, 30))
+
+    def test_disabled_control_cannot_reuse_a_positive_correction_or_different_binary(self):
+        for key in ("receipt", "build", "prefix", "extra", "environment"):
+            changed = deepcopy(self.control)
+            if key == "receipt":
+                changed["frames"][0]["lumen_evidence"] = self.doc["frames"][0]["lumen_evidence"]
+            elif key == "build":
+                changed["build"]["exe_sha256"] = "1"*64
+            elif key == "prefix":
+                changed["command_line"].insert(1, "--extra-default")
+            elif key == "environment":
+                changed["rail_time_s"] = 12
+            else:
+                changed["command_line"].insert(-2, "--smooth-time")
+            save(self.off / "road.json", changed)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.compare()
+
+    def test_require_contact_does_not_promote_unstamped_pairs(self):
+        args = [str(self.on), "--against", str(self.off), "--require", "P-L15"]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(lumen.main(args), 0)
+            del self.control["frames"][0]["light_samples"]["gi_route"]["contact"]
+            save(self.off / "road.json", self.control)
+            self.assertEqual(lumen.main(args), 1)
+
+    def test_missing_archive_stamp_or_conflicting_room_factor_stays_partial(self):
+        for key in ("archive", "room", "field", "size", "filter", "fallback", "corner"):
+            changed = deepcopy(self.doc)
+            for row in changed["frames"]:
+                route = row["light_samples"]["gi_route"]
+                if key == "archive":
+                    del route["contact"]
+                elif key == "room":
+                    route["contact"]["room_shade_made"] = True
+                elif key == "field":
+                    route["contact"]["light_field"] = False
+                elif key == "size":
+                    route["active"] = [4, 4]
+                elif key == "filter":
+                    row["lumen"]["probe_sampling"]["filter"]["active"] = False
+                elif key == "fallback":
+                    row["lumen"]["gi_contact"].update(active=False, submitted_frames=0, reason="no GI")
+                    route["contact"].update(active=False, submitted_frames=0)
+                    del row["lumen_evidence"]["surface_cache"]["counters"]["gi_contact"]
+                else:
+                    row["lumen_evidence"]["surface_cache"]["counters"]["gi_contact"]["corners"].update(
+                        bent_and_darkened=0, sample=None)
+            save(self.on / "road.json", changed)
+            with self.subTest(key=key):
+                report = self.compare()
+                self.assertEqual(report["state"], "partial")
+                self.assertFalse(report["samples"])
+                self.assertIn("no_matched_corner", report["gaps"])

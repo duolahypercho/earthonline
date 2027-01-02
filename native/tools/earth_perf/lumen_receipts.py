@@ -2,6 +2,7 @@
 
 From native: python3 -m tools.earth_perf.lumen_receipts REPORT [--require P-L15]
 REPORT is a directory or one of its NAME.json / NAME.lumen.json receipts.
+For paired contact pixels use CONTACT_CLIPS --against DISABLED_CLIPS.
 For fixed native path captures use REF --against CONTROL --require P-L21.
 Add --earlier LOW MID to compare three increasing reference accumulations.
 For matched surface registration use CARDS --against DIRECT --require P-L08.
@@ -879,11 +880,17 @@ def check_grid(uv, grid):
             for pair, expected in zip(uv, grid)), "Incorrect clip lighting coordinates")
 
 
-def clip_series(folder, spec, commit, vsm, flags, grid=None):
+def clip_series(folder, spec, commit, vsm, flags, grid=None, *, contact_identity=None):
     from .light_receipts import clip_frame, clip_sequence, flag
     from . import reflection_receipts, radiosity_receipts
     doc = read(folder / (spec["name"] + ".json"))
     step = clip_sequence(spec, doc, commit, vsm)
+    if contact_identity is not None:
+        from . import contact_pixels, sun_reuse
+        sun_reuse.clip_command(folder, doc, commit, contact_identity)
+        context = {k: doc.get(k) for k in ("look_debug", "sky_state_input", "weather", "rail_time_s", "sun_clock")}
+        environments = contact_identity.setdefault("environments", {})
+        check(context == environments.setdefault(spec["name"], context), "Unmatched contact environment")
     for name, requested in flags.items():
         if name not in radiosity_receipts.SETTINGS:
             check(flag(doc["command_line"], name) is requested, "Clip switch differs from the recorded request")
@@ -892,7 +899,7 @@ def clip_series(folder, spec, commit, vsm, flags, grid=None):
     for n, row in enumerate(doc["frames"]):
         tick = n * step
         view = clip_frame(folder, spec, doc, row, n, tick)
-        view.pop("sha256")
+        sha = view.pop("sha256")
         view.update(size=[doc["width"], doc["height"]], time=doc["world_time_s"], day=doc["day_of_year"])
         sample = row["light_samples"]
         check_grid(sample["uv"], grid)
@@ -901,8 +908,12 @@ def clip_series(folder, spec, commit, vsm, flags, grid=None):
         previous = serial
         out = clip_observation(row, previous=series[-1] if series else None,
                                adaptive_requested=flags.get("lumen-adaptive-probes"))
-        taps = clip_taps(sample) if out["state"] == "recorded" else []
-        out.update(name=spec["name"] + "/" + str(n), view=view, uv=sample["uv"], taps=taps, scene_frame=serial)
+        out.update(name=spec["name"] + "/" + str(n), view=view, uv=sample["uv"], scene_frame=serial)
+        if contact_identity is not None:
+            contact_pixels.attach(out, row, flags["gi-contact"], sha)
+        skip = (contact_identity is not None
+                and out["contact_display"]["gap"] == "unaligned_or_missing_gi")
+        out["taps"] = clip_taps(sample) if out["state"] == "recorded" and not skip else []
         reflection_receipts.attach(out, row, flags.get("lumen-reflections"))
         radiosity_receipts.attach(out, row, flags.get(radiosity_receipts.KEY))
         radiosity_receipts.verify_controls(out, flags)
@@ -933,21 +944,34 @@ def clip_report(folder, against):
 
     specs, commit, vsm, flags, common = plan(folder)
     comparisons = []
+    contact_identity = None
     if against is not None:
         other, base, ref_vsm, control, ref_common = plan(against)
         check((other, base, ref_vsm, ref_common) == (specs, commit, vsm, common), "Unmatched clip inputs")
         changes = [k for k in flags if flags[k] != control.get(k)]
         check(set(control) == set(flags) and len(changes) == 1, "Change one explicit lighting switch")
+        if changes == ["gi-contact"]:
+            from . import contact_pixels
+            enabled = flags["gi-contact"]
+            on, off = (folder, against) if enabled else (against, folder)
+            contact_pixels.inputs(on, off)
+            contact_identity = {}
     observations = []
     scrolling = {}
     grid = common[2]
     for spec in specs:
-        series = clip_series(folder, spec, commit, vsm, flags, grid)
+        series = clip_series(folder, spec, commit, vsm, flags, grid, contact_identity=contact_identity)
         observations.extend(series)
         scrolling[spec["name"]] = radiance_scroll(series)
         if against is not None:
-            reference = clip_series(against, spec, commit, vsm, control, grid)
-            result = temporal_comparison(series, reference)
+            reference = clip_series(against, spec, commit, vsm, control, grid, contact_identity=contact_identity)
+            if contact_identity is not None and any(not s["taps"] for s in series + reference):
+                result = dict(scope="Missing matched GI taps", gi=None)
+            else:
+                result = temporal_comparison(series, reference)
+            if contact_identity is not None:
+                current, disabled = (series, reference) if enabled else (reference, series)
+                result["contact_pixels"] = contact_pixels.compare(on, off, current, disabled)
             result["reference_scrolls"] = radiance_scroll(reference)
             result["reflection_filter"] = reflection_receipts.compare(series, reference, changes[0])
             if changes[0] in radiosity_receipts.CONTROLS:
@@ -1156,6 +1180,10 @@ def main(argv=None):
             pose["measured"] = [k for k, v in pose["tasks"].items() if v["state"] == "measured"]
         print(json.dumps(report, indent=2, allow_nan=False))
         required = set(args.require)
+        if "P-L15" in required and report.get("mode") == "clip":
+            if any(row["switch"] == "gi-contact" and row["contact_pixels"]["state"] != "observed"
+                   for row in report["comparison"]):
+                return 1
         if "P-L08" in required:
             classes = report.get("surface_classes", {})
             if classes.get("paired") is not True or classes.get("state") != "measured":

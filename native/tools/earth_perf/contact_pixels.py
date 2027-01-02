@@ -1,0 +1,204 @@
+"""Read matched native clip display pixels selected by the current GI corner evidence.
+
+The renderer already emits the pre-filter correction at its full-resolution
+pixel. A saved PNG has every final pixel, including ones the fixed light
+probes miss. The disabled control has no correction selector of its own.
+"""
+from collections import Counter
+from io import BytesIO
+import math
+from statistics import fmean
+
+from . import sun_reuse
+from .light_receipts import count, digest, flag, require
+from .radiosity_receipts import luma
+
+
+def inputs(on, off):
+    """Freeze the entire request, including settings, before joining either side."""
+    def plan(root, enabled):
+        specs, vsm, (build, args, settings) = sun_reuse.clip_plan(root)
+        switches = ("--gi-contact", "--no-gi-contact")
+        require(sum(args.count(x) for x in switches) == 1 and flag(args, "gi-contact") is enabled,
+                "Expected one explicit GI contact control")
+        require(not any(spec.get("hud") for spec in specs), "HUD overlay can replace the sampled pixels")
+        return specs, vsm, build, [x for x in args if x not in switches], settings
+
+    require(plan(on, True) == plan(off, False), "Another input changed with GI contact")
+
+
+def attach(out, row, requested, sha):
+    """Retain the checked image identity and distinguish missing instrumentation from off."""
+    status = row["lumen"].get("gi_contact")
+    samples = row["light_samples"]
+    route = samples.get("gi_route") or {}
+    stamp = route.get("contact")
+    decision = out["tasks"]["P-L15"]["counters"]
+    proof = out["contact_display"] = dict(sha256=sha, status=status, stamp=stamp, gap=None)
+    if status is None:
+        proof["gap"] = "missing_contact_status"
+        return
+    active = status["active"]
+    submitted = status["submitted_frames"]
+    require(status["requested"] is requested and type(active) is bool
+            and (submitted is None or count(submitted))
+            and (active or decision is None), "Disabled or mismatched GI contact counters")
+    if active:
+        require(requested and status["compiled"] is True and status["reason"] is None
+                and submitted, "Invalid GI contact ownership")
+    elif requested:
+        require(isinstance(status["reason"], str) and status["reason"].strip(),
+                "Missing contact fallback reason")
+        proof["gap"] = status["reason"]
+        return
+    else:
+        require(status["compiled"] is False and status["reason"] == "not requested"
+                and not submitted, "Invalid disabled GI contact control")
+    if out["state"] != "recorded":
+        proof["gap"] = out["state"]
+        return
+    if route.get("status") != "recorded" or stamp is None:
+        proof["gap"] = "missing_contact_stamp" if route.get("status") == "recorded" else "unaligned_or_missing_gi"
+        return
+    probes = out["probes"]
+    require(all(count(stamp[k]) for k in ("scene_frame", "gi_trace", "gi_frame", "submitted_frames"))
+            and stamp["scene_frame"] == out["scene_frame"] > 0
+            and stamp["gi_trace"] == out["gi_trace"] > 0
+            and stamp["gi_frame"] == probes["gi_frame"] >= stamp["gi_trace"]
+            and stamp["submitted_frames"] == submitted <= stamp["gi_trace"]
+            and stamp["active"] is active and type(stamp["room_shade_made"]) is bool
+            and type(stamp["light_field"]) is bool and count(route["frame"]),
+            "Stale GI trace, frame or contact decision")
+    proof["history_frame"] = route["frame"]
+    if stamp["room_shade_made"]:
+        proof["gap"] = "separate_room_factor"
+    elif not stamp["light_field"]:
+        proof["gap"] = "missing_light_field"
+    elif (out["owner"] != "screen probes" or probes["filter"]["active"] is not True
+          or out["submissions"]["screen_probes"] != "submitted"):
+        proof["gap"] = "missing_filtered_gather"
+    elif active and decision is None:
+        proof["gap"] = "missing_receiver_decisions"
+    size = out["view"]["size"]
+    layers = samples["layers"]
+    half = [max(1, d//2) for d in size]
+    if (route["active"] != size or any(layers.get(k, {}).get("size") != size
+                                       for k in ("raster", "normal", "composite", "display"))
+            or any(layers.get(k, {}).get("size") != half for k in ("gi_depth", "gi_irradiance"))):
+        proof["gap"] = "unaligned_output"
+    if proof["gap"] is None:
+        proof["format"] = layers["display"]["format"]
+        taps = layers["display"]["patches"]
+        require(len(taps) == len(samples["uv"]) > 0, "Missing display taps")
+        proof["display_checks"] = []
+        for i, tap in enumerate(taps):
+            point = tap["pixel"]
+            require(point == layers["normal"]["patches"][i]["pixel"]
+                    and len(point) == 2 and all(count(p) and p < limit for p, limit in zip(point, size))
+                    and len(tap["rgba"]) == 4, "Misaligned display tap")
+            proof["display_checks"].append((point, display_codes(tap["rgba"][:3], proof["format"])))
+
+
+def display_codes(rgb, fmt):
+    """Invert display tap linearization, including the native HDR preview shoulder."""
+    require(len(rgb) == 3 and all(type(c) in (float, int) and math.isfinite(c) for c in rgb),
+            "Invalid display tap")
+    if fmt == "Rgba16Float":
+        # display::preview maps the HDR color to an SDR PNG, reducing chroma
+        # only when the brightest channel would exceed the PNG gamut.
+        y = luma(rgb)
+        excess = max(0., y-.75)
+        mapped = min(y, .75) + excess / (1 + 4*excess)
+        gain = mapped/y if y > .75 else 1.
+        top = max(rgb)
+        chroma = (1-mapped)/(top-y) if top*gain > 1 else gain
+        rgb = [mapped+(c-y)*chroma for c in rgb]
+    else:
+        require(fmt in ("Rgba8Unorm", "Rgba8UnormSrgb", "Bgra8Unorm", "Bgra8UnormSrgb")
+                and all(0 <= c <= 1 for c in rgb), "Unsupported native display tap")
+    return [255*min(1., max(0., 12.92*c if c <= .0031308 else 1.055*c**(1/2.4)-.055)) for c in rgb]
+
+
+def display(root, entry, pixel):
+    """Use native RGBA8 output codes, independent of the source texture's HDR format."""
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise ValueError("Contact display pixels require Pillow to read the native PNGs") from exc
+
+    x, y = pixel
+    w, h = entry["view"]["size"]
+    data = (root / entry["view"]["file"]).read_bytes()
+    sha = digest(data)
+    require(sha == entry["contact_display"]["sha256"] and data[24:26] == b"\x08\x06",
+            "Changed clip PNG or wrong native pixel format")
+    with Image.open(BytesIO(data), formats=["PNG"]) as image:
+        require(image.size == (w, h) and image.mode == "RGBA", "Unmatched display extent")
+        for point, codes in entry["contact_display"]["display_checks"]:
+            rgb = image.getpixel(tuple(point))[:3]
+            # Half a PNG code is the quantization interval. Account for f32 rounding.
+            require(all(abs(a-b) <= .5001 for a, b in zip(rgb, codes)),
+                    "Native display taps disagree with the saved PNG")
+        rgb = image.getpixel((x, y))[:3]
+        neighbors = [luma(image.getpixel((i, j))[:3]) for j in range(max(y-1, 0), min(y+2, h))
+                     for i in range(max(x-1, 0), min(x+2, w)) if (i, j) != (x, y)]
+    return dict(sha256=sha, rgb8=rgb, luma8=luma(rgb), neighbors=len(neighbors),
+                local_contrast8=fmean(neighbors)-luma(rgb) if neighbors else None)
+
+
+def compare(on, off, series, reference):
+    """Use the enabled draw's exact packed location on both sides, in either CLI order."""
+    gaps, rows = Counter(), []
+    no_corner = 0
+    require(len(series) == len(reference) > 0, "Missing paired GI contact frames")
+    previous = None
+    for a, b in zip(series, reference):
+        require(a["view"] == b["view"] and a["frame"] == b["frame"] and a["uv"] == b["uv"]
+                and a["scene_frame"] == b["scene_frame"], "Unmatched GI contact views or clocks")
+        aa, bb = a["contact_display"], b["contact_display"]
+        if aa["gap"] or bb["gap"]:
+            gaps.update(set(filter(None, (aa["gap"], bb["gap"]))))
+            continue
+        require(a["gi_trace"] == b["gi_trace"] and aa["stamp"]["gi_frame"] == bb["stamp"]["gi_frame"]
+                and aa["history_frame"] == bb["history_frame"] and aa["format"] == bb["format"],
+                "Unmatched contact histories, trace clocks or display formats")
+        submitted = aa["stamp"]["submitted_frames"]
+        if previous is not None:
+            then, prior = previous
+            require(0 < submitted-prior <= a["gi_trace"]-then, "Stale contact submission clock")
+        previous = a["gi_trace"], submitted
+        corners = a["tasks"]["P-L15"]["counters"].get("corners")
+        if corners is None:
+            gaps["missing_corner_selection"] += 1
+            continue
+        sample = corners["sample"]
+        if sample is None:
+            no_corner += 1
+            continue
+        require(a["tasks"]["P-L15"]["state"] == "measured", "Unmeasured GI correction")
+        pixel = sample["pixel"]
+        require(all(p % 2 == 0 and p // 2 < max(1, lim // 2) for p, lim in zip(pixel, a["view"]["size"])),
+                "GI correction outside the traced half-rate footprint")
+        enabled, disabled = display(on, a, pixel), display(off, b, pixel)
+        difference = enabled["luma8"] - disabled["luma8"]
+        u, v = enabled["local_contrast8"], disabled["local_contrast8"]
+        n, bent = sample["normal"], sample["bent_normal"]
+        cosine = sum(x*y for x, y in zip(n, bent)) / (math.hypot(*n)*math.hypot(*bent))
+        rows.append(dict(sim_frame=a["frame"], scene_frame=a["scene_frame"], gi_trace=a["gi_trace"],
+                         file=a["view"]["file"], pixel=pixel, correction=sample,
+                         bend_deg=math.degrees(math.acos(max(-1., min(1., cosine)))),
+                         enabled=enabled, disabled=disabled, delta_luma8=difference,
+                         delta_local_contrast8=u-v if u is not None and v is not None else None))
+    if not rows:
+        gaps["no_matched_corner"] += 1
+    return dict(state="partial" if gaps else "observed", gaps=dict(gaps), frames=len(series),
+                no_selected_corner=no_corner, sampled=len(rows),
+                darker=sum(r["delta_luma8"] < 0 for r in rows),
+                lighter=sum(r["delta_luma8"] > 0 for r in rows),
+                unchanged=sum(r["delta_luma8"] == 0 for r in rows), samples=rows,
+                scope="Sampled two-wall corrections precede filtering. Display differences are enabled minus "
+                      "disabled at its full-resolution coordinate. Local contrast is adjacent mean minus "
+                      "center in PNG luma codes. For these samples, light-field GI excludes screen AO on "
+                      "the traced branch and "
+                      "neither arm made a room factor. History, compositing and post can mix other light. "
+                      "This does not identify the final surface, isolate irradiance or judge image quality.")
