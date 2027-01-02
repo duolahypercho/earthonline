@@ -287,6 +287,17 @@ impl Drawer {
         std::mem::take(&mut self.look) == LookReturn::LocalClose
     }
 
+    fn log_input(&mut self, key: KeyCode, target: &str, diff: i32, editable: bool) -> Result<()> {
+        if key == KeyCode::Backspace {
+            self.logs.dismiss();
+            return Ok(());
+        }
+        ensure!(editable || matches!(target, "Log view" | "Severity"), "Read-only session. Shared logging is locked.");
+        ensure!(confirms(target, key), "Press Enter to confirm");
+        let displayed = self.displayed.as_ref().and_then(|intent| intent.log_generation);
+        self.logs.edit(target, diff, displayed)
+    }
+
     pub(super) fn cancel_input(&mut self) {
         self.logs.dismiss();
         self.look = LookReturn::None;
@@ -553,7 +564,15 @@ impl Session {
                         self.drawer.message = Some(reason.into());
                         continue;
                     }
-                    if index != self.drawer.row { self.drawer.logs.dismiss(); }
+                    if index != self.drawer.row {
+                        let before = self.drawer.logs.generation();
+                        self.drawer.logs.dismiss();
+                        if self.drawer.logs.generation() != before {
+                            self.drawer.row = index.min(self.rows(page).len().saturating_sub(1));
+                            self.drawer.message = Some("Clear cancelled. Choose again.".into());
+                            continue;
+                        }
+                    }
                     if index >= self.page_len(page) {
                         if index < self.rows(page).len() { self.drawer.row = index; }
                         continue;
@@ -643,6 +662,9 @@ impl Session {
                 self.drawer.row = cycle(self.drawer.row, count, diff);
                 return Ok(());
             }
+            _ if PAGES[idx].0 == "Logs" => {
+                return self.drawer.log_input(key, target, diff, self.enabled);
+            }
             _ if !self.enabled => bail!("Read-only session. Editing is unavailable."),
             _ if !confirms(target, key) => bail!("Press Enter to confirm"),
             _ if key == Backspace || target == "Undo" || target == "Redo" => {
@@ -654,10 +676,6 @@ impl Session {
                 )?;
                 editor::send(look, &patch);
                 return Ok(());
-            }
-            _ if PAGES[idx].0 == "Logs" => {
-                let displayed = d.displayed.as_ref().and_then(|intent| intent.log_generation);
-                return self.drawer.logs.edit(target, diff, displayed);
             }
             _ if PAGES[idx].0 == "Renderer" => {
                 return self.drawer.launch.edit(&self.dir, self.drawer.row, diff, key == Enter);
@@ -1239,6 +1257,31 @@ mod tests {
         assert_ne!(armed, drawer.intent(&scene, &fields, logs));
         assert!(drawer.logs.edit("Clear buffer", 1, armed.log_generation).is_err());
         assert!(drawer.logs.notice.is_none());
+    }
+
+    #[test]
+    fn editor_logs_read_only_views_allow_local_controls_and_backspace_cancels() {
+        use KeyCode::*;
+        let mut drawer = Drawer::new();
+        let scene = Scene::new("view".into());
+        let fields = properties::Properties::default();
+        let present = |d: &mut Drawer| d.displayed = Some(d.intent(&scene, &fields, page("Logs")));
+        present(&mut drawer);
+        for name in ["Logging", "Clear buffer"] {
+            assert!(drawer.log_input(Enter, name, 1, false).is_err());
+        }
+        assert!(drawer.log_input(ArrowRight, "Log view", 1, false).is_err());
+        drawer.log_input(Enter, "Log view", 1, false).unwrap();
+        assert_eq!(drawer.logs.rows()[1].value, "Paused");
+        present(&mut drawer);
+        drawer.log_input(ArrowRight, "Severity", 1, false).unwrap();
+        assert_eq!(drawer.logs.rows()[2].value, "Info and up");
+        present(&mut drawer);
+        drawer.log_input(Enter, "Clear buffer", 1, true).unwrap();
+        present(&mut drawer);
+        drawer.log_input(Backspace, "Clear buffer", 1, false).unwrap();
+        assert_ne!(drawer.logs.rows()[3].value, "Confirm");
+        assert!(drawer.log_input(Enter, "Clear buffer", 1, true).is_err());
     }
 
     #[test]
