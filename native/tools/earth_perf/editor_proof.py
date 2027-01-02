@@ -181,6 +181,104 @@ def log_receipt(panel, args, request):
     raise ValueError("First displayed log event did not match the renderer ring")
 
 
+def _journal_file(path):
+    # Match the game reader's maximum per file, including sidecars.
+    with path.open("rb") as source:
+        data = source.read(2_000_001)
+    if len(data) > 2_000_000:
+        raise ValueError(f"Oversize task journal page {path.name}")
+    doc = json.loads(data)
+    if not isinstance(doc, dict) or not isinstance(doc.get("tasks"), list):
+        raise ValueError(f"Invalid task journal page {path.name}")
+    return doc
+
+
+def _journal(source):
+    """Load one publication. A new set of sidecars can arrive before its head."""
+    for attempt in range(3):
+        head = _journal_file(source)
+        size = len(head["tasks"])
+        total = head.get("total", size)
+        if type(total) is not int or not 0 < size <= total:
+            raise ValueError("Invalid task journal total")
+        if total == size and "page_size" not in head and "task_pages" not in head:
+            # Older, complete single-file projections had no index.
+            return [head]
+        index = head.get("task_pages")
+        if (head.get("page_size") != size or not isinstance(index, dict)
+                or len(index) != total or head.get("version") != 1 or "time" not in head):
+            raise ValueError("Truncated task journal. Restart the task publisher with paging support.")
+        pages = [head]
+        try:
+            for page, start in enumerate(range(size, total, size), 1):
+                part = _journal_file(source.with_name(f"editor-work-{page}.json"))
+                if (part.get("version") != 1 or part.get("page") != page
+                        or part.get("time") != head["time"] or part.get("total") != total
+                        or len(part["tasks"]) != min(size, total - start)):
+                    raise ValueError(f"Mixed or truncated task journal page {page + 1}")
+                pages.append(part)
+        except (FileNotFoundError, ValueError) as exc:
+            if attempt == 2:
+                raise ValueError(f"Incomplete task journal. {exc}") from exc
+            time.sleep(0.05)
+            continue
+        ids = {}
+        for page, part in enumerate(pages):
+            for row in part["tasks"]:
+                key = row.get("id")
+                if not isinstance(key, str) or not key or key in ids:
+                    raise ValueError("Duplicate or missing task journal ID")
+                ids[key] = page
+        if ids != index:
+            raise ValueError("Task journal index does not match its pages")
+        if head.get("latest_seq") != max(r["seq"] for p in pages for r in p["tasks"]):
+            raise ValueError("Task journal sequence does not cover all pages")
+        return pages
+
+
+def _sequence(head):
+    return head.get("latest_seq") or max(r["seq"] for r in head["tasks"])
+
+
+def check_task_pages(live, report):
+    """Check the submitted viewport's page turns against the shared journal."""
+    from . import task_feed
+    pages = _journal((live / task_feed.FILE).readlink())
+    head = pages[0]
+    seq = _sequence(head)
+    expected = [[r["id"] for r in p["tasks"]] for p in pages]
+    known = {key for page in expected for key in page}
+    proof = release.load_json(live / "editor-pages.json", {})
+    observed = proof.get("pages")
+    route = [1, len(pages), 1] if len(pages) > 1 else [1]
+    if not isinstance(observed, list) or len(observed) != len(route):
+        raise ValueError("Missing native Tasks page observations")
+    frame, previous = 0, 0
+    seen = {}
+    for row, page in zip(observed, route):
+        if (type(row.get("frame")) is not int or row["frame"] <= frame
+                or type(row.get("seq")) is not int or not max(1, previous) <= row["seq"] <= seq
+                or row.get("count") != len(pages) or row.get("page") != page):
+            raise ValueError("Wrong Tasks page, frame or journal sequence")
+        frame, previous = row["frame"], row["seq"]
+        ids = row.get("ids")
+        # New work can reorder the board during the check. Only compare row
+        # positions within the same revision, always require real identities.
+        revision = seen.setdefault(previous, {})
+        if (not isinstance(ids, list) or not ids or not all(isinstance(key, str) for key in ids)
+                or len(ids) != len(set(ids)) or not set(ids) <= known
+                or len(ids) > len(expected[page - 1]) or (page == 1 and len(ids) != len(expected[0]))
+                or (previous == seq and ids != expected[page - 1])
+                or (page in revision and revision[page] != ids)
+                or any(not set(ids).isdisjoint(other) for num, other in revision.items() if num != page)):
+            raise ValueError("Displayed Tasks do not match the shared journal")
+        revision[page] = ids
+    if type(proof.get("closed_frame")) is not int or proof["closed_frame"] <= frame:
+        raise ValueError("Tasks did not return to play on a later frame")
+    release.save_json(report / "editor-pages.json", dict(
+        proof, total=len(known), journal_seq=seq, state="verified" if len(pages) > 1 else "single_page"))
+
+
 def check_feed(live, report, status):
     """Disconnect only this private viewport and preserve the real producer."""
     from . import task_feed
@@ -205,18 +303,30 @@ def check_feed(live, report, status):
         raise ValueError(f"Task feed did not reach expected state (stale={stale})")
 
     initial = wait_for()
-    # publish() replaces the link atomically, never touching the source.
-    old = json.loads(source.read_text())
-    old["time"] = time.time() - 30
-    task_feed.publish(live, old)
+    pages = _journal(source)
+    # Stage private siblings before replacing the link. Never republish a
+    # paged head alone, or delete any files that belong to the shared writer.
+    stamp = time.time() - 30
+    siblings = []
+    link = live / ".editor-resume"
+    link.symlink_to(source)
     try:
-        disconnected = wait_for(True, initial["seq"])
+        for page, part in enumerate(pages[1:], 1):
+            path = live / f"editor-work-{page}.json"
+            if path.exists() or path.is_symlink():
+                raise ValueError("Unexpected private task journal file")
+            task_feed._replace(path, dict(part, time=stamp))
+            siblings.append(path)
+        task_feed._replace(dest, dict(pages[0], time=stamp))
+        disconnected = wait_for(True, max(initial["seq"], _sequence(pages[0])))
     finally:
-        link = live / ".editor-resume"
-        link.symlink_to(source)
         link.replace(dest)
-    minimum = max((v["seq"] for v in json.loads(source.read_text())["tasks"]), default=0)
+        for path in siblings:
+            path.unlink(missing_ok=True)
+    minimum = _sequence(_journal(source)[0])
     recovered = wait_for(False, max(minimum, disconnected["seq"]))
+    if not initial["frame"] < disconnected["frame"] < recovered["frame"]:
+        raise ValueError("Task disconnect and recovery need separate presented frames")
     release.save_json(report / "editor-feed.json", [initial, disconnected, recovered])
 
 
@@ -245,6 +355,7 @@ def coverage_sample(status, revision):
 
 def inspect(live, report):
     from .proof import paired_sample, paired_reply
+    check_task_pages(live, report)
     actor = uuid.uuid4().hex
     survey = paired_sample(live, actor)
     for name, row in survey.items():

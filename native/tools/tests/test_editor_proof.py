@@ -362,6 +362,140 @@ class EditorProofTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             editor_proof.check_panel(panel, "Point lights", {"Light": "inspection"})
 
+    def test_task_feed_is_available_before_private_host_startup(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from earth_perf import task_feed
+
+        with TemporaryDirectory() as temp:
+            base = Path(temp)
+            live = base / "private"
+            live.mkdir()
+            source = base / task_feed.FILE
+            env = dict(EO_EDITOR_CHECK="1", EO_LIVE_DIR=str(live), EO_EDITOR_TASK_FEED=str(source))
+
+            def at_launch(*args, **kwargs):
+                self.assertEqual((live / task_feed.FILE).readlink(), source)
+                raise RuntimeError("skip launch")
+
+            with patch.object(proof.subprocess, "Popen", side_effect=at_launch):
+                with self.assertRaisesRegex(RuntimeError, "skip launch"):
+                    proof.play_report([], base, env, None, base)
+
+    def task_board(self, count=533):
+        import time
+        from tempfile import TemporaryDirectory
+        from earth_perf import task_feed
+
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name)
+        live = base / "private"
+        live.mkdir()
+        source = base / task_feed.FILE
+        (live / task_feed.FILE).symlink_to(source)
+        rows = [dict(id=f"T-{seq}", seq=seq) for seq in range(1, count + 1)]
+        journal = dict(version=1, time=time.time(), tasks=rows, total=count, latest_seq=count, activity=[])
+        task_feed.publish(base, journal)
+        return base, live, source, journal
+
+    def test_viewport_proves_the_first_last_and_returned_page_on_the_shared_sequence(self):
+        from earth_perf import release, task_feed
+        base, live, _, journal = self.task_board()
+        ids = [row["id"] for row in journal["tasks"]]
+        rows = [dict(frame=10 + i, page=page, count=9, seq=533,
+                     ids=ids[(page - 1) * task_feed.PAGE_SIZE:page * task_feed.PAGE_SIZE])
+                for i, page in enumerate((1, 9, 1))]
+        doc = live / "editor-pages.json"
+        release.save_json(doc, dict(pages=rows, closed_frame=13))
+        editor_proof.check_task_pages(live, base)
+        result = release.load_json(base / doc.name, {})
+        self.assertEqual((result["state"], result["total"]), ("verified", 533))
+        for broken in (dict(page=2), dict(frame=10), dict(seq=534), dict(ids=ids[:21]),
+                       dict(ids=ids[-20:]), dict(ids=[ids[-1]] * 21)):
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                release.save_json(doc, dict(pages=[rows[0], dict(rows[1], **broken), rows[2]], closed_frame=13))
+                editor_proof.check_task_pages(live, base)
+        # A new event may reorder a page after the frames were submitted.
+        journal["tasks"][0]["seq"] = 534
+        task_feed.publish(base, dict(journal, latest_seq=534))
+        release.save_json(doc, dict(pages=rows, closed_frame=13))
+        editor_proof.check_task_pages(live, base)
+        for middle, last in ((dict(rows[1], ids=ids[:21]), rows[2]),
+                             (rows[1], dict(rows[2], ids=ids[:64][::-1]))):
+            release.save_json(doc, dict(pages=[rows[0], middle, last], closed_frame=13))
+            with self.assertRaisesRegex(ValueError, "Displayed Tasks"):
+                editor_proof.check_task_pages(live, base)
+        release.save_json(doc, dict(pages=rows, closed_frame=12))
+        with self.assertRaisesRegex(ValueError, "return to play"):
+            editor_proof.check_task_pages(live, base)
+
+    def test_complete_single_page_is_reported_separately_and_old_truncation_fails(self):
+        from earth_perf import release
+        base, live, source, journal = self.task_board(1)
+        doc = live / "editor-pages.json"
+        page = dict(frame=5, page=1, count=1, seq=1, ids=["T-1"])
+        release.save_json(doc, dict(pages=[page], closed_frame=6))
+        editor_proof.check_task_pages(live, base)
+        self.assertEqual(release.load_json(base / doc.name, {})["state"], "single_page")
+        release.save_json(source, dict(journal, total=543))
+        with self.assertRaisesRegex(ValueError, "Truncated task journal"):
+            editor_proof.check_task_pages(live, base)
+
+    def test_incomplete_or_mixed_journal_cannot_pass_as_one_publication(self):
+        from earth_perf import release
+        base, _, source, _ = self.task_board()
+        last = base / "editor-work-8.json"
+        part = release.load_json(last, {})
+        for changes in (dict(time=1), dict(page=7), dict(tasks=part["tasks"][:-1]),
+                        dict(tasks=[dict(id="T-1", seq=1)] + part["tasks"][1:])):
+            release.save_json(last, dict(part, **changes))
+            with self.assertRaises(ValueError):
+                editor_proof._journal(source)
+        last.unlink()
+        with self.assertRaisesRegex(ValueError, "Incomplete task journal"):
+            editor_proof._journal(source)
+
+    def test_paged_disconnect_is_private_and_cleans_up_even_on_failure(self):
+        from earth_perf import task_feed, release
+        import time
+        for fail in (False, True):
+            base, live, source, journal = self.task_board()
+            dest = live / task_feed.FILE
+            frame = 0
+
+            def status():
+                nonlocal frame
+                frame += 1
+                stale = not dest.is_symlink()
+                pages = editor_proof._journal(dest.resolve())
+                self.assertEqual(len(pages), 9)
+                rows = [dict(label="In progress")]
+                if stale:
+                    self.assertGreater(time.time() - pages[-1]["time"], 15)
+                    self.assertEqual(editor_proof._journal(source)[-1]["time"], journal["time"])
+                    if fail:
+                        raise ValueError("lost viewport")
+                    rows.insert(0, dict(label="Task service", value="Stale"))
+                    journal["tasks"][-1]["seq"] = 534
+                    task_feed.publish(base, dict(journal, time=time.time(), latest_seq=534))
+                # A fresh head with an old sequence on the first reply is not recovery.
+                seq = 533 if frame == 3 else pages[0]["latest_seq"]
+                return dict(presented_frame=frame, editor_panel=dict(
+                    title="Tasks", rows=rows, task_seq=seq, warning="Task feed stale" if stale else None))
+
+            if fail:
+                with self.assertRaisesRegex(ValueError, "lost viewport"):
+                    editor_proof.check_feed(live, base, status)
+            else:
+                editor_proof.check_feed(live, base, status)
+                events = release.load_json(base / "editor-feed.json", [])
+                self.assertEqual([e["seq"] for e in events], [533, 533, 534])
+                self.assertEqual([e["frame"] for e in events], [1, 2, 4])
+            self.assertEqual(list(live.iterdir()), [dest])
+            self.assertEqual(dest.readlink(), source)
+            self.assertEqual(len(editor_proof._journal(source)), 9)
+
     def test_private_reconnect_preserves_the_live_producer_and_observes_new_work(self):
         from tempfile import TemporaryDirectory
         from earth_perf import task_feed

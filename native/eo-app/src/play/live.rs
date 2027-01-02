@@ -10,6 +10,7 @@ mod hot;
 mod materials;
 mod paint;
 mod panel;
+mod paging_proof;
 mod diagnostics;
 mod launch;
 mod coverage;
@@ -442,6 +443,7 @@ pub(super) struct Session {
     started: Option<Instant>,
     test_seconds: Option<u64>,
     test_agents_from: Option<Instant>,
+    paging_check: Option<Box<paging_proof::Check>>,
     /// (`EO_LIVE_RESUME`, opt-in) on-foot pose saved by the previous live process.
     resume: Option<ResumePose>,
 }
@@ -671,6 +673,7 @@ impl Session {
             roofs: editor::Roofs::default(),
             seen: VecDeque::new(),
             started: None,
+            paging_check: None,
             test_agents_from: (std::env::var("EO_LIVE_WAIT_FOR_AGENTS").as_deref() == Ok("1"))
                 .then(Instant::now),
             test_seconds: std::env::var("EO_LIVE_TEST_SECONDS")
@@ -1735,7 +1738,7 @@ impl Session {
             });
             let ready = ready.and_then(|loaded| {
                 if loaded && self.enabled && std::env::var("EO_EDITOR_CHECK").as_deref() == Ok("1") {
-                    self.check_input(displayed_panel, viewport, cam.fov_y_deg)
+                    self.check_editor_input(displayed_panel, viewport, cam.fov_y_deg)
                 } else {
                     Ok(loaded)
                 }

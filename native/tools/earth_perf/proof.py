@@ -569,6 +569,10 @@ def inspect_editor(live, report):
 
 
 def play_report(cmd, cwd, env, out, report):
+    if env.get("EO_EDITOR_CHECK") == "1" and "EO_EDITOR_TASK_FEED" in env:
+        # The native keyboard and pointer check runs before READY.
+        feed = Path(env["EO_EDITOR_TASK_FEED"])
+        (Path(env["EO_LIVE_DIR"]) / feed.name).symlink_to(feed.absolute())
     # Keep draining the log while the game replies at frame boundaries.
     with ThreadPoolExecutor(max_workers=1) as reader, subprocess.Popen(
         cmd, env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -587,9 +591,6 @@ def play_report(cmd, cwd, env, out, report):
                         receipt = reader.submit(inspect_region, Path(env["EO_LIVE_DIR"]), report,
                                                 env.get("EO_EDITOR_CHECK") == "1")
                     elif env.get("EO_EDITOR_CHECK") == "1":
-                        feed = Path(env["EO_EDITOR_TASK_FEED"])
-                        # Follow atomic task publications, including reconnects.
-                        (Path(env["EO_LIVE_DIR"]) / feed.name).symlink_to(feed.absolute())
                         receipt = reader.submit(inspect_editor, Path(env["EO_LIVE_DIR"]), report)
                     else:
                         receipt = reader.submit(inspect_play, Path(env["EO_LIVE_DIR"]), report,
@@ -947,6 +948,7 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                     env.update(EO_LIVE="read", EO_LIVE_DIR=live, EO_LIVE_OFFSCREEN="1",
                                EO_LIVE_TEST_SECONDS="16" if "--switch-report" in args else "8")
                     env.pop("EO_EDITOR_CHECK", None)
+                    env.pop("EO_EDITOR_TASK_FEED", None)
                     env.pop("EO_PLANET_CLUSTER_EVIDENCE", None)
                     env.pop("EO_LIVE_WAIT_FOR_AGENTS", None)
                     if editor_check:
@@ -955,7 +957,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                         if atlas_check:
                             env["EO_VEHICLE_GROUND_EVIDENCE"] = "1"
                         from . import task_feed
-                        env["EO_EDITOR_TASK_FEED"] = str(editor_home() / task_feed.FILE)
+                        if lamp_series is None and not breakaway_check:
+                            env["EO_EDITOR_TASK_FEED"] = str(editor_home() / task_feed.FILE)
                         if "--devlogs" in args and "--no-devlogs" not in args:
                             # Capture-only counters must stay out of timing and regular play.
                             env["EO_LUMEN_EVIDENCE"] = "1"
