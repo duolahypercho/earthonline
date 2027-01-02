@@ -23544,10 +23544,10 @@
  },
  "counts": {
   "features": 1905,
-  "names": 3345,
-  "kill_only": 306,
+  "names": 3346,
+  "kill_only": 305,
   "opt_in_only": 159,
-  "both_forms": 1440,
+  "both_forms": 1441,
   "play_look_on": 288,
   "refused": 0,
   "other_program": 26,
@@ -60565,9 +60565,9 @@
   },
   {
    "feature": "occlusion",
-   "on": null,
+   "on": "--occlusion",
    "off": "--no-occlusion",
-   "form": "kill",
+   "form": "both",
    "stream": "PF",
    "stream_by": "name",
    "crates": [
@@ -60583,6 +60583,13 @@
    "added": "2026-11-18",
    "added_commit": "0e2aaaa9",
    "parser": {
+    "--occlusion": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
     "--no-occlusion": {
      "main": "accepted",
      "main_play_look": "accepted",
